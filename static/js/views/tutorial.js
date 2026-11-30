@@ -84,7 +84,7 @@ export function showTutorial({ onDone } = {}) {
           <svg class="icon"><use href="#i-cursor"/></svg>${t("点击高亮位置进入下一步")}
         </span>
         <div class="tutorial__dots">
-          ${list.map((_, i) => H`<span class="tutorial__dot ${i === index ? "is-on" : ""}"></span>`)}
+          ${list.map((_, i) => H`<span class="tutorial__dot ${i === index ? "is-on" : ""}"></span>`).join("")}
         </div>
       </aside>
       <button class="btn btn--subtle tutorial__skip" type="button" data-tut-skip>${t("跳过教程")}</button>`;
@@ -124,14 +124,36 @@ export function showTutorial({ onDone } = {}) {
         width: `${x1 - x0}px`,
         height: `${y1 - y0}px`,
       });
-      // 说明卡优先放目标右侧，放不下换左侧，再不行贴屏幕边
+      // 说明卡候选位置，按优先级取第一个「完整在视口内且不压住高亮目标」的：
+      // 右侧 → 左侧 → 上方（手机底部导航的目标必走这条）→ 下方 → 兜底贴边
       const tw = tip.offsetWidth;
       const th = tip.offsetHeight;
-      let tx = x1 + 14;
-      if (tx + tw > vw - 12) tx = x0 - tw - 14;
-      if (tx < 12) tx = Math.min(Math.max(12, x1 + 14), vw - tw - 12);
-      let ty = y0 + (y1 - y0) / 2 - th / 2;
-      ty = Math.min(Math.max(12, ty), vh - th - 12);
+      const M = 12;
+      const fits = (tx, ty) =>
+        tx >= M &&
+        ty >= M &&
+        tx + tw <= vw - M &&
+        ty + th <= vh - M &&
+        !(tx < x1 && tx + tw > x0 && ty < y1 && ty + th > y0);
+      let tx;
+      let ty;
+      if (fits(x1 + 14, y0 + (y1 - y0) / 2 - th / 2)) {
+        tx = x1 + 14;
+        ty = y0 + (y1 - y0) / 2 - th / 2;
+      } else if (fits(x0 - tw - 14, y0 + (y1 - y0) / 2 - th / 2)) {
+        tx = x0 - tw - 14;
+        ty = y0 + (y1 - y0) / 2 - th / 2;
+      } else if (fits((x0 + x1) / 2 - tw / 2, y0 - th - 14)) {
+        tx = (x0 + x1) / 2 - tw / 2;
+        ty = y0 - th - 14;
+      } else if (fits((x0 + x1) / 2 - tw / 2, y1 + 14)) {
+        tx = (x0 + x1) / 2 - tw / 2;
+        ty = y1 + 14;
+      } else {
+        // 兜底：贴视口边（保证可读，哪怕与目标轻微重叠也不再换位）
+        tx = Math.min(Math.max(M, (x0 + x1) / 2 - tw / 2), vw - tw - M);
+        ty = Math.min(Math.max(M, y0 - th - 14), vh - th - M);
+      }
       Object.assign(tip.style, { left: `${tx}px`, top: `${ty}px` });
     };
     place();
@@ -146,7 +168,7 @@ export function showTutorial({ onDone } = {}) {
         <h3 class="tutorial__title">${step.title}</h3>
         <p class="tutorial__body">${step.body}</p>
         <div class="tutorial__dots">
-          ${list.map((_, i) => H`<span class="tutorial__dot ${i === index ? "is-on" : ""}"></span>`)}
+          ${list.map((_, i) => H`<span class="tutorial__dot ${i === index ? "is-on" : ""}"></span>`).join("")}
         </div>
         <div class="tutorial__foot">
           <span class="tutorial__count">${t("第 {n} / {total} 步", { n: index + 1, total: list.length })}</span>
