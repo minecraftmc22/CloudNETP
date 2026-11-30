@@ -286,7 +286,9 @@ def _create_user(
     db.add(user)
     db.commit()
     db.refresh(user)
-    ensure_settings(db, user.id)
+    # 新用户登录后自动弹一次新手教程（与账号密码注册同一待遇）
+    oauth_setting_row = ensure_settings(db, user.id)
+    oauth_setting_row.tutorial_done = False
     log_action(
         db,
         "oauth_register",

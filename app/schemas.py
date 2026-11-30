@@ -177,6 +177,8 @@ class SettingsIn(CamelModel):
     # 消息提醒：站内小卡片 / 浏览器桌面通知
     notify_inapp: bool | None = None
     notify_desktop: bool | None = None
+    # 新手教程完成标记（前端看完或跳过时置 True）
+    tutorial_done: bool | None = None
 
 
 class ProfileIn(CamelModel):

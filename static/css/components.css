@@ -1101,3 +1101,98 @@
 .textarea textarea::placeholder {
   color: var(--text-3);
 }
+
+/* ------------------------------------------------------------------ */
+/* 新手教程：全屏引导浮层，可跳过（看完/跳过都记 tutorialDone）        */
+/* ------------------------------------------------------------------ */
+.tutorial {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+}
+.tutorial__backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg-a) 46%, rgba(14, 8, 24, 0.55));
+  backdrop-filter: blur(4px);
+  animation: tutorial-fade var(--dur-base) var(--ease-standard);
+}
+@keyframes tutorial-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.tutorial__card {
+  position: relative;
+  width: min(420px, calc(100vw - 32px));
+  padding: 28px 26px 20px;
+  border: 1px solid color-mix(in srgb, var(--acrylic-border) calc(var(--op-dialog, 1) * 100%), transparent);
+  border-radius: var(--radius-l);
+  background: var(--panel-surface);
+  box-shadow: var(--shadow-3);
+  text-align: center;
+  animation: pop-in var(--dur-base) var(--ease-fluent);
+}
+.tutorial__skip {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.tutorial__icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 14px;
+  border-radius: var(--radius-l);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.tutorial__icon .icon {
+  width: 30px;
+  height: 30px;
+}
+.tutorial__title {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--text-1);
+}
+.tutorial__body {
+  margin: 0 auto;
+  max-width: 330px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+.tutorial__dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin: 18px 0 14px;
+}
+.tutorial__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--fill-subtle);
+  transition: width var(--dur-base) var(--ease-standard), background var(--dur-base) var(--ease-standard);
+}
+.tutorial__dot.is-on {
+  width: 18px;
+  background: var(--accent);
+}
+.tutorial__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tutorial__count {
+  font-size: 12px;
+  color: var(--text-3);
+}

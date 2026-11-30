@@ -317,7 +317,10 @@ def register(
     db.add(user)
     db.commit()
     db.refresh(user)
-    ensure_settings(db, user.id)
+    # 新用户登录后自动弹一次新手教程（老库补列后是 NULL = 老用户，不弹）
+    setting_row = ensure_settings(db, user.id)
+    setting_row.tutorial_done = False
+    db.commit()
     log_action(db, "register", user.id, {"firstAdmin": is_first}, request)
     db.commit()
 
@@ -1287,6 +1290,8 @@ def update_settings(
         # 消息提醒开关
         "notify_inapp",
         "notify_desktop",
+        # 新手教程完成标记（看完或跳过都置 True，之后不再自动弹）
+        "tutorial_done",
     }
     for field, value in payload.model_dump(exclude_none=True).items():
         if field in allowed:

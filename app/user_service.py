@@ -73,6 +73,8 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
             # 快传接收偏好（默认允许接收、不自动同意）
             "quickReceiveEnabled": bool(s.quick_receive_enabled),
             "quickAutoAccept": bool(s.quick_auto_accept),
+            # 新手教程：None=老用户不自动弹；False=新用户登录后自动弹一次
+            "tutorialDone": s.tutorial_done,
             "quickInboxFolder": s.quick_inbox_folder,
             # 消息提醒：站内小卡片 / 浏览器桌面通知
             "notifyInapp": bool(s.notify_inapp),

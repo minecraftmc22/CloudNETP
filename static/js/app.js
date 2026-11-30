@@ -40,6 +40,7 @@ import { renderFriends } from "./views/friends.js";
 import { renderMascotPage, unmountMascotPage } from "./views/mascot.js";
 import { renderNotices } from "./views/notices.js";
 import { renderProfile } from "./views/profile.js";
+import { showTutorial } from "./views/tutorial.js";
 import { renderQuick } from "./views/quick.js";
 import { renderShares } from "./views/shares.js";
 import { renderTrash } from "./views/trash.js";
@@ -392,6 +393,12 @@ function enterApp(user) {
   // 消息提醒（站内卡片 + 桌面通知）：登录后才开始轮询
   startNotifier();
   void autoCheckUpdates(user);
+
+  // 新用户（注册/第三方登录时被置为 tutorialDone=false）自动过一遍新手教程；
+  // 老用户是 null 不弹，想看走「设置 → 账号 → 新手教程」
+  if (user.settings?.tutorialDone === false) {
+    window.setTimeout(() => showTutorial(), 600);
+  }
 }
 
 /**

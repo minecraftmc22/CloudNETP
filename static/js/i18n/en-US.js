@@ -2344,4 +2344,22 @@ export default {
   "服务器直连不上 Google / GitHub 时填，如 http://127.0.0.1:7890；浏览器开得了授权页不代表服务器出得了网": "Fill in when the server cannot reach Google / GitHub directly, e.g. http://127.0.0.1:7890; being able to open the consent page in your browser does not mean the server can get out",
   "沿用 .env 的代理 {mask}，留空不改": "Keep using the proxy from .env ({mask}); leave blank to keep",
   "留空 = 直连；也可在 .env 里写 OAUTH_PROXY": "Leave blank for direct connection; you can also set OAUTH_PROXY in .env",
+  "新手教程": "Getting started",
+  "跳过教程": "Skip tour",
+  "欢迎来到 CloudNETP": "Welcome to CloudNETP",
+  "这是你的个人云盘：存文件、分享、和朋友互传聊天，都在这一个站里。30 秒带你过一遍主要功能。":
+    "This is your personal cloud: store files, share, and chat or swap files with friends — all in one place. A 30-second tour of the basics:",
+  "上传文件、新建文件夹，右键有完整菜单：预览、下载、分享、复制、移动、重命名。选中多项还能批量操作。":
+    "Upload files and create folders; right-click for the full menu: preview, download, share, copy, move, rename. Select multiple items for batch actions.",
+  "分享与快传": "Share & Quick Transfer",
+  "「分享链接」把文件发给任何人；「快传」直接把文件推给站内好友，对方点一下就收进网盘。":
+    "Share links send files to anyone; Quick Transfer pushes files straight to friends on this site — one tap and they're saved to their drive.",
+  "和好友单聊、建群聊，支持表情、图片、文件、@成员和消息撤回。对方不用刷新也能实时看到。":
+    "Chat one-on-one or in groups with stickers, images, files, @mentions and message recall — updates arrive in real time, no refresh needed.",
+  "右下角的小家伙可以拖动、滚轮缩放，位置会记住。在设置里还能给她接上大模型陪聊。":
+    "The little companion in the corner can be dragged and zoomed with the mouse wheel, and she remembers her spot. Hook her up to an LLM in Settings for a chat.",
+  "主题外观、看板娘、账号安全都在「设置」里。这个教程随时可以在「设置 → 账号 → 新手教程」重看。":
+    "Themes, the mascot and account security all live in Settings. You can replay this tour anytime via Settings → Account → Getting started.",
+  "第 {n} / {total} 步": "Step {n} of {total}",
+  "开始使用": "Get started",
 };

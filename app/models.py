@@ -180,6 +180,9 @@ class UserSetting(Base):
     notify_desktop: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # 收到的文件存到哪个目录；NULL = 默认的 我的文件/快传的文件
     quick_inbox_folder: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 新手教程是否已完成；NULL = 老用户（升级前注册的，不自动弹教程，可在设置里重看）。
+    # 新注册的账号（含第三方登录）在创建时显式置 False，登录后自动弹一次
+    tutorial_done: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class AudioPref(Base):

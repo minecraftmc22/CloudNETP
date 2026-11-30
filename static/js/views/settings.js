@@ -30,6 +30,7 @@ import {
 import { getMascotScale, isMascotWheelZoom, setMascotScale, setMascotWheelZoom } from "../ui/live2d.js";
 import { askDesktopPermission, desktopPermission, resetNotifierCursor } from "../ui/notify.js";
 import { isMascotLocked, setMascotLocked } from "../ui/mascot-actions.js";
+import { showTutorial } from "./tutorial.js";
 import { mountAiSettings } from "../ui/ai-config.js";
 import { fuzzyScore, highlight, splitTokens } from "../ui/fuzzy.js";
 import { pickFolder } from "../ui/picker.js";
@@ -696,6 +697,7 @@ export function renderSettings(root, { tab } = {}) {
                   })}</span>
                   <span style="flex:1"></span>
                   <button class="btn btn--subtle" type="button" data-act="open-profile">${t("个人主页")}</button>
+                  <button class="btn btn--subtle" type="button" data-act="tutorial">${t("新手教程")}</button>
                   <button class="btn btn--subtle" type="button" data-act="avatar-clear"
                           ${user?.avatarUrl ? "" : "hidden"}>移除头像</button>
                   <button class="btn btn--accent" type="button" data-act="profile-save">保存资料</button>
@@ -2645,6 +2647,11 @@ export function renderSettings(root, { tab } = {}) {
 
   root.querySelector('[data-act="open-profile"]')?.addEventListener("click", () => {
     location.hash = `#/profile/${user?.id || ""}`;
+  });
+
+  // 重看新手教程（可随时跳过；看完/跳过都会记 tutorialDone，不再自动弹）
+  root.querySelector('[data-act="tutorial"]')?.addEventListener("click", () => {
+    showTutorial();
   });
 
   /* --- 注销账号：先说清后果，再在面板里验密码 + 邮箱验证码 --- */

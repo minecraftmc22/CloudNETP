@@ -153,6 +153,8 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "ai_memories": "JSON NULL",
         # 界面语言（老库补列后为 NULL，前端按浏览器语言兜底）
         "language": "VARCHAR(16) NULL",
+        # 新手教程是否看过（老库补列后为 NULL = 老用户，不自动弹；新注册显式置 False）
+        "tutorial_done": "BOOLEAN NULL",
         # 同意《快传使用规范》的时间；老库补列后为 NULL，即需要重新同意一次
         "quick_terms_at": "DATETIME NULL",
         # 站内快传的接收偏好：老库补列后默认「允许接收、不自动同意、用默认目录」
