@@ -403,9 +403,16 @@ def list_messages(
     before: int | None = Query(default=None, ge=0),
     after: int | None = Query(default=None, ge=0),
     limit: int = Query(default=cs.HISTORY_LIMIT, ge=1, le=cs.HISTORY_MAX),
+    recalledSince: str | None = Query(default=None, max_length=64),
 ) -> dict:
     return cs.list_messages(
-        db, user, conversation_id, before_id=before, after_id=after, limit=limit
+        db,
+        user,
+        conversation_id,
+        before_id=before,
+        after_id=after,
+        limit=limit,
+        recalled_since=recalledSince,
     )
 
 

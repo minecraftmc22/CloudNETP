@@ -72,6 +72,10 @@ export function renderChat(root, { sub = "" } = {}) {
     loadingOlder: false,
     hasMore: false,
     lastId: 0,
+    // 撤回增量同步：上次轮询的时间点（服务端据此补发「刚被撤回」的旧消息）
+    recallSync: new Date(Date.now() - 60_000).toISOString(),
+    // 已应用过的撤回补发 id：轮询带 30s 重叠，去重避免反复替换
+    recallSynced: new Set(),
     query: "",
     timer: 0,
     listTimer: 0,
@@ -596,11 +600,16 @@ export function renderChat(root, { sub = "" } = {}) {
 
   async function pollMessages() {
     if (!state.current || document.hidden || state.busy) return;
+    const startedAt = new Date();
     try {
       const data = await api.get(
-        `/api/chat/conversations/${state.current.id}/messages?after=${state.lastId}`
+        `/api/chat/conversations/${state.current.id}/messages?after=${state.lastId}` +
+          `&recalledSince=${encodeURIComponent(state.recallSync)}`
       );
       const items = data.items || [];
+      applyRecallUpdates(data.updated || []);
+      // 推进增量时间点；留 30s 重叠容忍两端时钟差，重复补发靠 recallSynced 去重
+      state.recallSync = new Date(startedAt.getTime() - 30_000).toISOString();
       if (!items.length || !root.isConnected) return;
       const list = mainEl.querySelector("[data-feed-list]");
       if (!list) return;
@@ -612,7 +621,22 @@ export function renderChat(root, { sub = "" } = {}) {
       if (atBottom) scrollToEnd();
       await markRead();
     } catch {
-      /* 轮询失败静默，下一轮再试 */
+      /* 轮询失败静默，下一轮再试（recallSync 不推进，失败窗口下轮补上） */
+    }
+  }
+
+  /** 轮询补发的「刚被撤回」消息（含引用了它们的消息）：原位替换 state 与 DOM */
+  function applyRecallUpdates(updates) {
+    if (!updates.length || !root.isConnected) return;
+    const list = mainEl.querySelector("[data-feed-list]");
+    for (const up of updates) {
+      if (state.recallSynced.has(up.id)) continue;
+      state.recallSynced.add(up.id);
+      const idx = state.messages.findIndex((m) => m.id === up.id);
+      if (idx >= 0) state.messages[idx] = up;
+      else if (up.id <= state.lastId) continue; // 不在当前消息列表里（如更早的分页），跳过
+      const el = mainEl.querySelector(`.msg[data-mid="${up.id}"]`);
+      if (el && list?.contains(el)) el.outerHTML = msgHtml(up);
     }
   }
 

@@ -20,6 +20,7 @@ import io
 import json
 import re
 import secrets
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -865,6 +866,64 @@ def message_payload(
     }
 
 
+def parse_since(value: str | None) -> datetime | None:
+    """解析客户端带来的 ISO 时间（撤回增量同步用）；空/非法返回 None。
+
+    客户端通常带 Z 后缀，库里统一存 naive UTC，先归一化再比。
+    """
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return moment
+
+
+def changed_payloads(
+    db: Session,
+    conv: ChatConversation,
+    member: ChatMember,
+    after_id: int,
+    since: datetime,
+    window: int | None,
+) -> list[dict[str, Any]]:
+    """增量轮询用：since 之后被撤回的消息，加上引用了它们的消息。
+
+    撤回改的是旧消息，``?after=`` 拉不到 —— 撤回方那边是本地即时改的，
+    对方却要刷新才能看到「已撤回」。靠这里按 recalled_at 补发；引用气泡
+    里的原消息摘要也要跟着变，所以引用者一并返回。
+    """
+    stmt = select(ChatMessage).where(
+        ChatMessage.conversation_id == conv.id,
+        ChatMessage.id <= int(after_id),
+        ChatMessage.recalled_at.is_not(None),
+        ChatMessage.recalled_at >= since,
+    )
+    if member.cleared_id:
+        stmt = stmt.where(ChatMessage.id > member.cleared_id)
+    recalled = list(db.scalars(stmt).all())
+    if not recalled:
+        return []
+    quoters = list(
+        db.scalars(
+            select(ChatMessage).where(
+                ChatMessage.conversation_id == conv.id,
+                ChatMessage.reply_to.in_([m.id for m in recalled]),
+            )
+        ).all()
+    )
+    pool = {m.id: m for m in [*recalled, *quoters]}
+    quotes = {m.id: m for m in recalled}
+    senders = _users(db, [m.sender_id for m in pool.values() if m.sender_id])
+    return [
+        message_payload(db, m, senders, window, quotes)
+        for m in sorted(pool.values(), key=lambda x: x.id)
+    ]
+
+
 def list_messages(
     db: Session,
     me: User,
@@ -873,6 +932,7 @@ def list_messages(
     before_id: int | None = None,
     after_id: int | None = None,
     limit: int = HISTORY_LIMIT,
+    recalled_since: str | None = None,
 ) -> dict[str, Any]:
     conv, member = require_member(db, conversation_id, me)
     limit = max(1, min(HISTORY_MAX, int(limit)))
@@ -904,9 +964,17 @@ def list_messages(
                 sender = db.get(User, q.sender_id)
                 if sender:
                     senders[q.sender_id] = sender
+    # 撤回增量：只挂在轮询路径上（after_id），全量历史加载不需要
+    since = parse_since(recalled_since)
+    updated = (
+        changed_payloads(db, conv, member, int(after_id), since, window)
+        if after_id and since is not None
+        else []
+    )
     return {
         "items": [message_payload(db, m, senders, window, quotes) for m in rows],
         "hasMore": len(rows) == limit and not after_id,
+        "updated": updated,
     }
 
 
