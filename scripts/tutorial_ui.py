@@ -173,8 +173,10 @@ def main() -> int:
                 check("新用户登录后自动弹教程（欢迎卡）", True)
             except Exception:
                 check("新用户登录后自动弹教程（欢迎卡）", False)
+            eyebrow = page_new.locator(".tutorial__eyebrow").inner_text()
             title1 = page_new.locator(".tutorial__title").inner_text()
-            check("第一步是欢迎页", "欢迎" in title1, title1)
+            check("第一步是欢迎页", "欢迎" in eyebrow, eyebrow)
+            check("欢迎卡有功能预告 chip", page_new.locator(".tutorial__chip").count() >= 2)
             page_new.screenshot(path=str(OUT / "tutorial_step1.png"))
 
             page_new.click("[data-tut-cta]")  # 开始体验
@@ -198,19 +200,41 @@ def main() -> int:
 
             page_new.screenshot(path=str(OUT / "tutorial_spotlight.png"))
 
-            # 逐步点击高亮入口：真实导航发生 + 教程自动进下一步
+            # 逐步点击高亮入口：真实导航/实战操作发生 + 教程自动进下一步
+            # 新教程 9 步：欢迎 → files → 上传实战 → quick → chat → 发消息实战(无会话自动跳过)
+            # → settings → CDP娘(隐藏自动跳过) → 收尾
             expect_chain = [
-                ("files", "快传"),
-                ("quick", "聊天"),
-                ("chat", "设置"),
+                ('.nav-item[data-route="files"]', "动手试试：上传一个文件"),
+                ('#view-root [data-act="upload"]', "快传"),
+                ('.nav-item[data-route="quick"]', "聊天"),
+                ('.nav-item[data-route="chat"]', "设置"),
             ]
-            for route, next_title in expect_chain:
-                page_new.click(f'.nav-item[data-route="{route}"]')
+            for selector, next_title in expect_chain:
+                if "upload" in selector:
+                    # 上传按钮会弹系统文件选择框：用 dispatchEvent 放行点击但不弹窗
+                    page_new.evaluate(
+                        """() => document.querySelector('#view-root [data-act="upload"]')
+                             .dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))"""
+                    )
+                else:
+                    page_new.click(selector)
                 page_new.wait_for_timeout(700)  # 等导航 + 350ms 延迟进入下一步
                 tip = page_new.locator(".tutorial__tip-title").inner_text()
-                check(f"点击 {route} 后进入「{next_title}」", next_title in tip, tip)
+                check(f"点击 {selector} 后进入「{next_title}」", next_title in tip, tip)
+                # 新卡有要点列表与小技巧
+                check(f"[{next_title}] 说明卡有功能要点", page_new.locator(".tutorial__bullets li").count() >= 2)
 
-            page_new.click('[data-route="settings"].nav-item')  # 最后一个聚光灯步
+            page_new.click('.nav-item[data-route="settings"]')
+            page_new.wait_for_timeout(700)
+            check("点击入口时真实导航发生了", "#/settings" in page_new.url, page_new.url)
+            # CDP娘默认可见（桌面端）→ 这一步也走掉；若隐藏则已自动跳到收尾卡
+            if page_new.locator(".tutorial__ring").count():
+                check("CDP娘步骤高亮看板娘", True)
+                page_new.evaluate(
+                    """() => document.querySelector('#mascot')
+                         .dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))"""
+                )
+                page_new.wait_for_timeout(700)
             page_new.wait_for_selector(".tutorial__card", timeout=5000)
             check("走完聚光灯后出现收尾卡", True)
             check("点击入口时真实导航发生了", "#/settings" in page_new.url, page_new.url)

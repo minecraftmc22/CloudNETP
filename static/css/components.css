@@ -1266,3 +1266,214 @@
   font-size: 12px;
   color: var(--text-3);
 }
+
+/* ------------------------------------------------------------------ */
+/* 新手教程 · 精致化（0.6.23）：渐变头图、要点列表、小技巧、进度条      */
+/* ------------------------------------------------------------------ */
+.tutorial__tip {
+  width: min(320px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.tutorial__tip-accent {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 25%, transparent));
+}
+.tutorial__tip-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 12px;
+}
+.tutorial__tip-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-m);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--accent) 7%, transparent));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+}
+.tutorial__tip-icon .icon {
+  width: 20px;
+  height: 20px;
+}
+.tutorial__tip-kicker {
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.tutorial__tip-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--text-1);
+}
+.tutorial__tip-body {
+  margin: 0 0 10px;
+}
+.tutorial__bullets {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 11px;
+  padding: 0;
+  list-style: none;
+}
+.tutorial__bullets li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.tutorial__bullets .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.tutorial__tip-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--accent) 8%, var(--fill-subtle));
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.tutorial__tip-note .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.tutorial__hint {
+  margin-top: 11px;
+}
+.tutorial__progress {
+  height: 4px;
+  margin-top: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--fill-subtle);
+  overflow: hidden;
+}
+.tutorial__progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff));
+  transition: width var(--dur-slow) var(--ease-standard);
+}
+/* 居中卡：发光背景 + 渐变头图 + 功能 chip */
+.tutorial__card {
+  overflow: hidden;
+  isolation: isolate;
+}
+.tutorial__card-glow {
+  position: absolute;
+  inset: -50% -20% auto;
+  height: 260px;
+  z-index: -1;
+  background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 68%);
+  pointer-events: none;
+}
+.tutorial__hero {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 116px;
+  margin: -8px 0 16px;
+}
+.tutorial__hero-icon {
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  border-radius: 24px;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #c471f5));
+  color: #fff;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--accent) 38%, transparent);
+  animation: tutorial-float 3.4s var(--ease-standard) infinite;
+}
+.tutorial__hero-icon .icon {
+  width: 36px;
+  height: 36px;
+}
+.tutorial__spark {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0.55;
+  animation: tutorial-float 2.8s var(--ease-standard) infinite;
+}
+.tutorial__spark--a {
+  top: 18px;
+  left: calc(50% - 62px);
+}
+.tutorial__spark--b {
+  top: 36px;
+  right: calc(50% - 70px);
+  width: 5px;
+  height: 5px;
+  animation-delay: 0.5s;
+}
+.tutorial__spark--c {
+  bottom: 12px;
+  right: calc(50% - 44px);
+  width: 4px;
+  height: 4px;
+  animation-delay: 1s;
+}
+@keyframes tutorial-float {
+  0%, 100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -7px;
+  }
+}
+.tutorial__eyebrow {
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+}
+.tutorial__chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 16px;
+}
+.tutorial__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-pill);
+  background: var(--fill-subtle);
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+.tutorial__chip .icon {
+  color: var(--accent);
+}
+.tutorial__card .tutorial__progress {
+  margin: 18px 0 12px;
+}

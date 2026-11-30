@@ -156,17 +156,20 @@ def main() -> int:
             page.wait_for_selector(".tutorial__ring", timeout=5000)
 
             # 逐个点击高亮入口：点击后教程进入下一步，圈/说明卡要对准**下一步**的目标
+            # 新教程：files → 上传实战 → quick → chat → settings → CDP娘 → 收尾
+            # （聊天输入框无会话自动跳过）
             steps_chain = [
-                # (点击的路由, 下一步标题, 下一步的目标路由)
-                ("files", "快传", "quick"),
-                ("quick", "聊天", "chat"),
-                ("chat", "设置", "settings"),
+                # (被点元素的选择器或路由, 下一步标题, 下一步目标选择器)
+                ('.nav-item[data-route="files"]', "动手试试：上传一个文件", '#view-root [data-act="upload"]'),
+                ('#view-root [data-act="upload"]', "快传", '.nav-item[data-route="quick"]'),
+                ('.nav-item[data-route="quick"]', "聊天", '.nav-item[data-route="chat"]'),
+                ('.nav-item[data-route="chat"]', "设置", '.nav-item[data-route="settings"]'),
             ]
 
-            def spotlight_checks(route: str, step_name: str) -> None:
+            def spotlight_checks(selector: str, step_name: str) -> None:
                 stats = page.evaluate(
-                    """(route) => {
-                      const target = document.querySelector(`.nav-item[data-route="${route}"]`);
+                    """(selector) => {
+                      const target = document.querySelector(selector);
                       const ring = document.querySelector('.tutorial__ring');
                       const tip = document.querySelector('.tutorial__tip');
                       const nr = target.getBoundingClientRect();
@@ -185,28 +188,42 @@ def main() -> int:
                             && tr.top < nr.bottom && tr.bottom > nr.top),
                       };
                     }""",
-                    route,
+                    selector,
                 )
                 check(f"[{step_name}] 高亮圈对准目标", stats["ringOnTarget"])
                 check(f"[{step_name}] 说明卡完整在视口内", stats["tipInViewport"])
                 check(f"[{step_name}] 说明卡不压住高亮目标", stats["tipNotCoverTarget"])
 
-            spotlight_checks("files", "我的文件")
+            spotlight_checks('.nav-item[data-route="files"]', "我的文件")
             page.screenshot(path=str(OUT / "tutorial_mobile_spotlight.png"))
             overflow = page.evaluate(
                 "() => document.scrollingElement.scrollWidth - window.innerWidth"
             )
             check("页面无水平溢出", overflow <= 1, f"{overflow}px")
 
-            for clicked, next_title, next_route in steps_chain:
-                page.click(f'.nav-item[data-route="{clicked}"]')
+            for clicked, next_title, next_target in steps_chain:
+                if "upload" in clicked:
+                    page.evaluate(
+                        """() => document.querySelector('#view-root [data-act="upload"]')
+                             .dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))"""
+                    )
+                else:
+                    page.click(clicked)
                 page.wait_for_timeout(700)
                 tip = page.locator(".tutorial__tip-title").inner_text()
-                check(f"点击 {clicked} 进入「{next_title}」", next_title in tip, tip)
-                spotlight_checks(next_route, next_title)
+                check(f"点击高亮项进入「{next_title}」", next_title in tip, tip)
+                spotlight_checks(next_target, next_title)
 
             page.screenshot(path=str(OUT / "tutorial_mobile_settings.png"))
-            page.click('.nav-item[data-route="settings"]')  # 最后一步 → 收尾卡
+            page.click('.nav-item[data-route="settings"]')  # → CDP娘步（手机端可见）
+            page.wait_for_timeout(700)
+            if page.locator(".tutorial__ring").count():
+                spotlight_checks("#mascot", "CDP娘")
+                page.evaluate(
+                    """() => document.querySelector('#mascot')
+                         .dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))"""
+                )
+                page.wait_for_timeout(700)
             page.wait_for_selector(".tutorial__card", timeout=5000)
             card_fit2 = page.evaluate(
                 """() => {
