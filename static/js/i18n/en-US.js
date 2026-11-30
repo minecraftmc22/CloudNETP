@@ -2362,4 +2362,18 @@ export default {
     "Themes, the mascot and account security all live in Settings. You can replay this tour anytime via Settings → Account → Getting started.",
   "第 {n} / {total} 步": "Step {n} of {total}",
   "开始使用": "Get started",
+  "这是你的个人云盘：存文件、分享、和朋友互传聊天，都在这一个站里。跟着高亮提示把主要功能点一遍，随时可以跳过。":
+    "This is your personal cloud: store files, share, and chat or swap files with friends — all in one place. Follow the highlights to click through the basics; you can skip anytime.",
+  "开始体验": "Start the tour",
+  "你的网盘主页：上传文件、新建文件夹，右键有完整菜单，选中多项还能批量操作。":
+    "Your drive's home: upload files, create folders, right-click for the full menu, and select multiple items for batch actions.",
+  "把文件直接推给站内好友，对方点一下就收进网盘，不用走分享链接。":
+    "Push files straight to friends on this site — one tap and they're saved to their drive, no share link needed.",
+  "和好友单聊、建群聊，支持表情、图片、文件、@成员和消息撤回，对方不用刷新也能实时看到。":
+    "Chat one-on-one or in groups with stickers, images, files, @mentions and message recall — updates arrive in real time, no refresh needed.",
+  "主题外观、看板娘、账号安全都在这里；本教程随时可在「设置 → 账号 → 新手教程」重看。":
+    "Themes, the mascot and account security all live here. Replay this tour anytime via Settings → Account → Getting started.",
+  "一切就绪！": "All set!",
+  "主要功能就是这些，祝你用得愉快。": "That's the tour — enjoy your cloud!",
+  "点击高亮位置进入下一步": "Click the highlighted item to continue",
 };

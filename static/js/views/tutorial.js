@@ -1,47 +1,56 @@
 /**
- * 新手教程：首次登录（或从设置里重看）时的引导浮层。
+ * 新手教程：聚光灯式引导（0.6.21 改版）。
  *
+ * - 欢迎 / 收尾两步是居中卡片；中间各步用「聚光灯」高亮真实界面入口
+ *   （侧栏导航项），引导用户点击它——真实跳转会照常发生，随后自动进入下一步；
+ * - 高亮区之外的点击被遮罩挡住，不会误触别处；
  * - 新注册用户登录后自动弹一次（tutorialDone === false 时由 app.js 调起）；
  * - 老用户（tutorialDone === null）不自动弹，可从「设置 → 账号 → 新手教程」重看；
- * - 全程可跳过（「跳过教程」按钮 / Esc / 点背板），看完或跳过都会记 tutorialDone=true，
- *   之后不再自动弹。
+ * - 全程可跳过（右上角「跳过教程」/ Esc），看完或跳过都记 tutorialDone=true。
  */
 import { api } from "../api.js";
 import { H, t } from "../i18n.js";
 import { store } from "../store.js";
 
+/** 高亮圈比目标元素外扩多少 px */
+const PAD = 8;
+
 /** 教程步骤（写成函数：模块级 const 存 H 模板会在 import 时求值，翻译拿不到） */
 function steps() {
   return [
     {
+      center: true,
       icon: "i-cloud",
       title: t("欢迎来到 CloudNETP"),
-      body: t("这是你的个人云盘：存文件、分享、和朋友互传聊天，都在这一个站里。30 秒带你过一遍主要功能。"),
+      body: t("这是你的个人云盘：存文件、分享、和朋友互传聊天，都在这一个站里。跟着高亮提示把主要功能点一遍，随时可以跳过。"),
+      cta: t("开始体验"),
     },
     {
-      icon: "i-folder",
+      route: "files",
       title: t("我的文件"),
-      body: t("上传文件、新建文件夹，右键有完整菜单：预览、下载、分享、复制、移动、重命名。选中多项还能批量操作。"),
+      body: t("你的网盘主页：上传文件、新建文件夹，右键有完整菜单，选中多项还能批量操作。"),
     },
     {
-      icon: "i-link",
-      title: t("分享与快传"),
-      body: t("「分享链接」把文件发给任何人；「快传」直接把文件推给站内好友，对方点一下就收进网盘。"),
+      route: "quick",
+      title: t("快传"),
+      body: t("把文件直接推给站内好友，对方点一下就收进网盘，不用走分享链接。"),
     },
     {
-      icon: "i-chat",
+      route: "chat",
       title: t("聊天"),
-      body: t("和好友单聊、建群聊，支持表情、图片、文件、@成员和消息撤回。对方不用刷新也能实时看到。"),
+      body: t("和好友单聊、建群聊，支持表情、图片、文件、@成员和消息撤回，对方不用刷新也能实时看到。"),
     },
     {
-      icon: "i-bolt",
-      title: t("看板娘"),
-      body: t("右下角的小家伙可以拖动、滚轮缩放，位置会记住。在设置里还能给她接上大模型陪聊。"),
-    },
-    {
-      icon: "i-settings",
+      route: "settings",
       title: t("设置"),
-      body: t("主题外观、看板娘、账号安全都在「设置」里。这个教程随时可以在「设置 → 账号 → 新手教程」重看。"),
+      body: t("主题外观、看板娘、账号安全都在这里；本教程随时可在「设置 → 账号 → 新手教程」重看。"),
+    },
+    {
+      center: true,
+      icon: "i-spark",
+      title: t("一切就绪！"),
+      body: t("主要功能就是这些，祝你用得愉快。"),
+      cta: t("开始使用"),
     },
   ];
 }
@@ -55,15 +64,84 @@ export function showTutorial({ onDone } = {}) {
   root.className = "tutorial";
   const list = steps();
   let index = 0;
+  let currentTarget = null; // 当前聚光灯照着的元素
 
-  const paint = () => {
-    const step = list[index];
+  const targetEl = (step) =>
+    step.route ? document.querySelector(`.nav-item[data-route="${step.route}"]`) : null;
+
+  /** 聚光灯形态：四条遮罩围出高亮洞 + 高亮圈 + 跟随的说明卡 */
+  const paintSpotlight = (step, target) => {
     root.innerHTML = H`
-      <div class="tutorial__backdrop" data-tut-close></div>
+      <div class="tutorial__mask" data-tut-mask="top"></div>
+      <div class="tutorial__mask" data-tut-mask="bottom"></div>
+      <div class="tutorial__mask" data-tut-mask="left"></div>
+      <div class="tutorial__mask" data-tut-mask="right"></div>
+      <div class="tutorial__ring"></div>
+      <aside class="tutorial__tip" role="dialog" aria-label="${t("新手教程")}">
+        <h3 class="tutorial__tip-title">${step.title}</h3>
+        <p class="tutorial__tip-body">${step.body}</p>
+        <span class="tutorial__hint">
+          <svg class="icon"><use href="#i-cursor"/></svg>${t("点击高亮位置进入下一步")}
+        </span>
+        <div class="tutorial__dots">
+          ${list.map((_, i) => H`<span class="tutorial__dot ${i === index ? "is-on" : ""}"></span>`)}
+        </div>
+      </aside>
+      <button class="btn btn--subtle tutorial__skip" type="button" data-tut-skip>${t("跳过教程")}</button>`;
+
+    const ring = root.querySelector(".tutorial__ring");
+    const masks = {
+      top: root.querySelector('[data-tut-mask="top"]'),
+      bottom: root.querySelector('[data-tut-mask="bottom"]'),
+      left: root.querySelector('[data-tut-mask="left"]'),
+      right: root.querySelector('[data-tut-mask="right"]'),
+    };
+    const tip = root.querySelector(".tutorial__tip");
+
+    const place = () => {
+      if (!currentTarget || !currentTarget.isConnected) return;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const r = currentTarget.getBoundingClientRect();
+      const x0 = Math.max(0, r.left - PAD);
+      const y0 = Math.max(0, r.top - PAD);
+      const x1 = Math.min(vw, r.right + PAD);
+      const y1 = Math.min(vh, r.bottom + PAD);
+      const set = (el, left, top, width, height) =>
+        Object.assign(el.style, {
+          left: `${left}px`,
+          top: `${top}px`,
+          width: `${width}px`,
+          height: `${height}px`,
+        });
+      set(masks.top, 0, 0, vw, y0);
+      set(masks.bottom, 0, y1, vw, vh - y1);
+      set(masks.left, 0, y0, x0, y1 - y0);
+      set(masks.right, x1, y0, vw - x1, y1 - y0);
+      Object.assign(ring.style, {
+        left: `${x0}px`,
+        top: `${y0}px`,
+        width: `${x1 - x0}px`,
+        height: `${y1 - y0}px`,
+      });
+      // 说明卡优先放目标右侧，放不下换左侧，再不行贴屏幕边
+      const tw = tip.offsetWidth;
+      const th = tip.offsetHeight;
+      let tx = x1 + 14;
+      if (tx + tw > vw - 12) tx = x0 - tw - 14;
+      if (tx < 12) tx = Math.min(Math.max(12, x1 + 14), vw - tw - 12);
+      let ty = y0 + (y1 - y0) / 2 - th / 2;
+      ty = Math.min(Math.max(12, ty), vh - th - 12);
+      Object.assign(tip.style, { left: `${tx}px`, top: `${ty}px` });
+    };
+    place();
+  };
+
+  /** 居中卡片形态（欢迎 / 收尾） */
+  const paintCenter = (step) => {
+    root.innerHTML = H`
+      <div class="tutorial__backdrop"></div>
       <div class="tutorial__card" role="dialog" aria-modal="true" aria-label="${t("新手教程")}">
-        <button class="tutorial__skip icon-btn" type="button" data-tut-close title="${t("跳过教程")}">
-          <svg class="icon"><use href="#i-close"/></svg>
-        </button>
         <div class="tutorial__icon"><svg class="icon"><use href="#${step.icon}"/></svg></div>
         <h3 class="tutorial__title">${step.title}</h3>
         <p class="tutorial__body">${step.body}</p>
@@ -73,14 +151,24 @@ export function showTutorial({ onDone } = {}) {
         <div class="tutorial__foot">
           <span class="tutorial__count">${t("第 {n} / {total} 步", { n: index + 1, total: list.length })}</span>
           <span style="flex:1"></span>
-          <button class="btn btn--subtle" type="button" data-tut-prev ${index === 0 ? "hidden" : ""}>
-            ${t("上一步")}
-          </button>
-          <button class="btn btn--accent" type="button" data-tut-next>
-            ${index === list.length - 1 ? t("开始使用") : t("下一步")}
-          </button>
+          <button class="btn btn--accent" type="button" data-tut-cta>${step.cta}</button>
         </div>
-      </div>`;
+      </div>
+      <button class="btn btn--subtle tutorial__skip" type="button" data-tut-skip>${t("跳过教程")}</button>`;
+  };
+
+  const paint = () => {
+    const step = list[index];
+    let target = targetEl(step);
+    if (step.route && !target) {
+      // 目标入口不存在（极端布局/权限差异）：降级成居中卡，流程不断
+      paintCenter({ ...step, center: true, icon: "i-cursor", cta: t("下一步") });
+      currentTarget = null;
+      return;
+    }
+    currentTarget = target;
+    if (step.center) paintCenter(step);
+    else paintSpotlight(step, target);
   };
   paint();
 
@@ -88,6 +176,8 @@ export function showTutorial({ onDone } = {}) {
     if (!active) return;
     active = null;
     window.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("click", onDocClick, true);
+    window.removeEventListener("resize", onResize);
     root.remove();
     try {
       await api.patch("/api/me/settings", { tutorialDone: true });
@@ -98,26 +188,43 @@ export function showTutorial({ onDone } = {}) {
     }
     onDone?.();
   };
+  const next = () => {
+    if (index >= list.length - 1) return void finish();
+    index += 1;
+    paint();
+  };
   const onKey = (event) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
     void finish();
   };
-
-  root.addEventListener("click", (event) => {
-    const hit = event.target.closest("[data-tut-next],[data-tut-prev],[data-tut-close]");
-    if (!hit) return;
-    if (hit.hasAttribute("data-tut-close")) return void finish();
-    if (hit.hasAttribute("data-tut-prev")) {
-      index = Math.max(0, index - 1);
-      paint();
+  const onResize = () => {
+    if (active && currentTarget) paint();
+  };
+  const onDocClick = (event) => {
+    if (!active) return;
+    if (event.target.closest?.("[data-tut-skip]")) {
+      event.preventDefault();
+      return void finish();
+    }
+    if (list[index].center) {
+      if (event.target.closest?.("[data-tut-cta]")) {
+        event.preventDefault();
+        next();
+      }
       return;
     }
-    if (index >= list.length - 1) return void finish();
-    index += 1;
-    paint();
-  });
+    // 点到高亮入口：放行真实点击（导航照常发生），随后进入下一步
+    if (currentTarget && event.composedPath().includes(currentTarget)) {
+      setTimeout(() => {
+        if (active) next();
+      }, 350);
+    }
+  };
+
   window.addEventListener("keydown", onKey, true);
+  document.addEventListener("click", onDocClick, true);
+  window.addEventListener("resize", onResize);
 
   document.body.appendChild(root);
   active = root;

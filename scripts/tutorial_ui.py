@@ -165,25 +165,56 @@ def main() -> int:
             )
             check("老用户接口返回 tutorialDone=null", me_tut is None, str(me_tut))
 
-            # ---- 新用户：自动弹，逐步走完，完成后不再弹 ----
+            # ---- 新用户：自动弹 → 聚光灯逐步点击走完 ----
             errors_new: list[str] = []
             page_new = open_page(tokens["tut_new"], errors_new)
             try:
                 page_new.wait_for_selector(".tutorial__card", timeout=6000)
-                check("新用户登录后自动弹教程", True)
+                check("新用户登录后自动弹教程（欢迎卡）", True)
             except Exception:
-                check("新用户登录后自动弹教程", False)
+                check("新用户登录后自动弹教程（欢迎卡）", False)
             title1 = page_new.locator(".tutorial__title").inner_text()
             check("第一步是欢迎页", "欢迎" in title1, title1)
             page_new.screenshot(path=str(OUT / "tutorial_step1.png"))
 
-            # 「下一步」走到底（共 6 步，5 次 next 后按钮变「开始使用」）
-            for _ in range(5):
-                page_new.click("[data-tut-next]")
-                page_new.wait_for_timeout(150)
-            last_btn = page_new.locator("[data-tut-next]").inner_text()
-            check("最后一步按钮变「开始使用」", "开始使用" in last_btn, last_btn)
-            page_new.click("[data-tut-next]")
+            page_new.click("[data-tut-cta]")  # 开始体验
+            page_new.wait_for_selector(".tutorial__ring", timeout=5000)
+            check("欢迎后进入聚光灯形态", page_new.locator(".tutorial__ring").count() == 1)
+            check("聚光灯有四条遮罩", page_new.locator(".tutorial__mask").count() == 4)
+            first_route = page_new.locator(".tutorial__tip-title").inner_text()
+            check("第一个高亮是「我的文件」", "我的文件" in first_route, first_route)
+
+            # 高亮区外的导航被遮罩挡住：对「好友」项的位置取 elementFromPoint 应是遮罩
+            blocked = page_new.evaluate(
+                """() => {
+                  const el = document.querySelector('.nav-item[data-route="friends"]');
+                  const r = el.getBoundingClientRect();
+                  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                  return hit ? hit.className : "(none)";
+                }"""
+            )
+            check("高亮区外的导航被遮罩挡住", "tutorial__mask" in str(blocked), str(blocked))
+            check("误点位置没有触发跳转", "#/friends" not in page_new.url, page_new.url)
+
+            page_new.screenshot(path=str(OUT / "tutorial_spotlight.png"))
+
+            # 逐步点击高亮入口：真实导航发生 + 教程自动进下一步
+            expect_chain = [
+                ("files", "快传"),
+                ("quick", "聊天"),
+                ("chat", "设置"),
+            ]
+            for route, next_title in expect_chain:
+                page_new.click(f'.nav-item[data-route="{route}"]')
+                page_new.wait_for_timeout(700)  # 等导航 + 350ms 延迟进入下一步
+                tip = page_new.locator(".tutorial__tip-title").inner_text()
+                check(f"点击 {route} 后进入「{next_title}」", next_title in tip, tip)
+
+            page_new.click('[data-route="settings"].nav-item')  # 最后一个聚光灯步
+            page_new.wait_for_selector(".tutorial__card", timeout=5000)
+            check("走完聚光灯后出现收尾卡", True)
+            check("点击入口时真实导航发生了", "#/settings" in page_new.url, page_new.url)
+            page_new.click("[data-tut-cta]")  # 开始使用
             page_new.wait_for_timeout(800)
             check("走完后浮层关闭", page_new.locator(".tutorial").count() == 0)
             check("走完后 tutorial_done 已记 True", tutorial_done_of(uid_map["tut_new"]) is True)

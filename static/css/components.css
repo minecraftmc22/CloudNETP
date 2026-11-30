@@ -1103,21 +1103,25 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* 新手教程：全屏引导浮层，可跳过（看完/跳过都记 tutorialDone）        */
+/* 新手教程：聚光灯引导——高亮真实界面入口，点它进入下一步；           */
+/* 欢迎/收尾两步是居中卡片。全程可跳过，看完/跳过都记 tutorialDone     */
 /* ------------------------------------------------------------------ */
 .tutorial {
   position: fixed;
   inset: 0;
   z-index: 120;
-  display: grid;
-  place-items: center;
+  pointer-events: none;
+}
+/* 遮罩四条边（围出高亮洞）+ 居中卡的背板：挡住高亮区之外的点击 */
+.tutorial__mask,
+.tutorial__backdrop {
+  position: fixed;
+  background: color-mix(in srgb, var(--bg-a) 40%, rgba(10, 8, 20, 0.55));
+  pointer-events: auto;
+  animation: tutorial-fade var(--dur-base) var(--ease-standard);
 }
 .tutorial__backdrop {
-  position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--bg-a) 46%, rgba(14, 8, 24, 0.55));
-  backdrop-filter: blur(4px);
-  animation: tutorial-fade var(--dur-base) var(--ease-standard);
 }
 @keyframes tutorial-fade {
   from {
@@ -1127,8 +1131,91 @@
     opacity: 1;
   }
 }
+/* 高亮圈：套在目标元素外圈，不拦截点击（目标保持可点） */
+.tutorial__ring {
+  position: fixed;
+  border: 2px solid var(--accent);
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--accent) 22%, transparent),
+    var(--shadow-3);
+  animation: tutorial-pulse 1.8s var(--ease-standard) infinite;
+}
+@keyframes tutorial-pulse {
+  50% {
+    box-shadow:
+      0 0 0 10px color-mix(in srgb, var(--accent) 10%, transparent),
+      var(--shadow-3);
+  }
+}
+/* 跟随目标的说明卡 */
+.tutorial__tip {
+  position: fixed;
+  width: min(268px, calc(100vw - 24px));
+  padding: 14px 16px 12px;
+  border: 1px solid color-mix(in srgb, var(--acrylic-border) calc(var(--op-dialog, 1) * 100%), transparent);
+  border-radius: var(--radius-m);
+  background: var(--panel-surface);
+  box-shadow: var(--shadow-3);
+  pointer-events: auto;
+  animation: pop-in var(--dur-base) var(--ease-fluent);
+}
+.tutorial__tip-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text-1);
+}
+.tutorial__tip-body {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+.tutorial__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.tutorial__hint .icon {
+  width: 14px;
+  height: 14px;
+}
+.tutorial__tip .tutorial__dots {
+  justify-content: flex-start;
+  margin: 10px 0 0;
+}
+.tutorial__dots {
+  display: flex;
+  gap: 6px;
+}
+.tutorial__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--fill-subtle);
+  transition: width var(--dur-base) var(--ease-standard), background var(--dur-base) var(--ease-standard);
+}
+.tutorial__dot.is-on {
+  width: 18px;
+  background: var(--accent);
+}
+/* 跳过按钮：固定在右上角，所有形态都在 */
+.tutorial__skip {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  pointer-events: auto;
+}
+/* 居中卡片（欢迎 / 收尾） */
 .tutorial__card {
-  position: relative;
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
   width: min(420px, calc(100vw - 32px));
   padding: 28px 26px 20px;
   border: 1px solid color-mix(in srgb, var(--acrylic-border) calc(var(--op-dialog, 1) * 100%), transparent);
@@ -1136,12 +1223,8 @@
   background: var(--panel-surface);
   box-shadow: var(--shadow-3);
   text-align: center;
+  pointer-events: auto;
   animation: pop-in var(--dur-base) var(--ease-fluent);
-}
-.tutorial__skip {
-  position: absolute;
-  top: 10px;
-  right: 10px;
 }
 .tutorial__icon {
   display: grid;
@@ -1170,22 +1253,9 @@
   line-height: 1.7;
   color: var(--text-2);
 }
-.tutorial__dots {
-  display: flex;
+.tutorial__card .tutorial__dots {
   justify-content: center;
-  gap: 6px;
   margin: 18px 0 14px;
-}
-.tutorial__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--fill-subtle);
-  transition: width var(--dur-base) var(--ease-standard), background var(--dur-base) var(--ease-standard);
-}
-.tutorial__dot.is-on {
-  width: 18px;
-  background: var(--accent);
 }
 .tutorial__foot {
   display: flex;
