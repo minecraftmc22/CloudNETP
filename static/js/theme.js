@@ -70,12 +70,26 @@ function accentTint(colors, theme) {
   return gradientCss(colors.map((c) => withAlpha(c, alpha)));
 }
 
+/**
+ * 壁纸预设。tone 标记这块底色的明暗倾向：
+ *   樱雾 / 素色 / 自定义图 = 跟随主题（tone 为空）
+ *   夜樱 / 黑 = 深色，奶油 / 白 = 浅色
+ * 深色壁纸配亮色主题就是深底深字，浅色壁纸配暗色主题就是浅底浅字，都读不出来，
+ * 所以有 tone 的壁纸会把界面的明暗一起钉死（见 applyAppearance）。
+ */
 export const WALLPAPERS = [
   { id: "sakura", name: "樱雾" },
-  { id: "night", name: "夜樱" },
-  { id: "cream", name: "奶油" },
+  { id: "night", name: "夜樱", tone: "dark" },
+  { id: "cream", name: "奶油", tone: "light" },
   { id: "plain", name: "素色" },
+  { id: "black", name: "黑", tone: "dark" },
+  { id: "white", name: "白", tone: "light" },
 ];
+
+/** 壁纸固定的明暗；没有就返回 null（跟随主题模式） */
+export function wallpaperTone(id) {
+  return WALLPAPERS.find((w) => w.id === id)?.tone || null;
+}
 
 const MEDIA = window.matchMedia("(prefers-color-scheme: dark)");
 const CACHE_KEY = "cn:appearance";
@@ -210,11 +224,13 @@ function applyAccentStyle(root, settings, theme) {
 export function applyAppearance(settings = {}) {
   const root = document.documentElement;
   const mode = settings.themeMode ?? 2;
-  const theme = resolveTheme(mode);
   // custom 只是“用自定义图片”的标记，图片没了就回落到默认壁纸
   const wantsCustom = settings.wallpaper === "custom";
   const custom = wantsCustom && !!settings.backgroundImage;
   const wallpaper = wantsCustom ? (custom ? "custom" : "sakura") : settings.wallpaper || "sakura";
+  // 深色壁纸配亮色主题 = 深底深字，浅色壁纸配暗色主题 = 浅底浅字，都读不出来；
+  // 所以带明暗倾向的预设壁纸把界面明暗一起钉死，樱雾/素色/自定义图仍跟随主题模式。
+  const theme = wallpaperTone(wallpaper) || resolveTheme(mode);
 
   root.dataset.theme = theme;
   root.dataset.wallpaper = wallpaper;

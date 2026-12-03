@@ -26,6 +26,7 @@ import {
   patchSettingsLocal,
   rememberBackgroundLuma,
   snapshotDataUrl,
+  wallpaperTone,
 } from "../theme.js";
 import { getMascotScale, isMascotWheelZoom, setMascotScale, setMascotWheelZoom } from "../ui/live2d.js";
 import { askDesktopPermission, desktopPermission, resetNotifierCursor } from "../ui/notify.js";
@@ -275,7 +276,7 @@ export function renderSettings(root, { tab } = {}) {
             <div class="setting-row">
               <div class="setting-row__main">
                 <div class="setting-row__label">主题模式</div>
-                <div class="setting-row__desc">跟随系统时会随 Windows 深色模式自动切换</div>
+                <div class="setting-row__desc" data-theme-mode-desc>跟随系统时会随 Windows 深色模式自动切换</div>
               </div>
               <div class="segmented segmented--wide" data-theme-seg>
                 <div class="segmented__thumb" data-thumb></div>
@@ -363,7 +364,7 @@ export function renderSettings(root, { tab } = {}) {
                 </div>
               </div>
             </div>
-            <div class="setting-row">
+            <div class="setting-row setting-row--stack">
               <div class="setting-row__main">
                 <div class="setting-row__label">背景壁纸</div>
                 <div class="setting-row__desc">云母（Mica）底层的取色来源；也可以换成自己的图片</div>
@@ -373,7 +374,6 @@ export function renderSettings(root, { tab } = {}) {
                   (w) =>
                     H`<button class="wallpaper-opt wp-${w.id} ${w.id === wallpaper ? "is-active" : ""}"
                        type="button" data-wallpaper="${w.id}" title="${t(w.name)}">
-                       ${w.id === "plain" ? '<svg class="icon icon--s"><use href="#i-close"/></svg>' : ""}
                        <span class="wallpaper-opt__name">${t(w.name)}</span>
                      </button>`
                 ).join("")}
@@ -1791,6 +1791,32 @@ export function renderSettings(root, { tab } = {}) {
     });
   });
 
+  /* 夜樱/黑、奶油/白 这类自带明暗的壁纸会把界面明暗一起定死（深色底配深色字读不出来），
+     这时主题模式只是展示当前绑定的明暗，按钮禁用；换回樱雾/素色就恢复可选。 */
+  const modeDesc = root.querySelector("[data-theme-mode-desc]");
+  const MODE_DESC_DEFAULT = t("跟随系统时会随 Windows 深色模式自动切换");
+
+  function syncThemeLock() {
+    const settings = store.get().user?.settings || {};
+    const wp = settings.wallpaper === "custom" && !settings.backgroundImage
+      ? "sakura"
+      : settings.wallpaper || "sakura";
+    const tone = wallpaperTone(wp);
+    const locked = Boolean(tone);
+    segBtns.forEach((b) => {
+      b.disabled = locked;
+      if (locked) b.classList.toggle("is-active", b.dataset.mode === String(tone === "dark" ? 1 : 0));
+    });
+    seg.classList.toggle("is-locked", locked);
+    layoutThumb();
+    if (modeDesc) {
+      if (!locked) modeDesc.textContent = MODE_DESC_DEFAULT;
+      else if (tone === "dark") modeDesc.textContent = t("当前壁纸是深色，界面固定深色；换回樱雾或素色可跟随上面的设置");
+      else modeDesc.textContent = t("当前壁纸是浅色，界面固定浅色；换回樱雾或素色可跟随上面的设置");
+    }
+  }
+  syncThemeLock();
+
   /* --- 主题色：单色 / 渐变（2–5 个颜色） --- */
   const solidPane = root.querySelector("[data-accent-solid]");
   const gradPane = root.querySelector("[data-accent-gradient]");
@@ -2164,6 +2190,7 @@ export function renderSettings(root, { tab } = {}) {
   function selectWallpaper(id) {
     wpButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.wallpaper === id));
     persist({ wallpaper: id });
+    syncThemeLock();
   }
 
   function openBgPicker() {

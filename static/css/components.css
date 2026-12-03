@@ -435,6 +435,17 @@
   color: color-mix(in srgb, var(--accent) 42%, var(--text-1));
   font-weight: 600;
 }
+/* 深色/浅色壁纸会把界面明暗钉死，这时主题模式不可选，只作展示 */
+.segmented__btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.segmented.is-locked {
+  cursor: default;
+}
+.segmented.is-locked .segmented__btn.is-active {
+  opacity: 1;
+}
 
 /* 设置页里的定宽分段控件（小屏会被 .setting-row 的规则拉满） */
 .segmented--wide {

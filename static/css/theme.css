@@ -321,6 +321,24 @@ h1, h2, h3, h4, p {
   display: none;
 }
 
+/* 纯黑 / 纯白：不带任何取色晕染，就是一整块底色 */
+:root[data-wallpaper="black"] .backdrop {
+  background: #050508;
+}
+:root[data-wallpaper="white"] .backdrop {
+  background: #ffffff;
+}
+:root[data-wallpaper="black"] .backdrop__blob,
+:root[data-wallpaper="white"] .backdrop__blob {
+  display: none;
+}
+/* 纯白底 + 白色半透明面板，边界几乎看不见，线框稍加深一点 */
+:root[data-wallpaper="white"] {
+  --stroke: rgba(124, 58, 237, 0.15);
+  --stroke-strong: rgba(124, 58, 237, 0.24);
+  --stroke-hair: rgba(124, 58, 237, 0.1);
+}
+
 /* 自定义图片壁纸：图片在下，中性蒙层在上，保证文字可读又不改掉图片的色相。
    蒙层强度 --bg-scrim / --bg-veil 由 theme.js 按图片平均亮度动态写入：
    亮照片压得更狠，暗照片放得更开，默认值兜底。 */

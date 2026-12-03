@@ -1370,20 +1370,29 @@ a.setting-row--link:hover .setting-row__chevron {
   background: rgba(20, 10, 30, 0.42);
   backdrop-filter: blur(4px);
 }
+/* 缩略图要和真实背景一致：樱雾 / 素色跟随主题明暗，其余是固定色。
+   樱雾额外叠两团取色晕染，素色只留干净底色，一眼能分出这两个。 */
 .wp-sakura {
-  background: linear-gradient(150deg, #fdf4fa, #f2ecfe 55%, #e9f4ff);
+  background:
+    radial-gradient(120% 90% at 12% 8%, color-mix(in srgb, var(--accent) 42%, transparent), transparent 68%),
+    radial-gradient(90% 80% at 88% 84%, rgba(255, 198, 230, 0.5), transparent 70%),
+    linear-gradient(150deg, var(--bg-a), var(--bg-b) 55%, var(--bg-c));
 }
 .wp-night {
-  background: linear-gradient(150deg, #0b0716, #2a1a52 60%, #0a0a1e);
+  background: linear-gradient(160deg, #0b0716 0%, #171034 48%, #0a0a1e 100%);
 }
 .wp-cream {
-  background: linear-gradient(150deg, #fffaf2, #fdf1f6 58%, #f4f0ff);
+  background: linear-gradient(150deg, #fffaf2 0%, #fdf1f6 55%, #f4f0ff 100%);
 }
 .wp-plain {
-  background: var(--fill-hover);
-  display: grid;
-  place-items: center;
-  color: var(--text-3);
+  background: linear-gradient(150deg, var(--bg-a), var(--bg-b) 55%, var(--bg-c));
+}
+.wp-black {
+  background: #050508;
+}
+.wp-white {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px var(--stroke-strong);
 }
 
 /* 自定义背景图缩略块 */
