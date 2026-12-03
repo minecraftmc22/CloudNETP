@@ -40,11 +40,13 @@ def check(ok: bool, msg: str) -> None:
 
 # 期望：亮色/暗色主题下每档壁纸的实际底色特征，以及预览块是否一致
 CASES = [
-    # id, name, 主题模式, 期望主题, 背景应含, 预览应含
+    # id, name, 先点的主题模式, 期望主题, 背景应含, 预览应含
     ("sakura", "樱雾", 1, "dark", "rgb(21, 15, 33)", "21, 15, 33"),
     ("night", "夜樱", 0, "dark", "rgb(11, 7, 22)", "11, 7, 22"),
     ("cream", "奶油", 1, "light", "rgb(255, 250, 242)", "255, 250, 242"),
     ("plain", "素色", 1, "dark", "rgb(21, 15, 33)", "21, 15, 33"),
+    # 黑/白跟随主题模式渲染：点「黑」把模式带到暗色、点「白」带到亮色，
+    # 所以无论先点哪个模式，选完的主题都是固定的
     ("black", "黑", 0, "dark", "rgb(5, 5, 8)", "5, 5, 8"),
     ("white", "白", 1, "light", "rgb(255, 255, 255)", "255, 255, 255"),
 ]
@@ -153,12 +155,36 @@ def main() -> None:
             check(info["theme"] == exp_theme, f"{name}: 界面主题应为 {exp_theme}，实际 {info['theme']}")
             check(bg_hint in info["bg"], f"{name}: 背景应含 {bg_hint}，实际 {info['bg'][:90]}")
             check(prev_hint in info["tile"], f"{name}: 缩略图应含 {prev_hint}，实际 {info['tile'][:90]}")
-            if wp_id in ("night", "cream", "black", "white"):
+            if wp_id in ("night", "cream"):
                 check(info["locked"] and info["disabled"], f"{name}: 主题模式应锁定禁用")
                 # 断言不绑定语言：中文提示含「固定」，英文提示含 "stays"
                 check("固定" in info["desc"] or "stays" in info["desc"], f"{name}: 说明文案应提示固定明暗 —— {info['desc']}")
+            elif wp_id in ("black", "white"):
+                # 黑/白跟随主题模式，按钮保持可选；说明文案提示联动
+                check(not info["locked"] and not info["disabled"], f"{name}: 主题模式应可选")
+                check("跟随" in info["desc"] or "follows" in info["desc"], f"{name}: 说明文案应提示黑白联动 —— {info['desc']}")
             else:
                 check(not info["locked"] and not info["disabled"], f"{name}: 主题模式应可选")
+
+        # 黑/白镜像：暗色→黑底、亮色→白底，模式切过来壁纸自动互换，格子高亮跟着生效档走
+        TILE_ACTIVE = """(() => {
+          const a = document.querySelector('.wallpaper-opt.is-active');
+          return { theme: document.documentElement.dataset.theme,
+                   wp: document.documentElement.dataset.wallpaper,
+                   active: a ? a.dataset.wallpaper : null };
+        })()"""
+        js("document.querySelector('.wallpaper-opt[data-wallpaper=\"black\"]')?.click()")
+        time.sleep(1.0)
+        st = js(TILE_ACTIVE)
+        check(st["theme"] == "dark" and st["wp"] == "black" and st["active"] == "black", f"选黑→暗色黑底 {st}")
+        js("document.querySelector('[data-mode=\"0\"]')?.click()")
+        time.sleep(1.0)
+        st = js(TILE_ACTIVE)
+        check(st["theme"] == "light" and st["wp"] == "white" and st["active"] == "white", f"切亮色→自动变白 {st}")
+        js("document.querySelector('[data-mode=\"1\"]')?.click()")
+        time.sleep(1.0)
+        st = js(TILE_ACTIVE)
+        check(st["theme"] == "dark" and st["wp"] == "black" and st["active"] == "black", f"切暗色→自动变黑 {st}")
 
         # 换回樱雾后主题按钮恢复，且跟着原来的模式走
         js("document.querySelector('.wallpaper-opt[data-wallpaper=\"sakura\"]')?.click()")
