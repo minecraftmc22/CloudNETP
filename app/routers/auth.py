@@ -1321,7 +1321,11 @@ def update_settings(
     if "wallpaper" in patch:
         row.wallpaper_custom = True
     if "accent_color" in patch or "accent_style" in patch:
-        row.accent_custom = True
+        # 换预设壁纸时前端会把主题色一起换成壁纸的搭配色（云母取色的联动）：
+        # 这种跟着壁纸走的变色不算「自己挑过颜色」，之后换壁纸还能继续跟着走
+        follow = "wallpaper" in patch and patch.get("wallpaper") != "custom"
+        if not follow:
+            row.accent_custom = True
     db.commit()
     return {"settings": user_payload(db, user)["settings"]}
 

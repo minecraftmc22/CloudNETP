@@ -81,6 +81,8 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
             "themeMode": s.theme_mode,
             "accentColor": accent,
             "accentStyle": accent_style,
+            # 用户是否亲手挑过主题色：False = 换壁纸时主题色跟着壁纸搭配色走
+            "accentCustom": bool(s.accent_custom),
             "wallpaper": wallpaper,
             "backgroundImage": (
                 f"/api/background/{s.background_image}" if s.background_image else None

@@ -26,6 +26,8 @@ import {
   patchSettingsLocal,
   rememberBackgroundLuma,
   snapshotDataUrl,
+  presetBackdropCanvas,
+  wallpaperAccent,
   wallpaperTone,
 } from "../theme.js";
 import { getMascotScale, isMascotWheelZoom, setMascotScale, setMascotWheelZoom } from "../ui/live2d.js";
@@ -46,7 +48,13 @@ async function persist(patch) {
   const local = patchSettingsLocal(patch);
   if (!local) return;
   try {
-    await api.patch("/api/me/settings", patch);
+    const res = await api.patch("/api/me/settings", patch);
+    // 服务端会在返回里补上我们看不到的派生状态（比如 accentCustom），
+    // 合并回本地，别让界面拿着过期标记做判断
+    if (res?.settings) {
+      const { user } = store.get();
+      if (user) store.set({ user: { ...user, settings: { ...user.settings, ...res.settings } } });
+    }
   } catch {
     Toast.error("设置已应用，但同步到服务器失败");
   }
@@ -301,7 +309,7 @@ export function renderSettings(root, { tab } = {}) {
                   </div>
                   <div class="accent-editor__acts">
                     <button class="btn btn--subtle btn--sm accent-editor__pick" type="button"
-                            data-act="pick-bg" ${s.backgroundImage ? "" : "disabled"}>
+                            data-act="pick-bg" ${s.backgroundImage || wallpaperAccent(s.wallpaper) ? "" : "disabled"}>
                       <svg class="icon icon--s"><use href="#i-image"/></svg>${t("从背景取色")}
                     </button>
                     <button class="btn btn--subtle btn--sm accent-editor__pick accent-editor__pick--ai"
@@ -2083,18 +2091,41 @@ export function renderSettings(root, { tab } = {}) {
     btn.addEventListener("click", () => applyGradient(btn.dataset.accentPreset.split(",")));
   });
 
+  /** 当前要不要读上传的背景图：只有壁纸真的在用这张图（custom）才算 */
+  const activeImage = () => {
+    const s = store.get().user?.settings || {};
+    return s.wallpaper === "custom" ? s.backgroundImage || "" : "";
+  };
+
   pickFromBg?.addEventListener("click", async () => {
-    const url = store.get().user?.settings?.backgroundImage;
-    if (!url) {
+    const url = activeImage();
+    if (!url && wallpaperAccent(document.documentElement.dataset.wallpaper) == null) {
       Toast.error("先上传一张背景图");
       return;
     }
     pickFromBg.disabled = true;
     try {
-      const img = await loadImageUrl(url);
-      // 背景图取色默认走渐变：一张图里通常有两三个能用的色调
-      const colors = dominantColors(img, 3);
+      let colors;
+      if (url) {
+        const img = await loadImageUrl(url);
+        // 背景图取色默认走渐变：一张图里通常有两三个能用的色调
+        colors = dominantColors(img, 3);
+      } else {
+        // 预设壁纸：按当前主题把壁纸渐变采样一遍，取色跟看到的一致
+        const canvas = presetBackdropCanvas(
+          document.documentElement.dataset.wallpaper,
+          document.documentElement.dataset.theme
+        );
+        colors = canvas ? dominantColors(canvas, 3) : [];
+      }
       if (!colors.length) {
+        // 纯黑白这类没有彩色的底：直接落到这档壁纸的搭配色
+        const fallback = wallpaperAccent(document.documentElement.dataset.wallpaper);
+        if (fallback) {
+          applyAccent(fallback);
+          Toast.success(t("纯色壁纸取不出渐变，主题色已换成它的搭配色"));
+          return;
+        }
         Toast.error("这张图取不出颜色，换一张试试");
         return;
       }
@@ -2112,9 +2143,10 @@ export function renderSettings(root, { tab } = {}) {
 
   async function pickAccentByAi() {
     if (!aiPick || aiPick.disabled) return;
-    const url = store.get().user?.settings?.backgroundImage;
-    if (!url) {
-      // 没图就没得看，先提示，别白跑一次接口
+    const url = activeImage();
+    const presetId = document.documentElement.dataset.wallpaper;
+    if (!url && wallpaperAccent(presetId) == null) {
+      // 没图也没预设壁纸可采样，先提示，别白跑一次接口
       Toast.warn(t("还没设置背景图，AI 取色用不了（去「设置 → 外观」换一张自定义背景图）"));
       return;
     }
@@ -2139,9 +2171,18 @@ export function renderSettings(root, { tab } = {}) {
         Toast.warn(t("还没填 AI 接口，去「设置 → 看板娘 · 对话设置」填好就能取色啦~"));
         return;
       }
-      const img = await loadImageUrl(url);
-      const candidates = dominantColors(img, 8);
-      const image = snapshotDataUrl(img, 768, 0.82);
+      let candidates;
+      let image;
+      if (url) {
+        const img = await loadImageUrl(url);
+        candidates = dominantColors(img, 8);
+        image = snapshotDataUrl(img, 768, 0.82);
+      } else {
+        // 预设壁纸：把壁纸渐变画成小图交给模型看，候选色也按同一份渐变采
+        const canvas = presetBackdropCanvas(presetId, document.documentElement.dataset.theme);
+        candidates = canvas ? dominantColors(canvas, 8) : [];
+        image = canvas ? snapshotDataUrl(canvas, 768, 0.82) : "";
+      }
       if (!image) {
         Toast.error(t("背景图读取失败，请重新上传"));
         return;
@@ -2189,7 +2230,16 @@ export function renderSettings(root, { tab } = {}) {
 
   function selectWallpaper(id) {
     wpButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.wallpaper === id));
-    persist({ wallpaper: id });
+    const patch = { wallpaper: id };
+    // 云母取色：没自己挑过主题色时，预设壁纸把它搭配好的颜色一起带上；
+    // 自己挑过（accentCustom）就完全尊重本人的选择
+    const companion = id === "custom" ? null : wallpaperAccent(id);
+    if (companion && !store.get().user?.settings?.accentCustom) {
+      patch.accentColor = companion;
+      patch.accentStyle = { mode: "solid", colors: [companion] };
+      markAccent(companion);
+    }
+    persist(patch);
     syncThemeLock();
   }
 
@@ -2217,7 +2267,12 @@ export function renderSettings(root, { tab } = {}) {
     if (plus) plus.hidden = !!url;
     if (bgName) bgName.textContent = url ? t("自定义") : t("上传图片");
     if (bgActions) bgActions.hidden = !url;
-    if (pickFromBg) pickFromBg.disabled = !url;
+    // 预设壁纸按渐变采样、纯色壁纸落到搭配色，所以「从背景取色」始终可用；
+    // 只有没有图也不是预设（理论上不会出现）才禁用
+    if (pickFromBg) {
+      pickFromBg.disabled =
+        !url && wallpaperAccent(document.documentElement.dataset.wallpaper) == null;
+    }
   }
 
   bgInput?.addEventListener("change", async () => {

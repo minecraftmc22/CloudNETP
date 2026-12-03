@@ -76,19 +76,80 @@ function accentTint(colors, theme) {
  *   夜樱 / 黑 = 深色，奶油 / 白 = 浅色
  * 深色壁纸配亮色主题就是深底深字，浅色壁纸配暗色主题就是浅底浅字，都读不出来，
  * 所以有 tone 的壁纸会把界面的明暗一起钉死（见 applyAppearance）。
+ * accent 是这档壁纸的搭配主题色（云母取色）：用户没自己挑过颜色时，换壁纸跟着换。
+ * tint 是各主题下壁纸渐变的真实颜色，「从背景取色 / AI 取色」按它采样。
  */
 export const WALLPAPERS = [
-  { id: "sakura", name: "樱雾" },
-  { id: "night", name: "夜樱", tone: "dark" },
-  { id: "cream", name: "奶油", tone: "light" },
-  { id: "plain", name: "素色" },
-  { id: "black", name: "黑", tone: "dark" },
-  { id: "white", name: "白", tone: "light" },
+  {
+    id: "sakura",
+    name: "樱雾",
+    accent: "#c084fc",
+    tint: { light: ["#fdf4fa", "#f2ecfe", "#e9f4ff"], dark: ["#150f21", "#1c1430", "#100d1e"] },
+  },
+  {
+    id: "night",
+    name: "夜樱",
+    tone: "dark",
+    accent: "#a78bfa",
+    tint: { light: ["#efe9fb", "#e2e2fd", "#dfeafd"], dark: ["#0b0716", "#171034", "#0a0a1e"] },
+  },
+  {
+    id: "cream",
+    name: "奶油",
+    tone: "light",
+    accent: "#fbbf24",
+    tint: { light: ["#fffaf2", "#fdf1f6", "#f4f0ff"], dark: ["#241c2e", "#2a2138", "#1f1a2c"] },
+  },
+  {
+    id: "plain",
+    name: "素色",
+    accent: "#60a5fa",
+    tint: { light: ["#f7f6fa", "#f2f2f6", "#eef0f4"], dark: ["#141317", "#17161c", "#111015"] },
+  },
+  {
+    id: "black",
+    name: "黑",
+    tone: "dark",
+    accent: "#818cf8",
+    tint: { light: ["#e9e9ee", "#e4e4ea", "#dfdfe6"], dark: ["#050508", "#050508", "#050508"] },
+  },
+  {
+    id: "white",
+    name: "白",
+    tone: "light",
+    accent: "#5aa9e6",
+    tint: { light: ["#ffffff", "#ffffff", "#ffffff"], dark: ["#f5f6f8", "#f5f6f8", "#f5f6f8"] },
+  },
 ];
 
 /** 壁纸固定的明暗；没有就返回 null（跟随主题模式） */
 export function wallpaperTone(id) {
   return WALLPAPERS.find((w) => w.id === id)?.tone || null;
+}
+
+/** 壁纸的搭配主题色；自定义图没有（它自己取色） */
+export function wallpaperAccent(id) {
+  return WALLPAPERS.find((w) => w.id === id)?.accent || null;
+}
+
+/**
+ * 预设壁纸的取色样本：按当前主题把壁纸渐变画到画布上，
+ * 「从背景取色 / AI 取色」拿它当背景采样源（自定义图仍然用真图）。
+ */
+export function presetBackdropCanvas(id, theme) {
+  const colors = WALLPAPERS.find((w) => w.id === id)?.tint?.[theme === "dark" ? "dark" : "light"];
+  // 纯色壁纸（黑白）没有渐变可采：交给「落到搭配色」的兜底，别硬造颜色
+  if (!colors?.length || new Set(colors).size === 1) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = 72;
+  canvas.height = 72;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const grad = ctx.createLinearGradient(0, 0, 72, 72);
+  colors.forEach((c, i) => grad.addColorStop(colors.length === 1 ? 0 : i / (colors.length - 1), c));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 72, 72);
+  return canvas;
 }
 
 const MEDIA = window.matchMedia("(prefers-color-scheme: dark)");
