@@ -149,6 +149,10 @@ class UserSetting(Base):
     wallpaper: Mapped[str] = mapped_column(String(64), nullable=False, default="sakura")
     # 自定义背景图只存文件名；wallpaper=="custom" 时才有意义
     background_image: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 用户是否自己选过壁纸 / 背景图（True = 站点默认壁纸对这个人不再生效）
+    wallpaper_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 用户是否自己选过主题色（True = 站点默认主题色对这个人不再生效）
+    accent_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     show_mascot: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     show_petals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     trash_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

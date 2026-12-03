@@ -164,6 +164,9 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         # 消息提醒：站内小卡片默认开，桌面通知默认关（还要浏览器授权）
         "notify_inapp": "BOOLEAN NOT NULL DEFAULT 1",
         "notify_desktop": "BOOLEAN NOT NULL DEFAULT 0",
+        # 用户是否自己选过壁纸 / 主题色：老库补列后为 0，即老用户先看到站点默认外观
+        "wallpaper_custom": "BOOLEAN NOT NULL DEFAULT 0",
+        "accent_custom": "BOOLEAN NOT NULL DEFAULT 0",
     },
     "quick_transfers": {
         # 站内快传改成「接收方同意后才进我的文件」：老记录都是已投递的，按已接收处理

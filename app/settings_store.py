@@ -69,6 +69,10 @@ DEFAULTS: dict[str, str] = {
     "sticker_gif_max_mb": "6",
     # 每个群的群文件配额（GB）：不占个人配额，只算进群的这一份
     "group_file_quota_gb": "10",
+    # 站点默认外观（管理员在后台「设置 → 默认外观」里改）：
+    # 只对没自己选过壁纸 / 主题色的用户生效；壁纸限六档预设，主题色是 #rrggbb
+    "default_wallpaper": "sakura",
+    "default_accent_color": "#c084fc",
 }
 
 

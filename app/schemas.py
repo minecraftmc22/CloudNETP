@@ -516,6 +516,11 @@ class AdminSettingsIn(CamelModel):
     chat_group_max_members: int | None = Field(default=None, ge=2, le=2000)
     # 每个群的群文件配额（GB）
     group_file_quota_gb: int | None = Field(default=None, ge=1, le=1024)
+    # 站点默认外观：壁纸限六档预设（不含 custom，那是用户自己上传的图）；主题色 #rrggbb
+    default_wallpaper: str | None = Field(
+        default=None, pattern="^(sakura|night|cream|plain|black|white)$"
+    )
+    default_accent_color: str | None = Field(default=None, pattern="^#[0-9a-fA-F]{6}$")
 
 
 class AdminQuickCleanupIn(CamelModel):

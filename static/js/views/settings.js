@@ -367,7 +367,7 @@ export function renderSettings(root, { tab } = {}) {
             <div class="setting-row setting-row--stack">
               <div class="setting-row__main">
                 <div class="setting-row__label">背景壁纸</div>
-                <div class="setting-row__desc">云母（Mica）底层的取色来源；也可以换成自己的图片</div>
+                <div class="setting-row__desc">云母（Mica）底层的取色来源；也可以换成自己的图片（没选过时跟随站点默认）</div>
               </div>
               <div class="wallpaper-row" data-wallpapers>
                 ${WALLPAPERS.map(

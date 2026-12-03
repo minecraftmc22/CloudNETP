@@ -189,6 +189,9 @@ def meta(db: Session = Depends(get_db)) -> dict:
         # 站里还没有用户：这次注册会自动成为超级管理员，注册页拿它做提示
         "firstUser": db.scalar(select(func.count()).select_from(User)) == 0,
         "announcement": settings_store.get_value(db, "site_announcement"),
+        # 站点默认外观：登录页按这个上色；对没自己选过壁纸 / 主题色的用户也生效
+        "defaultWallpaper": settings_store.get_value(db, "default_wallpaper") or "sakura",
+        "defaultAccentColor": settings_store.get_value(db, "default_accent_color") or "#c084fc",
         "chunkSize": settings_store.get_int(db, "chunk_size_bytes") or settings.chunk_size_bytes,
         "maxFileSize": settings_store.get_int(db, "max_file_size_bytes"),
         "trashRetentionDays": settings_store.get_int(db, "trash_retention_days"),
@@ -1166,6 +1169,7 @@ async def upload_background(
     old = row.background_image
     row.background_image = name
     row.wallpaper = "custom"
+    row.wallpaper_custom = True  # 用了自己的图：站点默认壁纸不再覆盖
     log_action(db, "background_update", user.id, None, request)
     db.commit()
     ps.drop_background(old)  # 落库成功再删旧图，避免中途失败丢背景
@@ -1312,6 +1316,12 @@ def update_settings(
             elif field == "accent_style":
                 value = _clean_accent_style(value)
             setattr(row, field, value)
+    # 动过壁纸 / 主题色就记下来：之后站点默认外观对这个人不再生效
+    patch = payload.model_dump(exclude_none=True)
+    if "wallpaper" in patch:
+        row.wallpaper_custom = True
+    if "accent_color" in patch or "accent_style" in patch:
+        row.accent_custom = True
     db.commit()
     return {"settings": user_payload(db, user)["settings"]}
 

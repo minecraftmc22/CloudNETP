@@ -237,6 +237,16 @@ async function boot() {
 }
 
 function showAuth() {
+  // 登录页按站点默认外观上色（管理员在后台「默认外观」里改）；
+  // 登录成功后 enterApp 会用本人设置覆盖，这里只影响未登录状态。
+  const meta = store.get().meta || {};
+  if (meta.defaultWallpaper || meta.defaultAccentColor) {
+    applyAppearance({
+      wallpaper: meta.defaultWallpaper || "sakura",
+      accentColor: meta.defaultAccentColor || "#c084fc",
+      themeMode: 2,
+    });
+  }
   stopBanWatch();
   stopNoticeWatch();
   hideBanNotice();

@@ -14,6 +14,7 @@ import { copyText } from "../ui/share.js";
 import { refreshNoticeBadge } from "../ui/notice.js";
 import { Toast } from "../ui/toast.js";
 import { checkForUpdates, updateResultHtml, applyResultHtml } from "../ui/update.js";
+import { ACCENT_PRESETS, WALLPAPERS } from "../theme.js";
 
 /** 审计动作的字典 key 带「审计动作:」前缀（避免和按钮文案撞义）。
  * 中文界面下 t() 查不到就原样返回 key，这里把前缀去掉，界面上不出现 key 本身。 */
@@ -2696,6 +2697,46 @@ export function renderAdmin(root, { tab } = {}) {
         </div>
       </section>
 
+      <section class="settings-card" data-card="appearance">
+        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-palette"/></svg>默认外观</div>
+        <p class="admin-hint">没在自己设置里选过壁纸 / 主题色的用户，会看到这里的站点默认；他们自己选过之后就以本人的为准。</p>
+        <div class="setting-row setting-row--stack">
+          <div class="setting-row__main">
+            <div class="setting-row__label">默认壁纸</div>
+            <div class="setting-row__desc">登录页与未自定义用户的云母底层</div>
+          </div>
+          <div class="wallpaper-row">
+            ${WALLPAPERS.map(
+              (w) =>
+                H`<button class="wallpaper-opt wp-${w.id} ${w.id === settings.defaultWallpaper ? "is-active" : ""}"
+                   type="button" data-wallpaper="${w.id}" title="${w.name}"></button>`
+            ).join("")}
+          </div>
+        </div>
+        <div class="setting-row setting-row--stack">
+          <div class="setting-row__main">
+            <div class="setting-row__label">默认主题色</div>
+            <div class="setting-row__desc">按钮、图标、高亮用的主色</div>
+          </div>
+          <div class="swatch-row">
+            ${ACCENT_PRESETS.map(
+              (c) =>
+                H`<button class="swatch ${c.value.toLowerCase() === String(settings.defaultAccentColor).toLowerCase() ? "is-active" : ""}"
+                   type="button" data-color="${c.value}" title="${c.name}" style="background:${c.value}"></button>`
+            ).join("")}
+            <label class="swatch swatch--pick ${ACCENT_PRESETS.some((c) => c.value.toLowerCase() === String(settings.defaultAccentColor).toLowerCase()) ? "" : "is-active"}"
+                   title="自定义颜色" style="background:${escapeHtml(settings.defaultAccentColor)}">
+              <input type="color" value="${escapeHtml(settings.defaultAccentColor)}" data-appearance-pick aria-label="自定义默认主题色">
+            </label>
+          </div>
+        </div>
+        <input type="hidden" data-key="defaultWallpaper" value="${escapeHtml(settings.defaultWallpaper)}">
+        <input type="hidden" data-key="defaultAccentColor" value="${escapeHtml(settings.defaultAccentColor)}">
+        <div class="admin-card__foot">
+          <button class="btn btn--accent" type="button" data-save="appearance">保存默认外观</button>
+        </div>
+      </section>
+
       <section class="settings-card" data-card="seo">
         <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-search"/></svg>搜索引擎优化（SEO）</div>
         <div class="setting-row">
@@ -3057,6 +3098,31 @@ export function renderAdmin(root, { tab } = {}) {
     panel.querySelectorAll("[data-save]").forEach((btn) => {
       btn.addEventListener("click", () => saveCard(btn));
     });
+
+    /* --- 默认外观：点缩略图 / 色块把值写进隐藏 input，保存走统一的 collectCard --- */
+    (function bindAppearanceCard() {
+      const card = panel.querySelector('[data-card="appearance"]');
+      if (!card) return;
+      const wpInput = card.querySelector('[data-key="defaultWallpaper"]');
+      const acInput = card.querySelector('[data-key="defaultAccentColor"]');
+      card.querySelectorAll(".wallpaper-opt").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          card.querySelectorAll(".wallpaper-opt").forEach((b) => b.classList.toggle("is-active", b === btn));
+          wpInput.value = btn.dataset.wallpaper;
+        });
+      });
+      card.querySelectorAll(".swatch[data-color]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          card.querySelectorAll(".swatch").forEach((b) => b.classList.toggle("is-active", b === btn));
+          acInput.value = btn.dataset.color.toLowerCase();
+        });
+      });
+      card.querySelector("[data-appearance-pick]")?.addEventListener("input", (e) => {
+        acInput.value = e.target.value.toLowerCase();
+        card.querySelectorAll(".swatch").forEach((b) => b.classList.toggle("is-active", b.dataset.color === acInput.value));
+        e.target.closest(".swatch").classList.add("is-active");
+      });
+    })();
 
     /* --- SEO：搜索结果预览（只读回显，不触发保存） --- */
     (function bindSeoCard() {

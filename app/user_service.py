@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .models import AuditLog, User, UserSetting, utcnow
 from .security import client_ip
-from .settings_store import get_flag
+from .settings_store import get_flag, get_value
 
 
 def ensure_settings(db: Session, user_id: int) -> UserSetting:
@@ -27,8 +27,33 @@ def iso(dt) -> str | None:
     return dt.isoformat(timespec="seconds") + "Z" if dt else None
 
 
+# 内置出厂默认：用户存的值与之相同且没改过（*_custom=False）时，采用站点默认外观
+_FACTORY_WALLPAPER = "sakura"
+_FACTORY_ACCENT = "#c084fc"
+
+
+def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict]:
+    """合并出用户实际生效的壁纸与主题色。
+
+    用户在设置里动过（wallpaper_custom / accent_custom）就完全用自己的；
+    否则值仍是出厂默认的话，换成管理员在后台设置的站点默认。
+    自定义背景图（wallpaper=custom）不算"没改过"，永远尊重本人选择。
+    """
+    wallpaper = s.wallpaper or _FACTORY_WALLPAPER
+    if not s.wallpaper_custom and wallpaper == _FACTORY_WALLPAPER:
+        wallpaper = get_value(db, "default_wallpaper").strip() or _FACTORY_WALLPAPER
+
+    accent = (s.accent_color or _FACTORY_ACCENT).lower()
+    accent_style = s.accent_style or {}
+    if not s.accent_custom and accent == _FACTORY_ACCENT and not accent_style:
+        accent = get_value(db, "default_accent_color").strip().lower() or _FACTORY_ACCENT
+    return wallpaper, accent, accent_style
+
+
 def user_payload(db: Session, user: User) -> dict[str, Any]:
     s = ensure_settings(db, user.id)
+    # 站点默认外观：只对没自己选过壁纸 / 主题色的人生效（见 _effective_appearance）
+    wallpaper, accent, accent_style = _effective_appearance(db, s)
     return {
         "id": user.id,
         "username": user.username,
@@ -54,9 +79,9 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         "lastLoginAt": iso(user.last_login_at),
         "settings": {
             "themeMode": s.theme_mode,
-            "accentColor": s.accent_color,
-            "accentStyle": s.accent_style or {},
-            "wallpaper": s.wallpaper,
+            "accentColor": accent,
+            "accentStyle": accent_style,
+            "wallpaper": wallpaper,
             "backgroundImage": (
                 f"/api/background/{s.background_image}" if s.background_image else None
             ),

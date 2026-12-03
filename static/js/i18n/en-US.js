@@ -104,7 +104,7 @@ export default {
   "用于选中状态、按钮与进度条；也可以从背景图里取": "Used for selections, buttons and progress bars; can also be sampled from your wallpaper",
   "从背景取色": "Sample from wallpaper",
   "背景壁纸": "Wallpaper",
-  "云母（Mica）底层的取色来源；也可以换成自己的图片": "Tints the Mica backdrop; you can also use your own image",
+  "云母（Mica）底层的取色来源；也可以换成自己的图片（没选过时跟随站点默认）": "Tints the Mica backdrop; you can also use your own image (follows the site default until you pick one)",
   "樱雾": "Sakura mist",
   "夜樱": "Night sakura",
   "奶油": "Cream",
