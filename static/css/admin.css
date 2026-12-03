@@ -8,20 +8,46 @@
   gap: var(--sp-3);
   padding: 0 var(--sp-5) var(--sp-3);
   flex: none;
+  /* 页签宽度跟内容走（英文标签比中文长得多，等分列会被最长项拉平撑爆整条），
+     放不下就横向滚动，两端渐隐提示（is-scrolled/is-more 由 admin.js 切） */
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.admin-tabs::-webkit-scrollbar {
+  display: none;
 }
 .admin-tabs .segmented {
   width: auto;
   /* 容器被压缩时 grid 列会变窄、按钮文字折行并溢出药丸，索性禁止收缩，交给横向滚动 */
   flex: none;
+  grid-auto-columns: max-content;
+  min-width: 0;
 }
 .admin-tabs .segmented__btn {
-  padding: 0 14px;
+  padding: 0 11px;
   gap: 6px;
   white-space: nowrap;
+  scroll-snap-align: center;
 }
 .admin-tabs .segmented__btn .icon {
   width: 14px;
   height: 14px;
+}
+/* 左边还有内容时淡出左端，滚到头就取消右端渐隐（由 admin.js 切 class）；
+   英文标签很长，桌面放不下时同样要滑，蒙版不限于窄屏 */
+.admin-tabs.is-scrolled {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px);
+  mask-image: linear-gradient(to right, transparent, #000 18px);
+}
+.admin-tabs.is-scrolled.is-more {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 22px), transparent);
+}
+.admin-tabs.is-more:not(.is-scrolled) {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
 }
 
 .admin-body {
@@ -779,12 +805,6 @@
 @media (max-width: 860px) {
   .admin-tabs {
     padding: 0 var(--sp-3) var(--sp-2);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-  }
-  .admin-tabs::-webkit-scrollbar {
-    display: none;
   }
   .stat-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -813,19 +833,8 @@
   }
 }
 
-/* 手机：分段控件等分撑满整行，避免 grid 列被压窄后文字折行 */
-@media (max-width: 560px) {
-  .admin-tabs .segmented {
-    flex: 1 1 auto;
-    min-width: 0;
-    grid-auto-columns: minmax(0, 1fr);
-  }
-  .admin-tabs .segmented__btn {
-    padding: 0 4px;
-    gap: 4px;
-    font-size: 12px;
-  }
-}
+/* 手机：页签「按内容宽 + 横向滚动」的完整规则在 mobile.css（两端渐隐、
+   隐藏图标、scroll-snap），这里不再等分——英文标签会把窄列挤爆 */
 
 /* 事实列表在手机上一列到底：两列会把「未运行」「不周期镜像」挤成省略号 */
 @media (max-width: 640px) {

@@ -155,7 +155,8 @@ def main() -> None:
             check(prev_hint in info["tile"], f"{name}: 缩略图应含 {prev_hint}，实际 {info['tile'][:90]}")
             if wp_id in ("night", "cream", "black", "white"):
                 check(info["locked"] and info["disabled"], f"{name}: 主题模式应锁定禁用")
-                check("固定" in info["desc"], f"{name}: 说明文案应提示固定明暗 —— {info['desc']}")
+                # 断言不绑定语言：中文提示含「固定」，英文提示含 "stays"
+                check("固定" in info["desc"] or "stays" in info["desc"], f"{name}: 说明文案应提示固定明暗 —— {info['desc']}")
             else:
                 check(not info["locked"] and not info["disabled"], f"{name}: 主题模式应可选")
 

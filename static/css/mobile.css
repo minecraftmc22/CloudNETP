@@ -982,19 +982,7 @@
   .admin-tabs .segmented__btn .icon {
     display: none;
   }
-  /* 左边还有内容时淡出左端，滚到头就取消右端渐隐（由 admin.js 切 class） */
-  .admin-tabs.is-scrolled {
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 18px);
-    mask-image: linear-gradient(to right, transparent, #000 18px);
-  }
-  .admin-tabs.is-scrolled.is-more {
-    -webkit-mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 22px), transparent);
-    mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 22px), transparent);
-  }
-  .admin-tabs.is-more:not(.is-scrolled) {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-  }
+  /* 两端渐隐的通用规则已提到 admin.css 的 .admin-tabs 基础样式里 */
 }
 
 /* ------------------------------------------------------------

@@ -2698,42 +2698,42 @@ export function renderAdmin(root, { tab } = {}) {
       </section>
 
       <section class="settings-card" data-card="appearance">
-        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-palette"/></svg>默认外观</div>
-        <p class="admin-hint">没在自己设置里选过壁纸 / 主题色的用户，会看到这里的站点默认；他们自己选过之后就以本人的为准。</p>
+        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-palette"/></svg>${t("默认外观")}</div>
+        <p class="admin-hint">${t("没在自己设置里选过壁纸 / 主题色的用户，会看到这里的站点默认；他们自己选过之后就以本人的为准。")}</p>
         <div class="setting-row setting-row--stack">
           <div class="setting-row__main">
-            <div class="setting-row__label">默认壁纸</div>
-            <div class="setting-row__desc">登录页与未自定义用户的云母底层</div>
+            <div class="setting-row__label">${t("默认壁纸")}</div>
+            <div class="setting-row__desc">${t("登录页与未自定义用户的云母底层")}</div>
           </div>
           <div class="wallpaper-row">
             ${WALLPAPERS.map(
               (w) =>
                 H`<button class="wallpaper-opt wp-${w.id} ${w.id === settings.defaultWallpaper ? "is-active" : ""}"
-                   type="button" data-wallpaper="${w.id}" title="${w.name}"></button>`
+                   type="button" data-wallpaper="${w.id}" title="${t(w.name)}"></button>`
             ).join("")}
           </div>
         </div>
         <div class="setting-row setting-row--stack">
           <div class="setting-row__main">
-            <div class="setting-row__label">默认主题色</div>
-            <div class="setting-row__desc">按钮、图标、高亮用的主色</div>
+            <div class="setting-row__label">${t("默认主题色")}</div>
+            <div class="setting-row__desc">${t("按钮、图标、高亮用的主色")}</div>
           </div>
           <div class="swatch-row">
             ${ACCENT_PRESETS.map(
               (c) =>
                 H`<button class="swatch ${c.value.toLowerCase() === String(settings.defaultAccentColor).toLowerCase() ? "is-active" : ""}"
-                   type="button" data-color="${c.value}" title="${c.name}" style="background:${c.value}"></button>`
+                   type="button" data-color="${c.value}" title="${t(c.name)}" style="background:${c.value}"></button>`
             ).join("")}
             <label class="swatch swatch--pick ${ACCENT_PRESETS.some((c) => c.value.toLowerCase() === String(settings.defaultAccentColor).toLowerCase()) ? "" : "is-active"}"
-                   title="自定义颜色" style="background:${escapeHtml(settings.defaultAccentColor)}">
-              <input type="color" value="${escapeHtml(settings.defaultAccentColor)}" data-appearance-pick aria-label="自定义默认主题色">
+                   title="${t("自定义颜色")}" style="background:${escapeHtml(settings.defaultAccentColor)}">
+              <input type="color" value="${escapeHtml(settings.defaultAccentColor)}" data-appearance-pick aria-label="${t("自定义默认主题色")}">
             </label>
           </div>
         </div>
         <input type="hidden" data-key="defaultWallpaper" value="${escapeHtml(settings.defaultWallpaper)}">
         <input type="hidden" data-key="defaultAccentColor" value="${escapeHtml(settings.defaultAccentColor)}">
         <div class="admin-card__foot">
-          <button class="btn btn--accent" type="button" data-save="appearance">保存默认外观</button>
+          <button class="btn btn--accent" type="button" data-save="appearance">${t("保存默认外观")}</button>
         </div>
       </section>
 
