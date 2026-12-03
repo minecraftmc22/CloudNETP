@@ -27,6 +27,7 @@ import {
   rememberBackgroundLuma,
   snapshotDataUrl,
   presetBackdropCanvas,
+  effectiveWallpaper,
   wallpaperAccent,
   wallpaperTone,
 } from "../theme.js";
@@ -1796,6 +1797,9 @@ export function renderSettings(root, { tab } = {}) {
       segBtns.forEach((b) => b.classList.toggle("is-active", b === btn));
       layoutThumb();
       persist({ themeMode: value });
+      // 黑/白壁纸跟随主题模式渲染（暗→黑、亮→白）：换模式后壁纸格子的
+      // 高亮要挪到实际生效的那一档上
+      syncWallpaperTiles();
     });
   });
 
@@ -1809,8 +1813,10 @@ export function renderSettings(root, { tab } = {}) {
     const wp = settings.wallpaper === "custom" && !settings.backgroundImage
       ? "sakura"
       : settings.wallpaper || "sakura";
+    // 夜樱/奶油是固定观感，界面明暗跟着它们走，主题模式按钮禁用；
+    // 黑/白跟随主题模式（暗→黑、亮→白），按钮保持可选
     const tone = wallpaperTone(wp);
-    const locked = Boolean(tone);
+    const locked = Boolean(tone) && wp !== "black" && wp !== "white";
     segBtns.forEach((b) => {
       b.disabled = locked;
       if (locked) b.classList.toggle("is-active", b.dataset.mode === String(tone === "dark" ? 1 : 0));
@@ -1818,9 +1824,9 @@ export function renderSettings(root, { tab } = {}) {
     seg.classList.toggle("is-locked", locked);
     layoutThumb();
     if (modeDesc) {
-      if (!locked) modeDesc.textContent = MODE_DESC_DEFAULT;
-      else if (tone === "dark") modeDesc.textContent = t("当前壁纸是深色，界面固定深色；换回樱雾或素色可跟随上面的设置");
-      else modeDesc.textContent = t("当前壁纸是浅色，界面固定浅色；换回樱雾或素色可跟随上面的设置");
+      if (locked) modeDesc.textContent = t(tone === "dark" ? "当前壁纸是深色，界面固定深色；换回樱雾或素色可跟随上面的设置" : "当前壁纸是浅色，界面固定浅色；换回樱雾或素色可跟随上面的设置");
+      else if (wp === "black" || wp === "white") modeDesc.textContent = t("黑 / 白壁纸跟随主题模式：暗色用黑底，亮色用白底");
+      else modeDesc.textContent = MODE_DESC_DEFAULT;
     }
   }
   syncThemeLock();
@@ -2228,9 +2234,22 @@ export function renderSettings(root, { tab } = {}) {
   const bgName = root.querySelector("[data-bg-name]");
   const bgActions = root.querySelector("[data-bg-actions]");
 
+  /** 壁纸格子高亮跟随「实际生效」的那一档：黑/白随主题模式互换（暗→黑、亮→白），
+   *  保存的选择不变，但屏幕上亮着的是当前真的在用的那个 */
+  function syncWallpaperTiles() {
+    const wp = store.get().user?.settings?.wallpaper || "sakura";
+    const eff = effectiveWallpaper(wp, document.documentElement.dataset.theme);
+    wpButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.wallpaper === eff));
+  }
+  syncWallpaperTiles();
+
   function selectWallpaper(id) {
     wpButtons.forEach((b) => b.classList.toggle("is-active", b.dataset.wallpaper === id));
     const patch = { wallpaper: id };
+    // 黑/白跟随主题模式渲染（暗→黑、亮→白）：点哪档就把界面明暗带到哪档，
+    // 否则亮色模式下点「黑」屏幕还是白的，像没反应
+    if (id === "black") patch.themeMode = 1;
+    else if (id === "white") patch.themeMode = 0;
     // 云母取色：没自己挑过主题色时，预设壁纸把它搭配好的颜色一起带上；
     // 自己挑过（accentCustom）就完全尊重本人的选择
     const companion = id === "custom" ? null : wallpaperAccent(id);
@@ -2241,6 +2260,7 @@ export function renderSettings(root, { tab } = {}) {
     }
     persist(patch);
     syncThemeLock();
+    syncWallpaperTiles();
   }
 
   function openBgPicker() {

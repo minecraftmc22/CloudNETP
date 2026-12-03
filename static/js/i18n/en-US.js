@@ -111,6 +111,7 @@ export default {
   "素色": "Plain",
   "黑": "Black",
   "当前壁纸是深色，界面固定深色；换回樱雾或素色可跟随上面的设置": "This wallpaper is dark, so the UI stays dark. Switch back to Sakura mist or Plain to follow the setting above",
+  "黑 / 白壁纸跟随主题模式：暗色用黑底，亮色用白底": "Black / white wallpapers follow the theme mode: dark uses the black backdrop, light uses the white one",
   "当前壁纸是浅色，界面固定浅色；换回樱雾或素色可跟随上面的设置": "This wallpaper is light, so the UI stays light. Switch back to Sakura mist or Plain to follow the setting above",
   "上传图片": "Upload image",
   "换一张": "Replace",

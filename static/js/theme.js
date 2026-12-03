@@ -122,9 +122,19 @@ export const WALLPAPERS = [
   },
 ];
 
-/** 壁纸固定的明暗；没有就返回 null（跟随主题模式） */
+/** 壁纸固定的明暗；没有就返回 null（跟随主题模式）。
+ * 黑/白比较特殊：它们是「跟随主题模式的纯色底」（见 effectiveWallpaper），
+ * tone 只在判断夜樱/奶油这类固定观感时才用。 */
 export function wallpaperTone(id) {
   return WALLPAPERS.find((w) => w.id === id)?.tone || null;
+}
+
+/** 黑/白纯色底跟随主题模式：暗色用黑、亮色用白，模式切过去壁纸自动互换。
+ * 记住的选择不变（存的是黑就还是黑），只是渲染时按明暗取对应那一档。 */
+export function effectiveWallpaper(id, theme) {
+  if (id === "black") return theme === "light" ? "white" : "black";
+  if (id === "white") return theme === "dark" ? "black" : "white";
+  return id;
 }
 
 /** 壁纸的搭配主题色；自定义图没有（它自己取色） */
@@ -288,10 +298,18 @@ export function applyAppearance(settings = {}) {
   // custom 只是“用自定义图片”的标记，图片没了就回落到默认壁纸
   const wantsCustom = settings.wallpaper === "custom";
   const custom = wantsCustom && !!settings.backgroundImage;
-  const wallpaper = wantsCustom ? (custom ? "custom" : "sakura") : settings.wallpaper || "sakura";
-  // 深色壁纸配亮色主题 = 深底深字，浅色壁纸配暗色主题 = 浅底浅字，都读不出来；
-  // 所以带明暗倾向的预设壁纸把界面明暗一起钉死，樱雾/素色/自定义图仍跟随主题模式。
-  const theme = wallpaperTone(wallpaper) || resolveTheme(mode);
+  const chosen = wantsCustom ? (custom ? "custom" : "sakura") : settings.wallpaper || "sakura";
+  // 夜樱/奶油是固定观感：深色底配深色字读不出来，把界面明暗一起钉死。
+  // 黑/白相反——它们就是「暗色/亮色的纯色底」，跟随主题模式渲染（暗→黑、亮→白），
+  // 记住的选择不变，主题模式切换（设置页或顶栏按钮）界面和壁纸一起翻。
+  let wallpaper = chosen;
+  let theme;
+  if (wallpaper === "black" || wallpaper === "white") {
+    theme = resolveTheme(mode);
+    wallpaper = effectiveWallpaper(wallpaper, theme);
+  } else {
+    theme = wallpaperTone(wallpaper) || resolveTheme(mode);
+  }
 
   root.dataset.theme = theme;
   root.dataset.wallpaper = wallpaper;
@@ -310,7 +328,9 @@ export function applyAppearance(settings = {}) {
   if (meta) meta.setAttribute("content", theme === "dark" ? "#150f21" : "#fdf4fa");
 
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify({ ...settings, wallpaper }));
+    // 缓存记住的是用户选的那一档（黑/白原值），渲染时再按明暗镜像，
+    // 否则「选黑 → 亮色模式显示白」会把缓存里的选择悄悄改掉
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ ...settings, wallpaper: chosen }));
   } catch {
     /* 隐私模式下忽略 */
   }
