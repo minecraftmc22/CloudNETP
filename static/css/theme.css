@@ -652,3 +652,197 @@ h1, h2, h3, h4, p {
   --shadow-3: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 24px 64px rgba(0, 0, 0, 0.6);
   --glow: 0 0 0 3px color-mix(in srgb, var(--accent-user) 26%, transparent);
 }
+
+/* ============================================================
+   布局层差异（真正的「换了套设计」而不只是换了组圆角）
+   选择器都带 :root[data-style=…] 前缀，特异性压过 components/layout
+   里的同名规则，与文件顺序无关；移动端同样生效（手机端布局骨架一致）。
+   ------------------------------------------------------------ */
+
+/* ------------------------------------------------------------
+   Material You 布局：
+   - 导航项 → M3 NavigationRail 胶囊：48px 高、全胶囊圆角、
+     选中 = secondary-container 色调填充，去掉左侧竖指示条
+   - 按钮 → M3 全胶囊
+   - 输入框 → M3 filled：去描边、色调填充、12px 圆角（focus 时描边再现）
+   - 分段控件 → M3 outlined：胶囊外框 + 胶囊滑块、无描边滑块
+   - 开关 → M3 52×32 大滑轨、选中时拇指变大
+   - 设置卡 → filled 去边框；标题更大更松
+   ------------------------------------------------------------ */
+:root[data-style="material"] .nav-item {
+  height: 48px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+}
+:root[data-style="material"] .nav-item.is-active {
+  background: color-mix(in srgb, var(--accent-user) 16%, transparent);
+}
+:root[data-style="material"] .nav-item::before,
+:root[data-style="material"] .app-body[data-nav="collapsed"] .nav-item::before {
+  content: none;
+}
+:root[data-style="material"] .nav-item .icon {
+  opacity: 1;
+}
+:root[data-style="material"] .nav__storage {
+  border-radius: var(--radius-m);
+  border: none;
+  background-color: color-mix(in srgb, var(--accent-user) 9%, var(--layer-3));
+}
+:root[data-style="material"] .btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+}
+:root[data-style="material"] .textbox {
+  border-radius: var(--radius-m);
+  border-color: transparent;
+  background-color: color-mix(in srgb, var(--accent-user) 7%, var(--layer-3));
+}
+:root[data-style="material"] .segmented {
+  background-color: transparent;
+  background-image: none;
+  border: 1px solid var(--stroke-strong);
+  border-radius: var(--radius-pill);
+  gap: 0;
+}
+:root[data-style="material"] .segmented__thumb {
+  border-radius: var(--radius-pill);
+  border: none;
+  box-shadow: none;
+  background-color: color-mix(in srgb, var(--accent-user) 18%, transparent);
+  background-image: none;
+}
+:root[data-style="material"] .segmented__btn {
+  border-radius: var(--radius-pill);
+}
+:root[data-style="material"] .switch__track {
+  width: 52px;
+  height: 32px;
+}
+:root[data-style="material"] .switch__knob {
+  left: 8px;
+  width: 16px;
+  height: 16px;
+}
+:root[data-style="material"] .switch:hover .switch__knob {
+  width: 16px;
+}
+:root[data-style="material"] .switch input:checked + .switch__track .switch__knob {
+  transform: translateY(-50%) translateX(19px);
+  width: 24px;
+  height: 24px;
+}
+:root[data-style="material"] .settings-card {
+  border-color: transparent;
+  border-radius: var(--radius-l);
+  background-color: color-mix(in srgb, var(--accent-user) 6%, var(--layer-3));
+}
+:root[data-style="material"] .settings-card--danger {
+  border-color: color-mix(in srgb, var(--danger) 26%, transparent);
+}
+:root[data-style="material"] .view-root {
+  margin: 0 var(--sp-4) var(--sp-4) 0;
+}
+:root[data-style="material"] .view-head {
+  padding: var(--sp-5) var(--sp-5) var(--sp-3);
+}
+:root[data-style="material"] .view-title {
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+:root[data-style="material"] .brand__mark {
+  border-radius: 12px;
+}
+
+/* ------------------------------------------------------------
+   Emil 布局：
+   - 整体密度收紧：导航项 32px、按钮/输入框矮一档、行距缩短
+   - 导航去掉一切指示条与光晕：选中 = 平铺 subtle + 发丝内描边
+   - 卡片全部去主题薄雾：纯面板色 + 发丝边，回归中性单色
+   - 背景装饰光斑直接隐藏——Vercel 式的干净平面
+   ------------------------------------------------------------ */
+:root[data-style="emil"] .nav {
+  padding: var(--sp-3) var(--sp-2) var(--sp-3);
+  gap: 1px;
+}
+:root[data-style="emil"] .nav-item {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-m);
+}
+:root[data-style="emil"] .nav-item.is-active {
+  background: var(--fill-subtle);
+  box-shadow: inset 0 0 0 1px var(--stroke);
+}
+:root[data-style="emil"] .nav-item::before,
+:root[data-style="emil"] .app-body[data-nav="collapsed"] .nav-item::before {
+  content: none;
+}
+:root[data-style="emil"] .nav__group {
+  font-size: 10px;
+  letter-spacing: 1.2px;
+}
+:root[data-style="emil"] .nav__storage {
+  border-color: var(--stroke-hair);
+  background-image: none;
+}
+:root[data-style="emil"] .btn {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+:root[data-style="emil"] .textbox {
+  height: 32px;
+}
+:root[data-style="emil"] .settings-card {
+  background-image: none;
+  border-color: var(--stroke-hair);
+}
+:root[data-style="emil"] .settings-card__head {
+  padding: 12px 14px 8px;
+  font-size: 12.5px;
+}
+:root[data-style="emil"] .setting-row {
+  padding: 10px 14px;
+  min-height: 44px;
+}
+:root[data-style="emil"] .segmented {
+  padding: 2px;
+}
+:root[data-style="emil"] .segmented__btn {
+  height: 26px;
+  font-size: 12.5px;
+}
+:root[data-style="emil"] .segmented__thumb {
+  top: 2px;
+  left: 2px;
+  height: calc(100% - 4px);
+  border-radius: var(--radius-s);
+  box-shadow: none;
+}
+:root[data-style="emil"] .view-root {
+  margin: 0 var(--sp-2) var(--sp-2) 0;
+}
+:root[data-style="emil"] .view-head {
+  padding: var(--sp-3) var(--sp-4) var(--sp-2);
+}
+:root[data-style="emil"] .view-title {
+  font-size: 16px;
+  letter-spacing: -0.3px;
+}
+:root[data-style="emil"] .view-body {
+  padding: 0 var(--sp-4) var(--sp-4);
+}
+:root[data-style="emil"] .brand__mark {
+  border-radius: 7px;
+  box-shadow: none;
+}
+:root[data-style="emil"] .user-chip {
+  height: 30px;
+}
+/* 光斑是「经典」的氛围件；Emil 走干净平面，直接不画 */
+:root[data-style="emil"] .backdrop__blob {
+  display: none;
+}

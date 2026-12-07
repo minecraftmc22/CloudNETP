@@ -117,6 +117,14 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.30",
+    title: "主题风格布局级差异化",
+    items: [
+      "Material You / Emil 不再只是换圆角：两套风格各有自己的布局——M3 胶囊导航与全胶囊按钮、filled 输入框、outlined 分段控件、52×32 大开关；Emil 全面收紧密度、去主题薄雾回归中性单色、隐藏背景光斑",
+      "分段控件滑块定位不再硬编码偏移，主题风格切换后自动重排，任何风格下都与激活页签精确对齐",
+    ],
+  },
+  {
     version: "0.6.29",
     title: "主题风格：Material You 与 Emil 精致风",
     items: [

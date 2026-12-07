@@ -638,8 +638,9 @@ export function renderAdmin(root, { tab } = {}) {
   function layoutThumb() {
     const active = segBtns.find((b) => b.classList.contains("is-active"));
     if (!active) return;
+    // 基准取滑块自己的布局左缘：不同主题风格 / 页面里 CSS left 不一定是 3px
     thumb.style.width = `${active.offsetWidth}px`;
-    thumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+    thumb.style.transform = `translateX(${active.offsetLeft - thumb.offsetLeft}px)`;
   }
 
   /* 手机上一行放不下 9 个页签，页签条是横向滚动的：

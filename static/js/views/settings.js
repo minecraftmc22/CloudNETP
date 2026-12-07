@@ -1804,8 +1804,13 @@ export function renderSettings(root, { tab } = {}) {
   function layoutThumb() {
     const active = segBtns.find((b) => b.classList.contains("is-active"));
     if (!active) return;
+    // 面板藏着（或整棵树还没挂载）时 offsetWidth/offsetLeft 量出来是 0，
+    // 量了会把滑块钉在左上角；跳过，等可见时由 showPane / rAF 补排
+    if (!seg.offsetParent) return;
+    // 滑块的布局左缘（CSS left）随主题风格 / 所在页面而变（2px、3px 都有）：
+    // 用自身 offsetLeft 当基准，别硬编码偏移量
     thumb.style.width = `${active.offsetWidth}px`;
-    thumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+    thumb.style.transform = `translateX(${active.offsetLeft - thumb.offsetLeft}px)`;
   }
 
   segBtns.forEach((btn) => {
@@ -1856,8 +1861,10 @@ export function renderSettings(root, { tab } = {}) {
   function layoutStyleThumb() {
     const active = styleBtns.find((b) => b.classList.contains("is-active"));
     if (!active) return;
+    // 同 layoutThumb：外观面板藏着 / 树未挂载时不量，等可见时补排
+    if (!styleSeg.offsetParent) return;
     styleThumb.style.width = `${active.offsetWidth}px`;
-    styleThumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+    styleThumb.style.transform = `translateX(${active.offsetLeft - styleThumb.offsetLeft}px)`;
   }
 
   styleBtns.forEach((btn) => {
@@ -1867,7 +1874,33 @@ export function renderSettings(root, { tab } = {}) {
       persist({ themeStyle: btn.dataset.styleId });
     });
   });
-  layoutStyleThumb();
+  /* 无过渡重排：挂载首排 / 翻主题风格 / 切回外观页签都属于几何突变，
+     滑块该直接落位而不是从旧几何（或 0）滑过去——滑的途中看着就像错位 */
+  function snapSegs() {
+    const els = [thumb, styleThumb].filter(Boolean);
+    els.forEach((el) => {
+      el.style.transition = "none";
+    });
+    layoutThumb();
+    layoutStyleThumb();
+    void styleSeg.offsetWidth; // 强制同步 layout，让「无过渡」的赋值先生效
+    els.forEach((el) => {
+      el.style.transition = "";
+    });
+  }
+  snapSegs();
+
+  /* 主题风格切换会改分段控件的槽内间隙 / 内边距（material 去掉了间隙）：
+     data-style 翻转后主题模式与主题风格两套滑块都要重排，否则停在旧几何上。
+     点击回调里先量后翻 CSS，测出来的是切换前的几何——这里兜住翻转后的那一拍。
+     直接同步重排：读 offsetLeft 会强制 layout，拿到的就是翻转后的几何；
+     不用 rAF（无头 / 后台标签页里可能被节流，时机不稳）。 */
+  const styleFlip = new MutationObserver(() => {
+    if (view.signal.aborted) return;
+    snapSegs();
+  });
+  styleFlip.observe(document.documentElement, { attributes: true, attributeFilter: ["data-style"] });
+  view.signal.addEventListener("abort", () => styleFlip.disconnect());
 
   /* --- 主题色：单色 / 渐变（2–5 个颜色） --- */
   const solidPane = root.querySelector("[data-accent-solid]");
@@ -2927,9 +2960,9 @@ export function renderSettings(root, { tab } = {}) {
       p.hidden = p.dataset.settingsPane !== id;
     });
     layoutTabs();
-    // 主题模式分段控件的滑块靠 offsetWidth 定位：外观页藏着时量出来是 0，
-    // 切回来必须补排一次，否则滑块缩成一团
-    if (id === "appearance") layoutThumb();
+    // 主题模式 / 主题风格两个分段控件的滑块都靠 offsetWidth 定位：
+    // 外观页藏着时量出来是 0，切回来必须补排一次（无过渡直接落位）
+    if (id === "appearance") snapSegs();
     if (remember) {
       try {
         localStorage.setItem("settings-tab", id);
@@ -3109,7 +3142,8 @@ export function renderSettings(root, { tab } = {}) {
 
   window.requestAnimationFrame(() => {
     layoutTabs();
-    layoutThumb();
+    // 首帧补排（无过渡）：树挂载前量过一次 0 几何的话，这里兜底落位
+    snapSegs();
     // 首帧排完再放开过渡，之后切页签才有滑动
     if (tabThumb) tabThumb.style.transition = "";
   });
