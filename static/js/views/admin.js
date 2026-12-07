@@ -14,7 +14,7 @@ import { copyText } from "../ui/share.js";
 import { refreshNoticeBadge } from "../ui/notice.js";
 import { Toast } from "../ui/toast.js";
 import { checkForUpdates, updateResultHtml, applyResultHtml } from "../ui/update.js";
-import { ACCENT_PRESETS, WALLPAPERS } from "../theme.js";
+import { ACCENT_PRESETS, THEMES, WALLPAPERS } from "../theme.js";
 
 /** 审计动作的字典 key 带「审计动作:」前缀（避免和按钮文案撞义）。
  * 中文界面下 t() 查不到就原样返回 key，这里把前缀去掉，界面上不出现 key 本身。 */
@@ -2730,8 +2730,22 @@ export function renderAdmin(root, { tab } = {}) {
             </label>
           </div>
         </div>
+        <div class="setting-row setting-row--stack">
+          <div class="setting-row__main">
+            <div class="setting-row__label">${t("默认主题风格")}</div>
+            <div class="setting-row__desc">${t("经典是出厂观感；Material You 偏圆润、Emil 偏克制锐利")}</div>
+          </div>
+          <div class="segmented segmented--wide" data-style-seg>
+            <div class="segmented__thumb" data-style-thumb></div>
+            ${THEMES.map(
+              (th) =>
+                H`<button class="segmented__btn ${th.id === settings.defaultThemeStyle ? "is-active" : ""}" type="button" data-style-id="${th.id}">${t(th.name)}</button>`
+            ).join("")}
+          </div>
+        </div>
         <input type="hidden" data-key="defaultWallpaper" value="${escapeHtml(settings.defaultWallpaper)}">
         <input type="hidden" data-key="defaultAccentColor" value="${escapeHtml(settings.defaultAccentColor)}">
+        <input type="hidden" data-key="defaultThemeStyle" value="${escapeHtml(settings.defaultThemeStyle)}">
         <div class="admin-card__foot">
           <button class="btn btn--accent" type="button" data-save="appearance">${t("保存默认外观")}</button>
         </div>
@@ -3099,18 +3113,35 @@ export function renderAdmin(root, { tab } = {}) {
       btn.addEventListener("click", () => saveCard(btn));
     });
 
-    /* --- 默认外观：点缩略图 / 色块把值写进隐藏 input，保存走统一的 collectCard --- */
+    /* --- 默认外观：点缩略图 / 色块 / 风格页签把值写进隐藏 input，保存走统一的 collectCard --- */
     (function bindAppearanceCard() {
       const card = panel.querySelector('[data-card="appearance"]');
       if (!card) return;
       const wpInput = card.querySelector('[data-key="defaultWallpaper"]');
       const acInput = card.querySelector('[data-key="defaultAccentColor"]');
+      const stInput = card.querySelector('[data-key="defaultThemeStyle"]');
       card.querySelectorAll(".wallpaper-opt").forEach((btn) => {
         btn.addEventListener("click", () => {
           card.querySelectorAll(".wallpaper-opt").forEach((b) => b.classList.toggle("is-active", b === btn));
           wpInput.value = btn.dataset.wallpaper;
         });
       });
+      const styleBtns = [...card.querySelectorAll("[data-style-id]")];
+      const styleThumb = card.querySelector("[data-style-thumb]");
+      const layoutStyleThumb = () => {
+        const active = styleBtns.find((b) => b.classList.contains("is-active"));
+        if (!active || !styleThumb) return;
+        styleThumb.style.width = `${active.offsetWidth}px`;
+        styleThumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+      };
+      styleBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          styleBtns.forEach((b) => b.classList.toggle("is-active", b === btn));
+          stInput.value = btn.dataset.styleId;
+          layoutStyleThumb();
+        });
+      });
+      layoutStyleThumb();
       card.querySelectorAll(".swatch[data-color]").forEach((btn) => {
         btn.addEventListener("click", () => {
           card.querySelectorAll(".swatch").forEach((b) => b.classList.toggle("is-active", b === btn));

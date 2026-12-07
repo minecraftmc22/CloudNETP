@@ -30,12 +30,13 @@ def iso(dt) -> str | None:
 # 内置出厂默认：用户存的值与之相同且没改过（*_custom=False）时，采用站点默认外观
 _FACTORY_WALLPAPER = "sakura"
 _FACTORY_ACCENT = "#c084fc"
+_FACTORY_THEME_STYLE = "classic"
 
 
-def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict]:
-    """合并出用户实际生效的壁纸与主题色。
+def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, str]:
+    """合并出用户实际生效的壁纸、主题色与主题风格。
 
-    用户在设置里动过（wallpaper_custom / accent_custom）就完全用自己的；
+    用户在设置里动过（wallpaper_custom / accent_custom / theme_style_custom）就完全用自己的；
     否则值仍是出厂默认的话，换成管理员在后台设置的站点默认。
     自定义背景图（wallpaper=custom）不算"没改过"，永远尊重本人选择。
     """
@@ -47,13 +48,17 @@ def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict]:
     accent_style = s.accent_style or {}
     if not s.accent_custom and accent == _FACTORY_ACCENT and not accent_style:
         accent = get_value(db, "default_accent_color").strip().lower() or _FACTORY_ACCENT
-    return wallpaper, accent, accent_style
+
+    theme_style = s.theme_style or _FACTORY_THEME_STYLE
+    if not s.theme_style_custom and theme_style == _FACTORY_THEME_STYLE:
+        theme_style = get_value(db, "default_theme_style").strip() or _FACTORY_THEME_STYLE
+    return wallpaper, accent, accent_style, theme_style
 
 
 def user_payload(db: Session, user: User) -> dict[str, Any]:
     s = ensure_settings(db, user.id)
-    # 站点默认外观：只对没自己选过壁纸 / 主题色的人生效（见 _effective_appearance）
-    wallpaper, accent, accent_style = _effective_appearance(db, s)
+    # 站点默认外观：只对没自己选过壁纸 / 主题色 / 主题风格的人生效（见 _effective_appearance）
+    wallpaper, accent, accent_style, theme_style = _effective_appearance(db, s)
     return {
         "id": user.id,
         "username": user.username,
@@ -84,6 +89,8 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
             # 用户是否亲手挑过主题色：False = 换壁纸时主题色跟着壁纸搭配色走
             "accentCustom": bool(s.accent_custom),
             "wallpaper": wallpaper,
+            "themeStyle": theme_style,
+            "themeStyleCustom": bool(s.theme_style_custom),
             "backgroundImage": (
                 f"/api/background/{s.background_image}" if s.background_image else None
             ),

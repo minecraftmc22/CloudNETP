@@ -390,9 +390,10 @@ def settings_payload(db: Session) -> dict:
         "chatGroupMaxMembers": num("chat_group_max_members") or 200,
         # 每个群的群文件配额（GB）
         "groupFileQuotaGb": num("group_file_quota_gb") or 10,
-        # 站点默认外观：对没自己选过壁纸 / 主题色的用户生效
+        # 站点默认外观：对没自己选过壁纸 / 主题色 / 主题风格的用户生效
         "defaultWallpaper": values.get("default_wallpaper", "sakura") or "sakura",
         "defaultAccentColor": values.get("default_accent_color", "#c084fc") or "#c084fc",
+        "defaultThemeStyle": values.get("default_theme_style", "classic") or "classic",
         "runtime": {
             "version": settings.VERSION,
             "database": "mysql" if settings.DATABASE_URL.startswith("mysql") else "sqlite",

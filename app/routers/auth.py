@@ -192,6 +192,7 @@ def meta(db: Session = Depends(get_db)) -> dict:
         # 站点默认外观：登录页按这个上色；对没自己选过壁纸 / 主题色的用户也生效
         "defaultWallpaper": settings_store.get_value(db, "default_wallpaper") or "sakura",
         "defaultAccentColor": settings_store.get_value(db, "default_accent_color") or "#c084fc",
+        "defaultThemeStyle": settings_store.get_value(db, "default_theme_style") or "classic",
         "chunkSize": settings_store.get_int(db, "chunk_size_bytes") or settings.chunk_size_bytes,
         "maxFileSize": settings_store.get_int(db, "max_file_size_bytes"),
         "trashRetentionDays": settings_store.get_int(db, "trash_retention_days"),
@@ -1279,6 +1280,7 @@ def update_settings(
         "accent_color",
         "accent_style",
         "wallpaper",
+        "theme_style",
         "show_mascot",
         "show_petals",
         "view_mode",
@@ -1316,10 +1318,12 @@ def update_settings(
             elif field == "accent_style":
                 value = _clean_accent_style(value)
             setattr(row, field, value)
-    # 动过壁纸 / 主题色就记下来：之后站点默认外观对这个人不再生效
+    # 动过壁纸 / 主题色 / 主题风格就记下来：之后站点默认外观对这个人不再生效
     patch = payload.model_dump(exclude_none=True)
     if "wallpaper" in patch:
         row.wallpaper_custom = True
+    if "theme_style" in patch:
+        row.theme_style_custom = True
     if "accent_color" in patch or "accent_style" in patch:
         # 换预设壁纸时前端会把主题色一起换成壁纸的搭配色（云母取色的联动）：
         # 这种跟着壁纸走的变色不算「自己挑过颜色」，之后换壁纸还能继续跟着走

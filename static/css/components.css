@@ -426,6 +426,8 @@
   z-index: 1;
   height: 28px;
   font-size: 13px;
+  /* 长标签（如 Material You）不许折行：折了会把整条分段撑高、滑块错位 */
+  white-space: nowrap;
   color: var(--text-2);
   border-radius: var(--radius-s);
   transition: color var(--dur-fast) var(--ease-standard);

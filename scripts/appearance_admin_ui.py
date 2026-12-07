@@ -153,7 +153,7 @@ CARD_INFO = r"""(() => {
 proc = None
 try:
     # ---------- 1. 管理后台：卡片渲染 ----------
-    proc, ws, send, js, shot = launch_cdp(9468, admin_token)
+    proc, ws, send, js, shot = launch_cdp(9488, admin_token)
     send("Page.navigate", url=f"{BASE}/#/admin/settings")
     for _ in range(50):
         if js("!!document.querySelector('[data-card=\"appearance\"]')"):
@@ -195,7 +195,7 @@ try:
     proc = None
 
     # ---------- 3. 未自定义用户登录后生效 ----------
-    proc, ws, send, js, shot = launch_cdp(9469, test_token)
+    proc, ws, send, js, shot = launch_cdp(9489, test_token)
     send("Page.navigate", url=f"{BASE}/#/files")
     # index.html 硬编码 data-wallpaper=sakura，得等 applyAppearance 真正落盘（写缓存）再读
     for _ in range(60):
@@ -213,7 +213,7 @@ try:
     proc = None
 
     # ---------- 4. 登录页生效（未登录） ----------
-    proc, ws, send, js, shot = launch_cdp(9470, "")
+    proc, ws, send, js, shot = launch_cdp(9490, "")
     send("Page.navigate", url=f"{BASE}/")
     for _ in range(60):
         if js("!!localStorage.getItem('cn:appearance')"):

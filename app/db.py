@@ -167,6 +167,9 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         # 用户是否自己选过壁纸 / 主题色：老库补列后为 0，即老用户先看到站点默认外观
         "wallpaper_custom": "BOOLEAN NOT NULL DEFAULT 0",
         "accent_custom": "BOOLEAN NOT NULL DEFAULT 0",
+        # 主题风格（classic / material / emil）与是否自己选过：老库补列后按 classic 处理
+        "theme_style": "VARCHAR(24) NOT NULL DEFAULT 'classic'",
+        "theme_style_custom": "BOOLEAN NOT NULL DEFAULT 0",
     },
     "quick_transfers": {
         # 站内快传改成「接收方同意后才进我的文件」：老记录都是已投递的，按已接收处理

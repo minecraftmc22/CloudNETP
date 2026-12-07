@@ -157,6 +157,8 @@ class SettingsIn(CamelModel):
     # 具体清洗在路由里做，这里只收成 dict，避免把任意结构写进库
     accent_style: dict | None = None
     wallpaper: str | None = Field(default=None, max_length=64)
+    # 主题风格：只收三个已支持的 ID（前端按它挂 data-style 切换 token 覆盖层）
+    theme_style: Literal["classic", "material", "emil"] | None = None
     show_mascot: bool | None = None
     show_petals: bool | None = None
     view_mode: Literal["grid", "list"] | None = None
@@ -521,6 +523,8 @@ class AdminSettingsIn(CamelModel):
         default=None, pattern="^(sakura|night|cream|plain|black|white)$"
     )
     default_accent_color: str | None = Field(default=None, pattern="^#[0-9a-fA-F]{6}$")
+    # 站点默认主题风格：对没自己选过主题风格的用户生效
+    default_theme_style: Literal["classic", "material", "emil"] | None = None
 
 
 class AdminQuickCleanupIn(CamelModel):

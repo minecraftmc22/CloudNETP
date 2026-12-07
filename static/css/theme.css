@@ -507,3 +507,148 @@ h1, h2, h3, h4, p {
     animation: none;
   }
 }
+
+/* ============================================================
+   主题风格覆盖层（data-style，见 theme.js THEMES）
+   只覆盖 token 层——圆角 / 阴影 / 描边 / 文本 / fill / 面板底色，
+   组件类名一行不改，因此能和任意壁纸、明暗模式、主题色组合。
+   这些块必须放在上面所有 light/dark 块之后：同优先级下后者胜出。
+   ------------------------------------------------------------ */
+
+/* ------------------------------------------------------------
+   Material You：M3 气质——大圆角、表面色调化（面板吃主题色）、
+   去阴影改色阶、强调曲线动效
+   ------------------------------------------------------------ */
+:root[data-style="material"] {
+  --radius-s: 10px;
+  --radius-m: 14px;
+  --radius-l: 20px;
+  --radius-xl: 26px;
+  /* M3 emphasized 缓动 + 稍长的时长，转场更「弹」一点 */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-base: 260ms;
+  --dur-slow: 360ms;
+}
+
+:root[data-style="material"][data-theme="light"] {
+  /* 表面 = 主题色调进白底：换主题色整个界面的气质跟着换 */
+  --panel-surface: color-mix(in srgb, var(--accent-user) 7%, #ffffff);
+  --dialog-surface: color-mix(in srgb, var(--accent-user) 11%, #ffffff);
+  --acrylic: color-mix(in srgb, var(--accent-user) 8%, rgba(255, 255, 255, 0.6));
+  --acrylic-strong: color-mix(in srgb, var(--accent-user) 12%, rgba(255, 255, 255, 0.86));
+  --acrylic-border: color-mix(in srgb, var(--accent-user) 18%, rgba(255, 255, 255, 0.7));
+
+  --stroke: color-mix(in srgb, var(--accent-user) 11%, transparent);
+  --stroke-strong: color-mix(in srgb, var(--accent-user) 19%, transparent);
+  --stroke-hair: color-mix(in srgb, var(--accent-user) 7%, transparent);
+
+  --text-1: color-mix(in srgb, var(--accent-user) 13%, #1c1b1f);
+  --text-2: color-mix(in srgb, var(--accent-user) 10%, #5c5866);
+  --text-3: color-mix(in srgb, var(--accent-user) 7%, #948f9d);
+
+  --fill-subtle: color-mix(in srgb, var(--accent-user) 6%, transparent);
+  --fill-hover: color-mix(in srgb, var(--accent-user) 10%, transparent);
+  --fill-active: color-mix(in srgb, var(--accent-user) 16%, transparent);
+
+  /* M3 的 elevation 靠色阶：阴影只留一点点兜底 */
+  --shadow-1: none;
+  --shadow-2: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --shadow-3: 0 4px 18px rgba(0, 0, 0, 0.16);
+  --glow: 0 0 0 3px color-mix(in srgb, var(--accent-user) 28%, transparent);
+}
+
+:root[data-style="material"][data-theme="dark"] {
+  --panel-surface: color-mix(in srgb, var(--accent-user) 13%, #1c1b22);
+  --dialog-surface: color-mix(in srgb, var(--accent-user) 17%, #232028);
+  --acrylic: color-mix(in srgb, var(--accent-user) 14%, rgba(30, 28, 38, 0.62));
+  --acrylic-strong: color-mix(in srgb, var(--accent-user) 18%, rgba(38, 35, 46, 0.88));
+  --acrylic-border: color-mix(in srgb, var(--accent-user) 26%, rgba(255, 255, 255, 0.08));
+
+  --stroke: color-mix(in srgb, var(--accent-user) 22%, rgba(255, 255, 255, 0.07));
+  --stroke-strong: color-mix(in srgb, var(--accent-user) 34%, rgba(255, 255, 255, 0.12));
+  --stroke-hair: color-mix(in srgb, var(--accent-user) 15%, rgba(255, 255, 255, 0.05));
+
+  --text-1: color-mix(in srgb, var(--accent-user) 8%, #e8e6ee);
+  --text-2: color-mix(in srgb, var(--accent-user) 7%, #aaa6b4);
+  --text-3: color-mix(in srgb, var(--accent-user) 5%, #7d7888);
+
+  --fill-subtle: color-mix(in srgb, var(--accent-user) 8%, transparent);
+  --fill-hover: color-mix(in srgb, var(--accent-user) 13%, transparent);
+  --fill-active: color-mix(in srgb, var(--accent-user) 19%, transparent);
+
+  --shadow-1: none;
+  --shadow-2: 0 1px 3px rgba(0, 0, 0, 0.36);
+  --shadow-3: 0 6px 24px rgba(0, 0, 0, 0.5);
+  --glow: 0 0 0 3px color-mix(in srgb, var(--accent-user) 34%, transparent);
+}
+
+/* ------------------------------------------------------------
+   Emil 精致风：Vercel / Linear 一脉——纯中性灰文本、发丝边、
+   半透明层叠阴影代替实线、动效更快更克制
+   ------------------------------------------------------------ */
+:root[data-style="emil"] {
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 8px;
+  --radius-xl: 10px;
+  /* 快半拍、单段 ease-out：入场干脆，不拖泥带水 */
+  --ease-fluent: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 100ms;
+  --dur-base: 160ms;
+  --dur-slow: 240ms;
+}
+
+:root[data-style="emil"][data-theme="light"] {
+  --panel-surface: #ffffff;
+  --dialog-surface: #ffffff;
+  --acrylic: rgba(255, 255, 255, 0.66);
+  --acrylic-strong: rgba(255, 255, 255, 0.9);
+  --acrylic-border: rgba(255, 255, 255, 0.8);
+
+  --stroke: rgba(0, 0, 0, 0.08);
+  --stroke-strong: rgba(0, 0, 0, 0.14);
+  --stroke-hair: rgba(0, 0, 0, 0.05);
+
+  --text-1: #17181c;
+  --text-2: #575962;
+  --text-3: #8b8e97;
+  --text-invert: #ffffff;
+
+  --fill-subtle: rgba(0, 0, 0, 0.04);
+  --fill-hover: rgba(0, 0, 0, 0.07);
+  --fill-active: rgba(0, 0, 0, 0.11);
+
+  /* 层叠半透明阴影：最外圈当 hairline 边用，不用实线描边 */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-2: 0 0 0 1px rgba(0, 0, 0, 0.04), 0 2px 4px rgba(0, 0, 0, 0.05),
+    0 12px 24px rgba(0, 0, 0, 0.06);
+  --shadow-3: 0 0 0 1px rgba(0, 0, 0, 0.05), 0 16px 48px rgba(0, 0, 0, 0.14);
+  --glow: 0 0 0 3px color-mix(in srgb, var(--accent-user) 20%, transparent);
+}
+
+:root[data-style="emil"][data-theme="dark"] {
+  --panel-surface: #16171a;
+  --dialog-surface: #1b1c20;
+  --acrylic: rgba(22, 23, 26, 0.72);
+  --acrylic-strong: rgba(28, 29, 33, 0.92);
+  --acrylic-border: rgba(255, 255, 255, 0.07);
+
+  --stroke: rgba(255, 255, 255, 0.08);
+  --stroke-strong: rgba(255, 255, 255, 0.14);
+  --stroke-hair: rgba(255, 255, 255, 0.05);
+
+  --text-1: #ededef;
+  --text-2: #9b9da6;
+  --text-3: #6e707a;
+  --text-invert: #0d0e10;
+
+  --fill-subtle: rgba(255, 255, 255, 0.04);
+  --fill-hover: rgba(255, 255, 255, 0.07);
+  --fill-active: rgba(255, 255, 255, 0.11);
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-3: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 24px 64px rgba(0, 0, 0, 0.6);
+  --glow: 0 0 0 3px color-mix(in srgb, var(--accent-user) 26%, transparent);
+}

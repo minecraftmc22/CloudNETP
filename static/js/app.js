@@ -244,6 +244,7 @@ function showAuth() {
     applyAppearance({
       wallpaper: meta.defaultWallpaper || "sakura",
       accentColor: meta.defaultAccentColor || "#c084fc",
+      themeStyle: meta.defaultThemeStyle || "classic",
       themeMode: 2,
     });
   }

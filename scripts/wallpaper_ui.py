@@ -61,7 +61,7 @@ def main() -> None:
 
     profile = Path(tempfile.mkdtemp(prefix="cdp_wpui_"))
     proc = subprocess.Popen(
-        [CHROME, "--headless=new", "--remote-debugging-port=9466",
+        [CHROME, "--headless=new", "--remote-debugging-port=9486",
          f"--user-data-dir={profile}", "--no-first-run", "--hide-scrollbars",
          "--window-size=1280,900", "about:blank"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -71,7 +71,7 @@ def main() -> None:
         for _ in range(60):
             try:
                 pages = [t for t in json.load(urllib.request.urlopen(
-                    "http://127.0.0.1:9466/json/list", timeout=2)) if t.get("type") == "page"]
+                    "http://127.0.0.1:9486/json/list", timeout=2)) if t.get("type") == "page"]
                 if pages:
                     target = pages[0]
                     break

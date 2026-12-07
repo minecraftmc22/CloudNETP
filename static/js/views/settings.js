@@ -18,6 +18,7 @@ import {
 import {
   ACCENT_GRADIENTS,
   ACCENT_PRESETS,
+  THEMES,
   WALLPAPERS,
   accentCompanion,
   accentStyleOf,
@@ -30,6 +31,7 @@ import {
   effectiveWallpaper,
   wallpaperAccent,
   wallpaperTone,
+  themeStyleOf,
 } from "../theme.js";
 import { getMascotScale, isMascotWheelZoom, setMascotScale, setMascotWheelZoom } from "../ui/live2d.js";
 import { askDesktopPermission, desktopPermission, resetNotifierCursor } from "../ui/notify.js";
@@ -202,6 +204,8 @@ export function renderSettings(root, { tab } = {}) {
     : [accent, accentCompanion(accent)];
   // custom 但没图（比如别的设备删掉了）就按默认壁纸显示，别留一片空白
   const wallpaper = s.wallpaper === "custom" && !s.backgroundImage ? "sakura" : s.wallpaper || "sakura";
+  // 主题风格：classic / material / emil（非法值回落经典）
+  const themeStyle = themeStyleOf(s.themeStyle);
   const displayName = (user?.displayName || user?.username || "").trim();
   const maskedPreview = displayName.slice(0, 2) || "—";
   const savedOpacity = s.surfaceOpacity || {};
@@ -292,6 +296,19 @@ export function renderSettings(root, { tab } = {}) {
                 ${THEME_MODES.map(
                   (m) =>
                     H`<button class="segmented__btn ${m.value === mode ? "is-active" : ""}" type="button" data-mode="${m.value}">${t(m.label)}</button>`
+                ).join("")}
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row__main">
+                <div class="setting-row__label">主题风格</div>
+                <div class="setting-row__desc">整套界面的设计语言；和壁纸、主题色、明暗模式随意组合</div>
+              </div>
+              <div class="segmented segmented--wide" data-style-seg>
+                <div class="segmented__thumb" data-style-thumb></div>
+                ${THEMES.map(
+                  (th) =>
+                    H`<button class="segmented__btn ${th.id === themeStyle ? "is-active" : ""}" type="button" data-style-id="${th.id}">${t(th.name)}</button>`
                 ).join("")}
               </div>
             </div>
@@ -1830,6 +1847,27 @@ export function renderSettings(root, { tab } = {}) {
     }
   }
   syncThemeLock();
+
+  /* --- 主题风格：classic / material / emil，切换立即生效并保存 --- */
+  const styleSeg = root.querySelector("[data-style-seg]");
+  const styleThumb = root.querySelector("[data-style-thumb]");
+  const styleBtns = [...styleSeg.querySelectorAll("[data-style-id]")];
+
+  function layoutStyleThumb() {
+    const active = styleBtns.find((b) => b.classList.contains("is-active"));
+    if (!active) return;
+    styleThumb.style.width = `${active.offsetWidth}px`;
+    styleThumb.style.transform = `translateX(${active.offsetLeft - 3}px)`;
+  }
+
+  styleBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      styleBtns.forEach((b) => b.classList.toggle("is-active", b === btn));
+      layoutStyleThumb();
+      persist({ themeStyle: btn.dataset.styleId });
+    });
+  });
+  layoutStyleThumb();
 
   /* --- 主题色：单色 / 渐变（2–5 个颜色） --- */
   const solidPane = root.querySelector("[data-accent-solid]");

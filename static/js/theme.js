@@ -24,6 +24,27 @@ const HEX_RE = /^#[0-9a-f]{6}$/;
 const DEFAULT_ACCENT = "#c084fc";
 
 /**
+ * 主题风格：整套界面观感的「设计语言」，独立于明暗模式 / 壁纸 / 主题色。
+ *   classic  经典（Fluent × 粉紫，出厂默认）
+ *   material Material You（大圆角、表面色调跟随主题色、去阴影改色阶）
+ *   emil     Emil 精致风（Vercel/Linear：中性灰、发丝边、半透明层叠阴影、克制动效）
+ * 每档只覆盖 token 层（圆角/阴影/描边/文本/fill/面板底色），见 theme.css 末尾的
+ * :root[data-style=…] 覆盖块；组件类名一行不改，所以能和任意壁纸、明暗、主题色组合。
+ */
+export const THEMES = [
+  { id: "classic", name: "经典" },
+  { id: "material", name: "Material You" },
+  { id: "emil", name: "Emil" },
+];
+
+const THEME_IDS = new Set(THEMES.map((th) => th.id));
+
+/** 非法值（老缓存 / 手改坏了）一律回落经典 */
+export function themeStyleOf(style) {
+  return THEME_IDS.has(style) ? style : "classic";
+}
+
+/**
  * 把用户配置解析成 { mode, colors }。
  * 渐变不足两色（老数据 / 手改坏了）时按单色处理，避免渲染出半截渐变。
  */
@@ -313,6 +334,7 @@ export function applyAppearance(settings = {}) {
 
   root.dataset.theme = theme;
   root.dataset.wallpaper = wallpaper;
+  root.dataset.style = themeStyleOf(settings.themeStyle);
   root.dataset.petals = settings.showPetals === false ? "off" : "on";
   applyAccentStyle(root, settings, theme);
   applySurfaceOpacity(settings.surfaceOpacity);
@@ -350,6 +372,7 @@ export function applyCachedAppearance() {
     applyAppearance(cached);
   } else {
     document.documentElement.dataset.theme = MEDIA.matches ? "dark" : "light";
+    document.documentElement.dataset.style = "classic";
     document.documentElement.dataset.petals = "on";
   }
 }

@@ -153,6 +153,10 @@ class UserSetting(Base):
     wallpaper_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # 用户是否自己选过主题色（True = 站点默认主题色对这个人不再生效）
     accent_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 主题风格（classic 经典 / material Material You / emil Emil 精致风）
+    theme_style: Mapped[str] = mapped_column(String(24), nullable=False, default="classic")
+    # 用户是否自己选过主题风格（True = 站点默认主题风格对这个人不再生效）
+    theme_style_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     show_mascot: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     show_petals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     trash_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

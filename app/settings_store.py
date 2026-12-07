@@ -73,6 +73,8 @@ DEFAULTS: dict[str, str] = {
     # 只对没自己选过壁纸 / 主题色的用户生效；壁纸限六档预设，主题色是 #rrggbb
     "default_wallpaper": "sakura",
     "default_accent_color": "#c084fc",
+    # 主题风格（classic 经典 / material Material You / emil Emil 精致风）
+    "default_theme_style": "classic",
 }
 
 
