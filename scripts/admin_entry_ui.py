@@ -197,6 +197,15 @@ def main() -> int:
             page.wait_for_selector("[data-tab]", timeout=25000)
             check("落到站内 #/admin", page.url.endswith("#/admin"), page.url)
             check("后台页签已渲染", page.locator("[data-tab]").count() > 0)
+
+            # 头像菜单里的「管理后台」也应能进（单端口走站内 hash）
+            page.evaluate("location.hash = '#/files'")
+            page.wait_for_timeout(600)
+            page.click("#user-chip")
+            page.wait_for_selector(".popover .menu-item", timeout=10000)
+            page.locator(".popover .menu-item", has_text="管理后台").click()
+            page.wait_for_selector("[data-tab]", timeout=15000)
+            check("用户菜单的管理后台入口可用", page.url.endswith("#/admin"), page.url)
             ctx.close()
 
             print("\n[D] 普通账号不弹")

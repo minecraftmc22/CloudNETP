@@ -229,6 +229,22 @@ def main() -> int:
             fpage.evaluate("location.hash = '#/admin'")
             fpage.wait_for_timeout(1200)
             check("前台硬闯 #/admin 被弹回", not fpage.url.endswith("#/admin"), fpage.url)
+
+            # 头像菜单里的「管理后台」不能走站内 #/admin（会被弹回），要跳后台端口
+            fpage.evaluate("location.hash = '#/files'")
+            fpage.wait_for_timeout(600)
+            fpage.click("#user-chip")
+            fpage.wait_for_selector(".popover .menu-item", timeout=10000)
+            fpage.locator(".popover .menu-item", has_text="管理后台").click()
+            fpage.wait_for_url(
+                lambda url: url.startswith(back) and url.endswith("#/admin"), timeout=30000
+            )
+            fpage.wait_for_selector("[data-tab]", timeout=25000)
+            check(
+                "用户菜单的管理后台跳后台端口",
+                fpage.url.startswith(back) and fpage.url.endswith("#/admin"),
+                fpage.url,
+            )
             fctx.close()
 
             # 后台端口：普通账号会话 → 退回登录页，且没有注册页签

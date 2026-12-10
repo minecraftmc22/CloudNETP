@@ -88,6 +88,13 @@ function goAdminPanel() {
   return false;
 }
 
+/** 界面入口（用户菜单）打开后台：失败时给提示，而不是静默弹回文件页。 */
+function openAdminFromMenu() {
+  if (!goAdminPanel()) {
+    Toast.error(t("管理后台暂时打不开，请检查服务器是否配置了 ADMIN_PORT"));
+  }
+}
+
 /**
  * 标签页里的站点名：后台填了 SEO 标题就用它，跟服务端注入的 <title> 保持一致。
  * 没填则退回站点名称。
@@ -387,9 +394,7 @@ async function askAdminEntry() {
     cancelText: t("进入网盘"),
   });
   if (!toAdmin) return;
-  if (!goAdminPanel()) {
-    Toast.error(t("管理后台暂时打不开，请检查服务器是否配置了 ADMIN_PORT"));
-  }
+  openAdminFromMenu();
 }
 
 /**
@@ -832,8 +837,8 @@ function setupUserMenu() {
         { label: t("个人主页"), icon: "i-user", onClick: () => (location.hash = `#/profile/${user.id}`) },
         { label: t("消息中心"), icon: "i-bell", onClick: () => (location.hash = "#/notices") },
         { label: t("设置"), icon: "i-settings", onClick: () => (location.hash = "#/settings") },
-        ...(user.role === 1
-          ? [{ label: t("管理后台"), icon: "i-shield", onClick: () => (location.hash = "#/admin") }]
+        ...(isAdminUser(user)
+          ? [{ label: t("管理后台"), icon: "i-shield", onClick: openAdminFromMenu }]
           : []),
         { sep: true },
         { label: t("退出登录"), icon: "i-logout", danger: true, onClick: logout },

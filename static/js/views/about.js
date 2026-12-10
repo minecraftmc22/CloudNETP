@@ -117,6 +117,14 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.38",
+    title: "用户菜单的管理后台入口",
+    items: [
+      "分离部署时，头像菜单里的「管理后台」改为跳转独立后台端口（之前走站内 #/admin，会被前台弹回文件页）",
+      "按 isSuper 判定管理员，与导航、登录弹框口径一致；后台端口拿不到时提示检查 ADMIN_PORT",
+    ],
+  },
+  {
     version: "0.6.37",
     title: "第三方登录也询问进入位置",
     items: [
