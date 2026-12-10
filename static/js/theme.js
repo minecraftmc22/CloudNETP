@@ -39,10 +39,10 @@ export const THEMES = [
 
 // 字号档位（百分比）：只缩放文字，不动间距与布局。设置页与后台默认外观共用。
 export const FONT_SCALES = [
-  { value: 85, label: "小号" },
+  { value: 75, label: "小号" },
   { value: 100, label: "标准" },
-  { value: 115, label: "大号" },
-  { value: 130, label: "特大号" },
+  { value: 140, label: "大号" },
+  { value: 180, label: "特大号" },
 ];
 
 const THEME_IDS = new Set(THEMES.map((th) => th.id));
@@ -389,11 +389,11 @@ export function applyCachedAppearance() {
   }
 }
 
-/** 字号百分比夹到 85–130；非法值回落到 100（标准） */
+/** 字号百分比夹到 75–180；非法值回落到 100（标准） */
 export function clampFontScale(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 100;
-  return Math.min(130, Math.max(85, Math.round(n)));
+  return Math.min(180, Math.max(75, Math.round(n)));
 }
 
 /** 退出登录：自定义背景图要鉴权才能读，登录页挂着它只会 401，顺手摘掉 */

@@ -73,20 +73,20 @@ print("=== API 层 ===")
 with SessionLocal() as db:
     reset_user(db, fresh_id)
 
-# 1. 未自定义用户：站点默认 115 应生效
-set_default(115)
+# 1. 未自定义用户：站点默认 140 应生效
+set_default(140)
 ok, _, data = call("GET", "/api/me", token=fresh_token)
 st = data.get("user", {}).get("settings", {})
-check("站点默认 115 → 未自定义用户 fontScale=115", st.get("fontScale") == 115, st.get("fontScale"))
+check("站点默认 140 → 未自定义用户 fontScale=140", st.get("fontScale") == 140, st.get("fontScale"))
 check("fontScaleCustom=False", st.get("fontScaleCustom") is False, st.get("fontScaleCustom"))
 
-# 2. 用户自己设 130 → custom=True，且站点默认不再覆盖
-ok, _, data = call("PATCH", "/api/me/settings", token=fresh_token, body={"fontScale": 130})
-check("PATCH fontScale=130 成功", ok and data["settings"]["fontScale"] == 130, data.get("settings", {}).get("fontScale"))
+# 2. 用户自己设 180 → custom=True，且站点默认不再覆盖
+ok, _, data = call("PATCH", "/api/me/settings", token=fresh_token, body={"fontScale": 180})
+check("PATCH fontScale=180 成功", ok and data["settings"]["fontScale"] == 180, data.get("settings", {}).get("fontScale"))
 check("自设后 fontScaleCustom=True", data["settings"].get("fontScaleCustom") is True, data["settings"].get("fontScaleCustom"))
-set_default(85)
+set_default(75)
 ok, _, data = call("GET", "/api/me", token=fresh_token)
-check("自设 130 后站点默认 85 不覆盖", data["user"]["settings"]["fontScale"] == 130, data["user"]["settings"]["fontScale"])
+check("自设 180 后站点默认 75 不覆盖", data["user"]["settings"]["fontScale"] == 180, data["user"]["settings"]["fontScale"])
 
 # 3. 非法值 422
 ok, code, _ = call("PATCH", "/api/me/settings", token=fresh_token, body={"fontScale": 200}, expect=422)
@@ -95,9 +95,9 @@ ok, code, _ = call("PATCH", "/api/admin/settings", token=admin_token, body={"def
 check("默认字号 50 越界 → 422", ok, code)
 
 # 4. meta 暴露
-set_default(115)
+set_default(140)
 ok, _, meta = call("GET", "/api/meta")
-check("meta.defaultFontScale=115", meta.get("defaultFontScale") == 115, meta.get("defaultFontScale"))
+check("meta.defaultFontScale=140", meta.get("defaultFontScale") == 140, meta.get("defaultFontScale"))
 
 # 恢复
 set_default(100)
@@ -152,10 +152,10 @@ def launch(cookie_value=None):
     return proc, ws, js, send
 
 
-# 用户设 130 后进设置页，--font-scale 应为 1.3；点「小号」应回 0.85
+# 用户设 180 后进设置页，--font-scale 应为 1.8；点「小号」应回 0.75
 with SessionLocal() as db:
     s = db.query(UserSetting).filter(UserSetting.user_id == fresh_id).first()
-    s.font_scale = 130
+    s.font_scale = 180
     s.font_scale_custom = 1
     db.commit()
 
@@ -167,26 +167,29 @@ for _ in range(80):
     time.sleep(0.25)
 time.sleep(0.8)
 scale = js("getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()")
-check("字号 130 → --font-scale=1.3", scale in ("1.3", "1.30"), scale)
+check("字号 180 → --font-scale=1.8", scale in ("1.8", "1.80"), scale)
 active = js("(() => document.querySelector('[data-font-scale].is-active')?.dataset.fontScale)()")
-check("设置页高亮 130 档", active == "130", active)
+check("设置页高亮 180 档", active == "180", active)
 # 实际字号是否变大：读一个已知元素的 computed font-size
 fs = js("(() => { const el=document.querySelector('.setting-row__label'); return el?getComputedStyle(el).fontSize:null; })()")
 check("标签字号已放大（>13px）", fs and float(fs.replace('px','')) >= 12.5, fs)
-# 点「小号」(85)
-js("(() => { [...document.querySelectorAll('[data-font-scale]')].find(b=>b.dataset.fontScale==='85').click(); return 1; })()")
+# 1.8 倍不能把页面撑出横向滚动
+overflow = js("(() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth}))()")
+check("特大号 1.8 倍无横向溢出", overflow and overflow["sw"] <= overflow["iw"] + 2, str(overflow))
+# 点「小号」(75)
+js("(() => { [...document.querySelectorAll('[data-font-scale]')].find(b=>b.dataset.fontScale==='75').click(); return 1; })()")
 time.sleep(0.6)
 scale2 = js("getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()")
-check("点小号 → --font-scale=0.85", scale2 in ("0.85", ".85"), scale2)
+check("点小号 → --font-scale=0.75", scale2 in ("0.75", ".75"), scale2)
 # 回读数据库
 with SessionLocal() as db:
     s = db.query(UserSetting).filter(UserSetting.user_id == fresh_id).first()
-    check("点小号后落库 font_scale=85", s.font_scale == 85 and bool(s.font_scale_custom), f"{s.font_scale}/{s.font_scale_custom}")
+    check("点小号后落库 font_scale=75", s.font_scale == 75 and bool(s.font_scale_custom), f"{s.font_scale}/{s.font_scale_custom}")
 proc.terminate()
 ws.close()
 
 # 后台卡：默认字号分段存在且高亮当前默认
-set_default(115)
+set_default(140)
 proc, ws, js, send = launch(admin_token)
 send("Page.navigate", url=f"{BASE}/#/admin")
 for _ in range(100):
@@ -201,12 +204,12 @@ for _ in range(80):
     time.sleep(0.25)
 time.sleep(0.8)
 admin_active = js("(() => { const c=document.querySelector('[data-card=\"appearance\"]'); return c?c.querySelector('[data-font-scale].is-active')?.dataset.fontScale:'no-card'; })()")
-check("后台默认外观卡有字号分段且高亮 115", admin_active == "115", admin_active)
-# 点「大号」应把隐藏 input 改成 115（其实已是 115，改 85 再验）
-js("(() => { const c=document.querySelector('[data-card=\"appearance\"]'); [...c.querySelectorAll('[data-font-scale]')].find(b=>b.dataset.fontScale==='85')?.click(); return 1; })()")
+check("后台默认外观卡有字号分段且高亮 140", admin_active == "140", admin_active)
+# 点「小号」应把隐藏 input 改成 75（当前是 140）
+js("(() => { const c=document.querySelector('[data-card=\"appearance\"]'); [...c.querySelectorAll('[data-font-scale]')].find(b=>b.dataset.fontScale==='75')?.click(); return 1; })()")
 time.sleep(0.3)
 hidden_val = js("(() => document.querySelector('[data-key=\"defaultFontScale\"]')?.value)()")
-check("点小号后隐藏 input=85", hidden_val == "85", hidden_val)
+check("点小号后隐藏 input=75", hidden_val == "75", hidden_val)
 proc.terminate()
 ws.close()
 

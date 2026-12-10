@@ -75,7 +75,7 @@ def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, 
             font_scale = int(get_value(db, "default_font_scale").strip())
         except (TypeError, ValueError):
             font_scale = _FACTORY_FONT_SCALE
-        font_scale = min(130, max(85, font_scale))
+        font_scale = min(180, max(75, font_scale))
 
     return wallpaper, accent, accent_style, theme_style, theme_mode, font_scale
 
