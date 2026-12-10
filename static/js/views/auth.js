@@ -364,6 +364,18 @@ function renderOAuthButtons(box, providers, mode = "login") {
 
   box.innerHTML = `<div class="auth-oauth__divider"><span>${t("第三方登录")}</span></div>${buttons}`;
   box.hidden = false;
+  // 第三方登录是整页跳转：点按钮时记一笔，回到主站后 app.js 据此补弹
+  // 「进入网盘 / 进入管理后台」。绑定流程不经过这个组件，不会误记。
+  // 用 sessionStorage（只在本标签页有效），并带时间戳，避免陈旧标记影响下次登录。
+  box.onclick = (event) => {
+    const link = event.target instanceof Element ? event.target.closest("[data-oauth-provider]") : null;
+    if (!link) return;
+    try {
+      sessionStorage.setItem("cn:oauth-login", String(Date.now()));
+    } catch {
+      /* 隐身模式禁用 storage 也不影响登录本身 */
+    }
+  };
 }
 
 export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition = false }) {

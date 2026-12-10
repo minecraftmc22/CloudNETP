@@ -167,6 +167,28 @@ function takeNextPath() {
   return raw;
 }
 
+/**
+ * 第三方登录回跳标记：登录页点 Google / GitHub 按钮时写进 sessionStorage。
+ * 只消费一次；超过 10 分钟视为陈旧标记（取消授权、关掉页签前的残留）。
+ */
+function takeOAuthLoginFlag() {
+  try {
+    const at = Number(sessionStorage.getItem("cn:oauth-login")) || 0;
+    sessionStorage.removeItem("cn:oauth-login");
+    return at > 0 && Date.now() - at < 10 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
+function clearOAuthLoginFlag() {
+  try {
+    sessionStorage.removeItem("cn:oauth-login");
+  } catch {
+    /* storage 被禁用时没有标记可清 */
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* 启动                                                               */
 /* ------------------------------------------------------------------ */
@@ -206,6 +228,8 @@ function consumeOAuthError() {
   const params = new URLSearchParams(location.search);
   const code = params.get("oauth_error");
   if (!code) return;
+  // 这次授权失败了，别让登录页留下的标记在下次打开主站时再弹一次
+  clearOAuthLoginFlag();
   params.delete("oauth_error");
   const search = params.toString();
   history.replaceState(
@@ -253,10 +277,13 @@ async function boot() {
 
   try {
     const data = await api.get("/api/me");
+    // 第三方登录回调落回主站：先消费标记；带 next 的登录仍优先回原页，不打断
+    const oauthLogin = takeOAuthLoginFlag();
     enterApp(data.user);
     // 已登录但带着 next（比如从分享页点登录又发现本来就没掉登录态），回原页
     const next = takeNextPath();
     if (next) location.replace(next);
+    else if (oauthLogin) maybeAskAdminEntry(data.user);
   } catch (err) {
     if (err instanceof ApiError && err.status === 403 && err.payload?.detail?.code === "banned") {
       // 带着封禁会话刷新页面：直接进申诉页，别再弹一次登录
@@ -331,12 +358,8 @@ function showAuth() {
         });
       } else {
         Toast.success(`欢迎回来，${user.username}`);
-        // 管理员登录后问一句：继续用网盘，还是去管理后台。
-        // 后台端口本身不弹（已经在那儿了）；第一位用户注册也不弹（上面的提示已经说明）；
-        // 新手教程 600ms 后就要弹，两个浮层会互相盖住，这次先不问。
-        if (!ADMIN_EDITION && isAdminUser(user) && user.settings?.tutorialDone !== false) {
-          askAdminEntry();
-        }
+        // 管理员登录后问一句：继续用网盘，还是去管理后台（条件和第三方登录共用）
+        maybeAskAdminEntry(user);
       }
     },
   });
@@ -344,6 +367,16 @@ function showAuth() {
 
 /**
  * 管理员登录后的二选一：继续用网盘，还是去管理后台。
+ * - 后台端口本身不弹（人已经在那儿了）；
+ * - 第一位用户注册走「你已成为超级管理员」提示，不重复问；
+ * - 新手教程 600ms 后就要弹，两个浮层会互相盖住，这次先不问。
+ */
+function maybeAskAdminEntry(user) {
+  if (ADMIN_EDITION || !isAdminUser(user) || user.settings?.tutorialDone === false) return;
+  askAdminEntry();
+}
+
+/**
  * 选「进入网盘」= 关掉对话框什么都不做（已经进网盘了）；选「进入管理后台」= 跳后台。
  */
 async function askAdminEntry() {

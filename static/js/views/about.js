@@ -117,6 +117,15 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.37",
+    title: "第三方登录也询问进入位置",
+    items: [
+      "Google / GitHub 登录回跳后同样弹「进入网盘 / 进入管理后台」：登录页点按钮时在 sessionStorage 记一次性标记，回到主站时消费",
+      "标记带 10 分钟有效期、只在本标签页生效；授权取消或失败（?oauth_error=）会立即清掉，不会下次打开又弹一次",
+      "带 ?next= 的登录（从分享页 / 取件页回来）仍优先回原页面，不被选择框打断",
+    ],
+  },
+  {
     version: "0.6.36",
     title: "管理员登录后选择进入位置",
     items: [

@@ -90,7 +90,7 @@ def main() -> int:
     from app.config import settings
     from app.db import SessionLocal, engine, ensure_schema
     from app.models import User, utcnow
-    from app.security import hash_password
+    from app.security import create_token, hash_password
 
     ensure_schema(engine)
     pw = "Passw0rd!2024"
@@ -105,6 +105,8 @@ def main() -> int:
         bobby = User(username="entrybob", password_hash=hash_password(pw), created_at=utcnow())
         s.add_all([boss, bobby])
         s.commit()
+        boss_id, boss_ver = boss.id, boss.token_version
+    admin_cookie = f"{settings.COOKIE_NAME}={create_token(boss_id, boss_ver)}"
 
     port = free_port()
     base = f"http://127.0.0.1:{port}"
@@ -207,9 +209,53 @@ def main() -> int:
             npage.wait_for_timeout(1200)
             check("普通账号登录不弹选择框", npage.locator(".dialog").count() == 0)
             nctx.close()
+
+            print("\n[E] 第三方登录回跳（模拟）")
+            # OAuth 是整页跳转：登录页点按钮写 sessionStorage 标记，回跳后 boot 消费。
+            # 这里用「已有管理员会话 + 手工写标记」模拟回跳那一刻。
+            octx = browser.new_context(viewport={"width": 1440, "height": 950})
+            octx.add_cookies(
+                [
+                    {
+                        "name": settings.COOKIE_NAME,
+                        "value": admin_cookie.split("=", 1)[1],
+                        "url": base,
+                    }
+                ]
+            )
+            opage = octx.new_page()
+            opage.on("pageerror", lambda exc: errors.append(str(exc)))
+            opage.goto(f"{base}/", wait_until="domcontentloaded")
+            opage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            opage.wait_for_timeout(600)
+            check("普通刷新（无标记）不弹", opage.locator(".dialog").count() == 0)
+            opage.evaluate("sessionStorage.setItem('cn:oauth-login', String(Date.now()))")
+            opage.reload(wait_until="domcontentloaded")
+            opage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            opage.wait_for_selector(".dialog", timeout=15000)
+            check(
+                "第三方登录回跳后弹选择框",
+                opage.locator(".dialog__title").inner_text().strip() == "选择进入方式",
+            )
+            check(
+                "标记只消费一次",
+                opage.evaluate("sessionStorage.getItem('cn:oauth-login')") is None,
+            )
+            opage.locator('[data-act="cancel"]').click()
+            opage.wait_for_timeout(500)
+
+            # 授权失败（302 回 ?oauth_error=）：标记要清掉，别留到下次
+            opage.evaluate("sessionStorage.setItem('cn:oauth-login', String(Date.now()))")
+            opage.goto(f"{base}/?oauth_error=denied", wait_until="domcontentloaded")
+            opage.wait_for_timeout(1200)
+            check(
+                "授权失败会清掉标记",
+                opage.evaluate("sessionStorage.getItem('cn:oauth-login')") is None,
+            )
+            octx.close()
             browser.close()
 
-        print("\n[E] 控制台")
+        print("\n[F] 控制台")
         check("没有 JS 报错", not errors, str(errors[:3]))
 
     finally:
