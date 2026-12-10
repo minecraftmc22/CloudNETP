@@ -17,10 +17,13 @@ services:
     env_file:
       - .env
     environment:
+      ADMIN_PORT: ${ADMIN_PORT:-8124}
       HOST: 0.0.0.0
       TZ: ${TZ:-Asia/Shanghai}
     ports:
       - "${PORT:-8123}:${PORT:-8123}"
+      # 管理后台独立端口；PORT 改成别的值时 ADMIN_PORT 也要一起给
+      - "${ADMIN_PORT:-8124}:${ADMIN_PORT:-8124}"
     # 让容器里的 host.docker.internal 指向宿主机（Docker Desktop 自带，Linux 靠这行）
     extra_hosts:
       - "host.docker.internal:host-gateway"

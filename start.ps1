@@ -86,9 +86,9 @@ if ($LASTEXITCODE -ne 0) { Die "初始化 .env 失败" }
 # ---------- 5. 启动 ----------
 if ($Dev) {
     Say "开发模式（热重载，监视 app/ 与 static/）"
-    & $venvPython (Join-Path $Root "main.py")
+    & $venvPython (Join-Path $Root "main.py") --split
 } else {
     Say "启动 CloudNETP"
-    & $venvPython (Join-Path $Root "run.py")
+    & $venvPython (Join-Path $Root "run.py") --split
 }
 exit $LASTEXITCODE

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -79,8 +80,26 @@ def _startup_maintenance() -> None:
             logger.exception("清理站内快传失败")
 
 
+# 双端口模式下两个实例共用同一个过程：建表、迁移、维护任务、后台线程只需要跑一次，
+# 第二个实例等第一个初始化完再放行（不同线程，阻塞 await 不影响先启动的那个）。
+_boot_lock = threading.Lock()
+_boot_ready = threading.Event()
+_boot_started = False
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _boot_started
+    with _boot_lock:
+        mine = not _boot_started
+        if mine:
+            _boot_started = True
+    if not mine:
+        # 后启动的那个实例：等第一个把库和后台线程都准备好
+        _boot_ready.wait(timeout=120)
+        yield
+        return
+
     started = time.perf_counter()
     _prepare_dirs()
     active_mode = db_failover.startup()
@@ -143,232 +162,282 @@ async def lifespan(app: FastAPI):
         time.perf_counter() - started,
         db_failover.active_db_label(),
     )
+    # 初始化完成：放行另一个端口上的实例
+    _boot_ready.set()
     yield
 
 
-app = FastAPI(
-    title="CloudNETP",
-    version=settings.VERSION,
-    lifespan=lifespan,
-    # 默认的 /docs、/redoc、/openapi.json 会公开列出所有接口（含 /api/admin/*），
-    # 这里全关掉，改成下面的自定义路由，只放给管理员看。
-    docs_url=None,
-    redoc_url=None,
-    openapi_url=None,
-)
+def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) -> FastAPI:
+    """装配一个应用实例。
 
+    admin_edition=True 是管理后台端口专用的实例：额外挂 /api/admin/*，
+    并在首页注入 window.__CLOUDNETP_ADMIN__，让前端强制进 #/admin。
+    两个实例共享同一套 engine / 存储目录，只是暴露的路由不同。
 
-@app.get("/api/openapi.json", include_in_schema=False)
-def openapi_spec(_: User = Depends(require_admin)) -> JSONResponse:
-    """接口清单只对管理员开放（内网自用项目，不打算对外提供 API 文档）。"""
-    return JSONResponse(app.openapi())
-
-
-@app.get("/api/docs", include_in_schema=False)
-def api_docs(_: User = Depends(require_admin)) -> HTMLResponse:
-    return get_swagger_ui_html(
-        openapi_url="/api/openapi.json",
-        title=f"{settings.APP_NAME} API",
-        swagger_favicon_url="/assets/favicon-32.png",
-    )
-
-
-@app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(request: Request, exc: StarletteHTTPException):
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"detail": exc.detail, "code": exc.status_code},
-        headers=getattr(exc, "headers", None),
-    )
-
-
-@app.middleware("http")
-async def static_no_cache(request: Request, call_next):
-    """静态资源必须回源验证（配合 ETag 走 304），避免浏览器启发式缓存吃旧文件。"""
-    response = await call_next(request)
-    path = request.url.path
-    if path.startswith("/static/") or path.startswith("/assets/"):
-        response.headers["Cache-Control"] = "no-cache"
-    return response
-
-
-@app.get("/api/version")
-def version() -> dict:
-    return {"version": settings.VERSION, "app": settings.APP_NAME}
-
-
-@app.get("/", include_in_schema=False)
-def index(db: Session = Depends(get_db)) -> Response:
-    """首页：返回前把 SEO 元信息（title / description / og:* / canonical）写进 <head>。
-
-    爬虫和 IM 的链接预览不跑 JS，这些标签只能在服务端拼好。
-    读设置失败（比如主库抖了一下）就退回原样的静态页，首页不能因为 SEO 挂掉。
+    allow_admin：是否挂 /api/admin/*（默认跟 admin_edition 一致）。
+    不分端口部署时（ADMIN_PORT 与 PORT 相同）主站要保持老行为，
+    由末尾的 app = create_app(allow_admin=...) 显式传 True。
     """
-    try:
-        html = seo.render_index(db)
-    except Exception:  # pragma: no cover - 兜底，正常不会走到
-        logger.exception("注入 SEO 元信息失败，回退静态首页")
-        html = ""
-    if html:
+    if allow_admin is None:
+        allow_admin = admin_edition
+    app = FastAPI(
+        title="CloudNETP",
+        version=settings.VERSION,
+        lifespan=lifespan,
+        # 默认的 /docs、/redoc、/openapi.json 会公开列出所有接口（含 /api/admin/*），
+        # 这里全关掉，改成下面的自定义路由，只放给管理员看。
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+
+    app.state.admin_edition = admin_edition
+
+    if not allow_admin:
+        @app.middleware("http")
+        async def block_admin_api(request: Request, call_next):
+            """管理接口只在管理后台端口开放，前台一律当它不存在。
+
+            这里按前缀拦而不是少挂路由：/api/admin/* 除了 routers/admin.py，
+            ban / feedback / update 里也各有一两个，前缀拦截能一并盖住，
+            以后新加的后台接口也不用再回来补名单。
+            """
+            path = request.url.path
+            if path == "/api/admin" or path.startswith("/api/admin/"):
+                return JSONResponse(
+                    {"detail": "Not Found", "code": status.HTTP_404_NOT_FOUND},
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+            return await call_next(request)
+
+
+    @app.get("/api/openapi.json", include_in_schema=False)
+    def openapi_spec(_: User = Depends(require_admin)) -> JSONResponse:
+        """接口清单只对管理员开放（内网自用项目，不打算对外提供 API 文档）。"""
+        return JSONResponse(app.openapi())
+
+
+    @app.get("/api/docs", include_in_schema=False)
+    def api_docs(_: User = Depends(require_admin)) -> HTMLResponse:
+        return get_swagger_ui_html(
+            openapi_url="/api/openapi.json",
+            title=f"{settings.APP_NAME} API",
+            swagger_favicon_url="/assets/favicon-32.png",
+        )
+
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "code": exc.status_code},
+            headers=getattr(exc, "headers", None),
+        )
+
+
+    @app.middleware("http")
+    async def static_no_cache(request: Request, call_next):
+        """静态资源必须回源验证（配合 ETag 走 304），避免浏览器启发式缓存吃旧文件。"""
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/static/") or path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+    @app.get("/api/version")
+    def version() -> dict:
+        return {"version": settings.VERSION, "app": settings.APP_NAME}
+
+
+    @app.get("/", include_in_schema=False)
+    def index(db: Session = Depends(get_db)) -> Response:
+        """首页：返回前把 SEO 元信息（title / description / og:* / canonical）写进 <head>。
+
+        爬虫和 IM 的链接预览不跑 JS，这些标签只能在服务端拼好。
+        读设置失败（比如主库抖了一下）就退回原样的静态页，首页不能因为 SEO 挂掉。
+        后台端口额外注入一个标记，前端据此强制进 #/admin 并隐藏网盘导航。
+        """
+        try:
+            html = seo.render_index(db)
+        except Exception:  # pragma: no cover - 兜底，正常不会走到
+            logger.exception("注入 SEO 元信息失败，回退静态首页")
+            html = ""
+        if not html:
+            html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        if admin_edition:
+            html = html.replace("</head>", "  <script>window.__CLOUDNETP_ADMIN__=true;</script>\n</head>", 1)
+        elif not allow_admin:
+            # 前台已经把后台分出去了：前端据此隐藏入口、不让进 #/admin
+            html = html.replace("</head>", "  <script>window.__CLOUDNETP_NO_ADMIN__=true;</script>\n</head>", 1)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/robots.txt", include_in_schema=False)
+    def robots_txt(db: Session = Depends(get_db)) -> PlainTextResponse:
+        """不收录时整站 Disallow；收录时挡掉接口、分享页、取件页这些不该被抓的路径。"""
+        try:
+            text = seo.robots_txt(db)
+        except Exception:  # pragma: no cover - 读不到设置时按最保守的策略来
+            text = "User-agent: *\nDisallow: /\n"
+        return PlainTextResponse(text, headers={"Cache-Control": "no-cache"})
 
 
-@app.get("/robots.txt", include_in_schema=False)
-def robots_txt(db: Session = Depends(get_db)) -> PlainTextResponse:
-    """不收录时整站 Disallow；收录时挡掉接口、分享页、取件页这些不该被抓的路径。"""
-    try:
-        text = seo.robots_txt(db)
-    except Exception:  # pragma: no cover - 读不到设置时按最保守的策略来
-        text = "User-agent: *\nDisallow: /\n"
-    return PlainTextResponse(text, headers={"Cache-Control": "no-cache"})
+    @app.get("/sitemap.xml", include_in_schema=False)
+    def sitemap(db: Session = Depends(get_db)) -> Response:
+        """只在「允许收录 + 填了公开地址」时给出；否则 404，避免出现指向 localhost 的站点地图。"""
+        xml = seo.sitemap_xml(db)
+        if not xml:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "站点地图未启用")
+        return Response(
+            content=xml,
+            media_type="application/xml",
+            headers={"Cache-Control": "no-cache"},
+        )
 
 
-@app.get("/sitemap.xml", include_in_schema=False)
-def sitemap(db: Session = Depends(get_db)) -> Response:
-    """只在「允许收录 + 填了公开地址」时给出；否则 404，避免出现指向 localhost 的站点地图。"""
-    xml = seo.sitemap_xml(db)
-    if not xml:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "站点地图未启用")
-    return Response(
-        content=xml,
-        media_type="application/xml",
-        headers={"Cache-Control": "no-cache"},
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> FileResponse:
+        """根路径兜底：浏览器即使没读到 link 标签也会主动请求 /favicon.ico。"""
+        return FileResponse(STATIC_DIR / "assets" / "favicon.ico", media_type="image/x-icon")
+
+
+    @app.get("/terms", include_in_schema=False)
+    def terms_page() -> FileResponse:
+        """用户协议：登录/注册页的「已阅读并同意」指向这里，未登录也能打开。"""
+        return FileResponse(STATIC_DIR / "terms.html", headers={"Cache-Control": "no-cache"})
+
+
+    @app.get("/privacy", include_in_schema=False)
+    def privacy_page() -> FileResponse:
+        """隐私政策：同上，独立页面，不依赖登录态。"""
+        return FileResponse(STATIC_DIR / "privacy.html", headers={"Cache-Control": "no-cache"})
+
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def webmanifest() -> FileResponse:
+        """PWA 清单。必须挂在根路径，start_url / scope 才能覆盖整站。"""
+        return FileResponse(
+            STATIC_DIR / "manifest.webmanifest",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker() -> FileResponse:
+        """Service Worker 必须在根路径，作用域才能是 /。永远不缓存。"""
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
+
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+        app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+
+    # Live2D 模型：/live2d/model/<模型名>/xxx.model3.json，目录不存在时先建出来再挂载
+    settings.live2d_model_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/live2d", StaticFiles(directory=settings.LIVE2D_DIR), name="live2d")
+
+    from .routers import admin as admin_router  # noqa: E402
+    from .routers import ai as ai_router  # noqa: E402
+    from .routers import auth as auth_router  # noqa: E402
+    from .routers import ban as ban_router  # noqa: E402
+    from .routers import chat as chat_router  # noqa: E402
+    from .routers import dav as dav_router  # noqa: E402
+    from .routers import feedback as feedback_router  # noqa: E402
+    from .routers import social as social_router  # noqa: E402
+    from .routers import live2d as live2d_router  # noqa: E402
+    from .routers import nodes as nodes_router  # noqa: E402
+    from .routers import oauth as oauth_router  # noqa: E402
+    from .routers import passkeys as passkeys_router  # noqa: E402
+    from .routers import profile as profile_router  # noqa: E402
+    from .routers import quick as quick_router  # noqa: E402
+    from .routers import shares as shares_router  # noqa: E402
+    from .routers import update as update_router  # noqa: E402
+    from .routers import uploads as uploads_router  # noqa: E402
+
+    app.include_router(auth_router.router)
+    app.include_router(oauth_router.router)
+    app.include_router(passkeys_router.router)
+    app.include_router(ban_router.router)
+    app.include_router(nodes_router.router)
+    app.include_router(shares_router.router)
+    app.include_router(quick_router.router)
+    app.include_router(uploads_router.router)
+    # 后台主路由只挂在管理后台端口；前台连路由表里都不出现
+    if allow_admin:
+        app.include_router(admin_router.router)
+    app.include_router(dav_router.router)
+    app.include_router(live2d_router.router)
+    app.include_router(feedback_router.router)
+    app.include_router(social_router.router)
+    app.include_router(chat_router.router)
+    app.include_router(profile_router.router)
+    app.include_router(update_router.router)
+    app.include_router(ai_router.router)
+
+
+    @app.get("/s/{token}", include_in_schema=False)
+    def share_page(token: str) -> FileResponse:
+        """公开分享页（独立页面，不依赖登录态）。"""
+        return FileResponse(STATIC_DIR / "share.html", headers={"Cache-Control": "no-cache"})
+
+
+    @app.get("/u/{token}", include_in_schema=False)
+    def profile_page(token: str) -> FileResponse:
+        """公开个人主页（独立页面，不依赖登录态）。"""
+        return FileResponse(STATIC_DIR / "profile.html", headers={"Cache-Control": "no-cache"})
+
+
+    @app.get("/pickup", include_in_schema=False)
+    def pickup_page() -> FileResponse:
+        """免登录取件页：输 6 位取件码下载文件。"""
+        return FileResponse(STATIC_DIR / "quick.html", headers={"Cache-Control": "no-cache"})
+
+
+    @app.get("/drop/{token}", include_in_schema=False)
+    def drop_page(token: str) -> FileResponse:
+        """扫码直传页：手机扫码后打开这里，往会话主人的目录里传文件。"""
+        return FileResponse(STATIC_DIR / "quick.html", headers={"Cache-Control": "no-cache"})
+
+
+    # --------------------------------------------------------------------------- #
+    # 路径式入口 → hash 路由
+    # --------------------------------------------------------------------------- #
+    # 前端是 hash 路由（/#/admin）。总有人把地址写成 /admin 或 /admin#/admin
+    # （旧书签、外部链接、手敲），这类请求以前直接 404。
+    # 这里把已知视图名 302 到 /#/<视图>；Location 自带 fragment，
+    # 浏览器不会继承原来的 #/admin，所以最终就是干净的 /#/admin。
+    VIEW_ROUTES = frozenset(
+        {
+            "files",
+            "shares",
+            "quick",
+            "trash",
+            "settings",
+            "about",
+            "feedback",
+            "admin",
+            "appeal",
+            "profile",
+        }
     )
 
 
-@app.get("/favicon.ico", include_in_schema=False)
-def favicon() -> FileResponse:
-    """根路径兜底：浏览器即使没读到 link 标签也会主动请求 /favicon.ico。"""
-    return FileResponse(STATIC_DIR / "assets" / "favicon.ico", media_type="image/x-icon")
+    @app.get("/{view}", include_in_schema=False)
+    def view_route_alias(view: str) -> RedirectResponse:
+        if view not in VIEW_ROUTES:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+        return RedirectResponse(f"/#/{view}", status_code=status.HTTP_302_FOUND)
+
+    return app
 
 
-@app.get("/terms", include_in_schema=False)
-def terms_page() -> FileResponse:
-    """用户协议：登录/注册页的「已阅读并同意」指向这里，未登录也能打开。"""
-    return FileResponse(STATIC_DIR / "terms.html", headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/privacy", include_in_schema=False)
-def privacy_page() -> FileResponse:
-    """隐私政策：同上，独立页面，不依赖登录态。"""
-    return FileResponse(STATIC_DIR / "privacy.html", headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/manifest.webmanifest", include_in_schema=False)
-def webmanifest() -> FileResponse:
-    """PWA 清单。必须挂在根路径，start_url / scope 才能覆盖整站。"""
-    return FileResponse(
-        STATIC_DIR / "manifest.webmanifest",
-        media_type="application/manifest+json",
-        headers={"Cache-Control": "no-cache"},
-    )
-
-
-@app.get("/sw.js", include_in_schema=False)
-def service_worker() -> FileResponse:
-    """Service Worker 必须在根路径，作用域才能是 /。永远不缓存。"""
-    return FileResponse(
-        STATIC_DIR / "sw.js",
-        media_type="application/javascript",
-        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
-    )
-
-
-if STATIC_DIR.is_dir():
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
-
-# Live2D 模型：/live2d/model/<模型名>/xxx.model3.json，目录不存在时先建出来再挂载
-settings.live2d_model_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/live2d", StaticFiles(directory=settings.LIVE2D_DIR), name="live2d")
-
-from .routers import admin as admin_router  # noqa: E402
-from .routers import ai as ai_router  # noqa: E402
-from .routers import auth as auth_router  # noqa: E402
-from .routers import ban as ban_router  # noqa: E402
-from .routers import chat as chat_router  # noqa: E402
-from .routers import dav as dav_router  # noqa: E402
-from .routers import feedback as feedback_router  # noqa: E402
-from .routers import social as social_router  # noqa: E402
-from .routers import live2d as live2d_router  # noqa: E402
-from .routers import nodes as nodes_router  # noqa: E402
-from .routers import oauth as oauth_router  # noqa: E402
-from .routers import passkeys as passkeys_router  # noqa: E402
-from .routers import profile as profile_router  # noqa: E402
-from .routers import quick as quick_router  # noqa: E402
-from .routers import shares as shares_router  # noqa: E402
-from .routers import update as update_router  # noqa: E402
-from .routers import uploads as uploads_router  # noqa: E402
-
-app.include_router(auth_router.router)
-app.include_router(oauth_router.router)
-app.include_router(passkeys_router.router)
-app.include_router(ban_router.router)
-app.include_router(nodes_router.router)
-app.include_router(shares_router.router)
-app.include_router(quick_router.router)
-app.include_router(uploads_router.router)
-app.include_router(admin_router.router)
-app.include_router(dav_router.router)
-app.include_router(live2d_router.router)
-app.include_router(feedback_router.router)
-app.include_router(social_router.router)
-app.include_router(chat_router.router)
-app.include_router(profile_router.router)
-app.include_router(update_router.router)
-app.include_router(ai_router.router)
-
-
-@app.get("/s/{token}", include_in_schema=False)
-def share_page(token: str) -> FileResponse:
-    """公开分享页（独立页面，不依赖登录态）。"""
-    return FileResponse(STATIC_DIR / "share.html", headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/u/{token}", include_in_schema=False)
-def profile_page(token: str) -> FileResponse:
-    """公开个人主页（独立页面，不依赖登录态）。"""
-    return FileResponse(STATIC_DIR / "profile.html", headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/pickup", include_in_schema=False)
-def pickup_page() -> FileResponse:
-    """免登录取件页：输 6 位取件码下载文件。"""
-    return FileResponse(STATIC_DIR / "quick.html", headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/drop/{token}", include_in_schema=False)
-def drop_page(token: str) -> FileResponse:
-    """扫码直传页：手机扫码后打开这里，往会话主人的目录里传文件。"""
-    return FileResponse(STATIC_DIR / "quick.html", headers={"Cache-Control": "no-cache"})
-
-
-# --------------------------------------------------------------------------- #
-# 路径式入口 → hash 路由
-# --------------------------------------------------------------------------- #
-# 前端是 hash 路由（/#/admin）。总有人把地址写成 /admin 或 /admin#/admin
-# （旧书签、外部链接、手敲），这类请求以前直接 404。
-# 这里把已知视图名 302 到 /#/<视图>；Location 自带 fragment，
-# 浏览器不会继承原来的 #/admin，所以最终就是干净的 /#/admin。
-VIEW_ROUTES = frozenset(
-    {
-        "files",
-        "shares",
-        "quick",
-        "trash",
-        "settings",
-        "about",
-        "feedback",
-        "admin",
-        "appeal",
-        "profile",
-    }
-)
-
-
-@app.get("/{view}", include_in_schema=False)
-def view_route_alias(view: str) -> RedirectResponse:
-    if view not in VIEW_ROUTES:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
-    return RedirectResponse(f"/#/{view}", status_code=status.HTTP_302_FOUND)
+# 不分端口时主站要保留后台（老部署行为）；分了端口前台就彻底没有后台
+app = create_app(allow_admin=not settings.admin_split)
+# 管理后台端口专用实例（run.py 在 ADMIN_PORT 上启动它）
+admin_app = create_app(admin_edition=True)

@@ -380,6 +380,16 @@ def login(
             return _banned_response(user)
 
     _failures.pop(key, None)
+    # 管理后台端口只认管理员：普通账号该去主站登录，这里直接挡掉，
+    # 免得普通用户进了后台端口只看到一个空壳。
+    # 用 scope.get("app") 而不是 request.app：有些测试传输没往 scope 里塞 app。
+    _app_state = getattr(request.scope.get("app"), "state", None)
+    if getattr(_app_state, "admin_edition", False) and user.role != 1 and not user.is_super:
+        log_action(db, "login_admin_denied", user.id, {"account": account}, request)
+        db.commit()
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "该账号不是管理员，无法登录管理后台"
+        )
     if not user.dav_ha1:
         # 网页登录拿得到明文，正好给老账号补上 WebDAV Digest 需要的 HA1
         user.dav_ha1 = da.ha1(user.username, payload.password)

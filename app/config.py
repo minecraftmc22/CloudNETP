@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 import socket
+import sys
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -111,13 +112,19 @@ def _compose_database_url() -> str:
 class Settings:
     # ---- 应用 ----
     APP_NAME: str = _get("APP_NAME", "CloudNETP")
-    VERSION: str = "0.6.34"
+    VERSION: str = "0.6.35"
     DEBUG: bool = _get_bool("DEBUG", True)
 
     # ---- 监听与对外地址 ----
     # 监听地址：0.0.0.0 = 允许局域网/公网访问，127.0.0.1 = 只允许本机
     HOST: str = _get("HOST", "0.0.0.0")
     PORT: int = _get_int("PORT", 8123)
+    # 管理后台独立端口：
+    # - 显式配 ADMIN_PORT（与 PORT 不同）→ 分离，两个端口一起起；
+    # - 启动时带 `--split`（start.bat / start.sh / Docker 默认带）→ 用 PORT+1；
+    # - 都没有 = 不分离，后台仍挂在主站上。这样老部署升级不会突然多开端口，
+    #   回归脚本也不会因为「前台没有 #/admin」而集体失效。
+    ADMIN_PORT: int = _get_int("ADMIN_PORT", PORT + (1 if "--split" in sys.argv else 0))
     # 开发热重载（生产建议 false）
     RELOAD: bool = _get_bool("RELOAD", False)
     # 对外站点地址：给分享链接、WebDAV 地址、Cookie 域名用；反代/域名/HTTPS 时填，例如 https://pan.example.com
@@ -499,6 +506,15 @@ class Settings:
         return self.sqlite_spare_url
 
     # ---- 地址 / TLS 派生值 ----
+    @property
+    def admin_split(self) -> bool:
+        """是否把管理后台分到独立端口（ADMIN_PORT 与服务端口不同才生效）。"""
+        return self.ADMIN_PORT > 0 and self.ADMIN_PORT != self.PORT
+
+    @property
+    def admin_base(self) -> str:
+        return f"{self.scheme}://{self.HOST}:{self.ADMIN_PORT}"
+
     @property
     def ssl_enabled(self) -> bool:
         return bool(self.SSL_CERTFILE and self.SSL_KEYFILE)

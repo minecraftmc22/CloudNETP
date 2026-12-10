@@ -65,7 +65,7 @@ fi
 # ---------- 5. 启动 ----------
 if [ "$DEV" = "1" ]; then
   say "开发模式（热重载，监视 app/ 与 static/）"
-  exec "$VPY" main.py
+  exec "$VPY" main.py --split
 fi
 say "启动 CloudNETP"
-exec "$VPY" run.py
+exec "$VPY" run.py --split

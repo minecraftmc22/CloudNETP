@@ -366,7 +366,7 @@ function renderOAuthButtons(box, providers, mode = "login") {
   box.hidden = false;
 }
 
-export function renderAuth(root, { meta = {}, onSuccess, onBanned }) {
+export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition = false }) {
   // #auth-root 是常驻节点，window 上的监听要随这次渲染一起收尾，别越叠越多
   authViewAbort?.abort();
   authViewAbort = new AbortController();
@@ -374,12 +374,25 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned }) {
 
   root.innerHTML = template();
 
+  // 后台端口只有「登录」一种入口：页签藏起来，标题换成后台文案。
+  // 注册、第三方登录都不在这里给——管理员账号得先去主站建好。
+  if (adminEdition) {
+    const seg = root.querySelector("[data-segmented]");
+    if (seg) seg.style.display = "none";
+    if (root.querySelector("[data-title]")) root.querySelector("[data-title]").textContent = t("管理后台");
+    if (root.querySelector("[data-sub]")) {
+      root.querySelector("[data-sub]").textContent = meta.firstUser
+        ? t("站点还没有账号，请先到主站注册（第一个账号会自动成为超级管理员）")
+        : t("仅限管理员账号登录");
+    }
+  }
+
   // 第三方登录按钮：管理员没配凭据时 meta.oauth 是空数组，按钮整块隐藏；
   // 登录/注册共用一个渲染入口，切页签时按 mode 重写文案
   const oauthBox = root.querySelector("[data-oauth]");
-  const oauthProviders = Array.isArray(meta.oauth)
-    ? meta.oauth.filter((p) => p === "google" || p === "github")
-    : [];
+  const oauthProviders = adminEdition || !Array.isArray(meta.oauth)
+    ? []
+    : meta.oauth.filter((p) => p === "google" || p === "github");
   let oauthMode = "login";
   renderOAuthButtons(oauthBox, oauthProviders, oauthMode);
 
@@ -558,13 +571,21 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned }) {
     accountInput.placeholder =
       next === "login" ? t("用户名或邮箱") : t("至少 4 位，中英文/数字");
     accountInput.autocomplete = next === "login" ? "username" : "username";
-    titleEl.textContent = next === "login" ? t("欢迎回来") : t("创建你的空间");
+    titleEl.textContent = adminEdition
+      ? t("管理后台")
+      : next === "login"
+        ? t("欢迎回来")
+        : t("创建你的空间");
     passwordInput.autocomplete = next === "login" ? "current-password" : "new-password";
     strengthBox.hidden = next !== "register";
     if (next === "register") {
       updateStrength();
     } else {
-      subEl.textContent = t("登录后继续管理你的文件");
+      subEl.textContent = adminEdition
+        ? meta.firstUser
+          ? t("站点还没有账号，请先到主站注册（第一个账号会自动成为超级管理员）")
+          : t("仅限管理员账号登录")
+        : t("登录后继续管理你的文件");
       submit.querySelector("span").textContent = t("登录");
       hideCaptcha();
     }

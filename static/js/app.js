@@ -53,6 +53,20 @@ import {
 import { startNotifier, stopNotifier } from "./ui/notify.js";
 
 /**
+ * 管理后台独立端口的两个注入标记（服务端写进 <head>）：
+ * - __CLOUDNETP_ADMIN__：当前就是后台端口 → 只留管理后台、强制进 #/admin
+ * - __CLOUDNETP_NO_ADMIN__：前台已把后台分出去 → 导航不显示入口、#/admin 直接弹回
+ * 两者都没有 = 单端口老部署，后台仍挂在主站上，行为完全不变。
+ */
+const ADMIN_EDITION = Boolean(window.__CLOUDNETP_ADMIN__);
+const NO_ADMIN = Boolean(window.__CLOUDNETP_NO_ADMIN__);
+
+/** 管理员判定与服务端一致：role==1 或 isSuper */
+function isAdminUser(user) {
+  return Boolean(user && (user.role === 1 || user.isSuper));
+}
+
+/**
  * 标签页里的站点名：后台填了 SEO 标题就用它，跟服务端注入的 <title> 保持一致。
  * 没填则退回站点名称。
  */
@@ -271,6 +285,7 @@ function showAuth() {
   startPetals();
   renderAuth(root, {
     meta: store.get().meta || {},
+    adminEdition: ADMIN_EDITION,
     onBanned: (detail) => {
       rememberBanTicket(detail?.ticket || "");
       showAppeal(detail, detail?.ticket || "");
@@ -370,6 +385,12 @@ document.addEventListener("visibilitychange", () => {
 });
 
 function enterApp(user) {
+  // 后台端口只服务管理员：带着普通账号的会话打开它，直接退出去回登录页
+  if (ADMIN_EDITION && !isAdminUser(user)) {
+    Toast.error(t("该账号不是管理员，无法使用管理后台"));
+    forceLogout();
+    return;
+  }
   hideBanNotice();
   store.set({ user, navCollapsed: !!user.settings?.navCollapsed });
   // 账号里存的语言优先于本机设置（换设备也能跟上）
@@ -394,7 +415,10 @@ function enterApp(user) {
   // 否则刷新页面时地址栏会一直留着一个不存在的路由。
   // 只取第一段：#/admin/reports 这类带子段的地址要保留子段。
   const hashRoute = location.hash.replace(/^#\/?/, "").split("/")[0];
-  if (!location.hash || !location.hash.startsWith("#/") || !TITLES[hashRoute]) {
+  if (ADMIN_EDITION) {
+    // 后台端口不问地址栏写的是什么，一律落到管理后台
+    if (!location.hash.startsWith("#/admin")) location.hash = "#/admin";
+  } else if (!location.hash || !location.hash.startsWith("#/") || !TITLES[hashRoute]) {
     location.hash = "#/files";
   }
   // 看板娘要先就位：CDP娘 页渲染时会把她的本体搬进页面里
@@ -411,8 +435,9 @@ function enterApp(user) {
   void autoCheckUpdates(user);
 
   // 新用户（注册/第三方登录时被置为 tutorialDone=false）自动过一遍新手教程；
-  // 老用户是 null 不弹，想看走「设置 → 账号 → 新手教程」
-  if (user.settings?.tutorialDone === false) {
+  // 老用户是 null 不弹，想看走「设置 → 账号 → 新手教程」。
+  // 后台端口不弹：教程讲的全是网盘界面的东西，那里根本没有。
+  if (!ADMIN_EDITION && user.settings?.tutorialDone === false) {
     window.setTimeout(() => showTutorial(), 600);
   }
 }
@@ -485,8 +510,11 @@ function renderNav() {
 
   nav.innerHTML = H`
     ${NAV_ITEMS.map((item) => {
+      // 后台端口只留「管理后台」一项，网盘那些入口在这里点了也没意义
+      if (ADMIN_EDITION && !item.adminOnly) return "";
       if (item.group) return H`<div class="nav__group">${t(item.group)}</div>`;
-      if (item.adminOnly && user?.role !== 1) return "";
+      // 前台把后台分出去了（NO_ADMIN）或本人不是管理员，都不显示入口
+      if (item.adminOnly && (NO_ADMIN || !isAdminUser(user))) return "";
       // 个人主页地址里带本人 id（#/profile/3），换成别的 id 就是去看别人；
       // 高亮只认「自己的那一页」，翻别人主页时侧栏不该亮着
       const href = item.route === "profile" && user ? `#/profile/${user.id}` : `#/${item.route}`;
@@ -602,7 +630,14 @@ function route() {
   const { sub } = parseRoute();
   store.set({ route: name });
 
-  if (name === "admin" && user.role !== 1) {
+  if (ADMIN_EDITION) {
+    // 后台端口只有一个页面，其它路由一律拉回 #/admin
+    if (name !== "admin") {
+      location.hash = "#/admin";
+      return;
+    }
+  } else if (name === "admin" && (NO_ADMIN || !isAdminUser(user))) {
+    // 后台已分离到独立端口，或本人没有管理员权限
     location.hash = "#/files";
     return;
   }
@@ -727,6 +762,15 @@ function setupUserMenu() {
       ],
     });
   });
+}
+
+/**
+ * 后台端口识别出非管理员会话时退回登录页。
+ * 注意**不能**调 /api/auth/logout：同一个 host 上不同端口共用 cookie，
+ * 真登出会把用户在主站的登录态一起踢掉。这里只换页面。
+ */
+function forceLogout() {
+  showAuth();
 }
 
 async function logout() {

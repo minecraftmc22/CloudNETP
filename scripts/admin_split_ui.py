@@ -1,0 +1,259 @@
+# -*- coding: utf-8 -*-
+"""管理后台独立端口回归：前台彻底没有后台，后台端口只认管理员。
+
+临时库 + 独立实例（run.py 双端口，非 reload）：
+  1. 两个端口都活着，且共享同一套会话（同 host 不同端口 cookie 通用）
+  2. 前台 /api/admin/* 一律 404；后台正常 200
+  3. 后台端口拒绝普通账号登录，管理员可登录
+  4. 首页注入标记：前台 __CLOUDNETP_NO_ADMIN__、后台 __CLOUDNETP_ADMIN__
+  5. 前端：后台端口强制 #/admin 且导航只剩管理后台；前台无后台入口、硬闯 #/admin 会被弹回
+  6. 后台端口拿普通账号的会话打开 → 退回登录页，且登录页没有注册 / 第三方登录
+
+    ./.venv/Scripts/python.exe scripts/admin_split_ui.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = ROOT / ".venv" / "Scripts" / "python.exe"
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+OUT = Path(tempfile.gettempdir()) / "cloudnetp_shots"
+OUT.mkdir(exist_ok=True)
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+
+PASS = FAIL = 0
+
+
+def check(label: str, ok: bool, extra: str = "") -> None:
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"  OK   {label} {extra}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {label} {extra}")
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def wait_up(base: str, proc: subprocess.Popen, log_path: Path) -> bool:
+    for _ in range(120):
+        if proc.poll() is not None:
+            return False
+        try:
+            with urllib.request.urlopen(f"{base}/api/version", timeout=2) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.5)
+    print(log_path.read_text(encoding="utf-8", errors="replace")[-2000:])
+    return False
+
+
+def get(url: str, cookie: str = "") -> tuple[int, str]:
+    req = urllib.request.Request(url)
+    if cookie:
+        req.add_header("Cookie", cookie)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+def post(url: str, body: dict, cookie: str = "") -> tuple[int, str]:
+    req = urllib.request.Request(url, method="POST", data=json.dumps(body).encode())
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Origin", url.rsplit("/", 2)[0])
+    if cookie:
+        req.add_header("Cookie", cookie)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="cloudnetp-split-")).resolve()
+    db = tmp / "ui.db"
+    shutil.copy(ROOT / "dev.db", db)
+    os.environ["DATABASE_URL"] = f"sqlite:///{db.as_posix()}"
+    os.environ["STORAGE_DIR"] = str(tmp / "storage")
+    os.environ["DB_FALLBACK_ENABLED"] = "0"
+    os.environ["DB_PROBE_INTERVAL"] = "0"
+    os.environ["DB_MIRROR_INTERVAL"] = "0"
+
+    sys.path.insert(0, str(ROOT))
+    from app.config import settings
+    from app.db import SessionLocal, engine, ensure_schema
+    from app.models import User, utcnow
+    from app.security import create_token, hash_password
+
+    ensure_schema(engine)
+    pw = "Passw0rd!2024"
+    with SessionLocal() as s:
+        boss = User(username="splitboss", password_hash=hash_password(pw), role=1, is_super=True, created_at=utcnow())
+        bobby = User(username="splitbob", password_hash=hash_password(pw), created_at=utcnow())
+        s.add_all([boss, bobby])
+        s.commit()
+        s.refresh(boss)
+        s.refresh(bobby)
+        admin_cookie = f"{settings.COOKIE_NAME}={create_token(boss.id, boss.token_version)}"
+        user_cookie = f"{settings.COOKIE_NAME}={create_token(bobby.id, bobby.token_version)}"
+
+    front_port, admin_port = free_port(), free_port()
+    front = f"http://127.0.0.1:{front_port}"
+    back = f"http://127.0.0.1:{admin_port}"
+    env = os.environ.copy()
+    env.update(
+        {
+            "PORT": str(front_port),
+            "ADMIN_PORT": str(admin_port),
+            "HOST": "127.0.0.1",
+            "RELOAD": "false",
+            "DB_FALLBACK_ENABLED": "0",
+            "DB_PROBE_INTERVAL": "0",
+            "DB_MIRROR_INTERVAL": "0",
+            "SECRET_KEY": settings.SECRET_KEY,
+        }
+    )
+    log_path = tmp / "server.log"
+    log_file = open(log_path, "w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
+        [str(PY), "run.py"], cwd=str(ROOT), env=env, stdout=log_file, stderr=subprocess.STDOUT
+    )
+
+    try:
+        ok_front = wait_up(front, proc, log_path)
+        ok_back = wait_up(back, proc, log_path)
+        check("前台端口已启动", ok_front, front)
+        check("后台端口已启动", ok_back, back)
+        if not (ok_front and ok_back):
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-2500:])
+            return 1
+
+        print("\n[A] 接口隔离")
+        code, _ = get(f"{front}/api/admin/overview", admin_cookie)
+        check("前台 /api/admin/overview → 404", code == 404, str(code))
+        code, body = get(f"{back}/api/admin/overview", admin_cookie)
+        check("后台 /api/admin/overview → 200", code == 200, f"{code} {body[:60]}")
+        code, _ = get(f"{front}/api/admin/users", admin_cookie)
+        check("前台 /api/admin/users → 404", code == 404, str(code))
+        code, _ = get(f"{back}/api/admin/overview")
+        check("后台未登录访问 → 401/403", code in (401, 403), str(code))
+
+        print("\n[B] 首页注入标记")
+        code, html = get(f"{front}/")
+        check("前台首页 200", code == 200, str(code))
+        check("前台带 NO_ADMIN 标记", "__CLOUDNETP_NO_ADMIN__" in html)
+        check("前台不带后台标记", "__CLOUDNETP_ADMIN__" not in html)
+        code, html = get(f"{back}/")
+        check("后台首页 200", code == 200, str(code))
+        check("后台带 ADMIN 标记", "__CLOUDNETP_ADMIN__" in html)
+
+        print("\n[C] 登录限制")
+        code, body = post(f"{back}/api/auth/login", {"username": "splitbob", "password": pw, "agree": True})
+        check("后台拒绝普通账号登录", code == 403, f"{code} {body[:80]}")
+        check("拒绝原因说得清", "不是管理员" in body, body[:80])
+        code, body = post(f"{front}/api/auth/login", {"username": "splitbob", "password": pw, "agree": True})
+        check("前台普通账号照常登录", code == 200, f"{code} {body[:60]}")
+        code, body = post(f"{back}/api/auth/login", {"username": "splitboss", "password": pw, "agree": True})
+        check("后台管理员可以登录", code == 200, f"{code} {body[:60]}")
+
+        print("\n[D] 会话同源共享")
+        code, _ = get(f"{back}/api/admin/overview", admin_cookie)
+        check("前台签发的管理员 cookie 在后台可用", code == 200, str(code))
+        code, _ = get(f"{front}/api/me", user_cookie)
+        check("普通账号会话在前台正常", code == 200, str(code))
+
+        print("\n[E] 前端路由与导航")
+        from playwright.sync_api import sync_playwright
+
+        errors: list[str] = []
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            except Exception:
+                browser = p.chromium.launch(executable_path=CHROME, headless=True)
+
+            def new_page(cookie: str, url: str, width: int = 1440):
+                ctx = browser.new_context(viewport={"width": width, "height": 950}, device_scale_factor=2)
+                ctx.add_cookies([{"name": settings.COOKIE_NAME, "value": cookie.split("=", 1)[1], "url": url}])
+                page = ctx.new_page()
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.goto(url, wait_until="domcontentloaded")
+                return ctx, page
+
+            # 后台端口：管理员会话 → 强制进后台
+            actx, apage = new_page(admin_cookie, f"{back}/")
+            apage.wait_for_selector("[data-tab]", timeout=25000)
+            check("后台端口直接落在 #/admin", apage.url.endswith("#/admin"), apage.url)
+            nav_routes = apage.eval_on_selector_all(
+                "#nav [data-route]", "els => els.map(e => e.dataset.route)"
+            )
+            check("后台导航只剩管理后台", nav_routes == ["admin"], str(nav_routes))
+            apage.screenshot(path=str(OUT / "split_admin_site.png"))
+            actx.close()
+
+            # 前台：管理员会话 → 没有后台入口，硬闯会被弹回
+            fctx, fpage = new_page(admin_cookie, f"{front}/#/files")
+            fpage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            fpage.wait_for_timeout(800)
+            front_routes = fpage.eval_on_selector_all(
+                "#nav [data-route]", "els => els.map(e => e.dataset.route)"
+            )
+            check("前台导航没有管理后台", "admin" not in front_routes, str(front_routes))
+            fpage.evaluate("location.hash = '#/admin'")
+            fpage.wait_for_timeout(1200)
+            check("前台硬闯 #/admin 被弹回", not fpage.url.endswith("#/admin"), fpage.url)
+            fctx.close()
+
+            # 后台端口：普通账号会话 → 退回登录页，且没有注册页签
+            uctx, upage = new_page(user_cookie, f"{back}/")
+            upage.wait_for_selector('[name="account"]', timeout=25000)
+            upage.wait_for_timeout(500)
+            check("普通账号被退回登录页", upage.locator('[name="account"]').count() == 1, upage.url)
+            seg_display = upage.eval_on_selector(
+                "[data-segmented]", "el => getComputedStyle(el).display"
+            )
+            check("登录页藏掉登录/注册页签", seg_display == "none", seg_display)
+            title = upage.locator("[data-title]").inner_text()
+            check("标题是管理后台", title.strip() == "管理后台", title)
+            upage.screenshot(path=str(OUT / "split_admin_login.png"))
+            uctx.close()
+            browser.close()
+
+        print("\n[F] 控制台")
+        check("没有 JS 报错", not errors, str(errors[:3]))
+
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log_file.close()
+
+    print(f"\n===== {PASS} 通过 / {FAIL} 失败 =====")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

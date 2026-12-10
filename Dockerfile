@@ -40,12 +40,12 @@ RUN useradd --uid 10001 --user-group --create-home --home-dir /home/cloudnetp cl
 
 USER cloudnetp
 
-# 实际端口由 .env 的 PORT 决定（默认 8123），这里只是声明
-EXPOSE 8123
+# 实际端口由 .env 的 PORT / ADMIN_PORT 决定（默认 8123 / 8124），这里只是声明
+EXPOSE 8123 8124
 VOLUME ["/data"]
 
 # 不是 root 也别让容器空跑：接口能应答才算活
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/version' % os.environ.get('PORT', '8123'), timeout=4)"
 
-CMD ["python", "run.py"]
+CMD ["python", "run.py", "--split"]
