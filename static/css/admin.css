@@ -116,7 +116,10 @@
 }
 
 /* 系统设置二级标签页：站点 / 功能 / 系统。
-   吸顶在设置页滚动容器顶部，切组只改 panel 的 data-settings-group。 */
+   吸顶在设置页滚动容器顶部，切组只改 panel 的 data-settings-group。
+   未滚动时不铺底色：深色主题下面板本身是半透明的，标签行常驻实色底
+   会变成一条和卡片对不上的深色带（0.6.46）。滚动到吸顶后才由
+   syncSubTabStuck() 加上 .is-stuck，用玻璃层遮住从下面滚过去的卡片。 */
 .admin-subtabs {
   position: sticky;
   top: 0;
@@ -127,10 +130,22 @@
   width: 100%;
   max-width: 1000px;
   padding: 2px 0 10px;
-  background-color: var(--panel-surface);
-  border-bottom: 1px solid var(--stroke-hair);
+  background-color: transparent;
+  border-bottom: 1px solid transparent;
   overflow-x: auto;
   scrollbar-width: none;
+  transition: background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
+}
+.admin-subtabs.is-stuck {
+  background-color: color-mix(
+    in srgb,
+    var(--layer-1) calc(var(--op-card, var(--card-a, 1)) * 100%),
+    transparent
+  );
+  background-image: var(--accent-tint, none);
+  border-bottom-color: var(--stroke-hair);
+  backdrop-filter: blur(18px);
 }
 .admin-subtabs::-webkit-scrollbar {
   display: none;

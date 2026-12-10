@@ -68,8 +68,15 @@ def b64e(raw: bytes) -> str:
 
 
 def rp_and_origin(request: Request) -> tuple[str, str]:
-    """推 rpId 与 origin。SITE_URL 优先，其次看请求头（反代要透传 Host）。"""
-    base = settings.SITE_URL
+    """推 rpId 与 origin。
+
+    - 主站：SITE_URL 优先，其次看请求头（反代要透传 Host）。
+    - 后台独立端口/域名：SITE_URL 是主站域名，不能拿来当后台的 RP/origin；
+      优先用 .env 的 ADMIN_PUBLIC_URL，其次用请求的 Host（反代要透传 Host）。
+    """
+    app_state = getattr(request.scope.get("app"), "state", None)
+    admin_edition = bool(getattr(app_state, "admin_edition", False))
+    base = (settings.ADMIN_PUBLIC_URL or "") if admin_edition else settings.SITE_URL
     if not base:
         host = (request.headers.get("host") or "").strip()
         proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()

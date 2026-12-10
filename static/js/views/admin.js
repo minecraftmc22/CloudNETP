@@ -482,44 +482,60 @@ function lyricsCardMarkup(cfg) {
 function securityCardMarkup(info) {
   const entry = info || {};
   const path = entry.path || "";
-  const locked = Boolean(entry.locked);
-  const canEdit = Boolean(entry.canEdit) && !locked && Boolean(entry.split);
-  const url = `${location.origin}/${path ? `${path}/` : ""}`;
+  const publicUrl = entry.publicUrl || "";
+  const split = Boolean(entry.split);
+  const canEditPath = split && Boolean(entry.canEditPath);
+  const canEditPublic = split && Boolean(entry.canEditPublic);
+  const canEditAny = canEditPath || canEditPublic;
+  const preview = entry.entryUrl || `${location.origin}/${path ? `${path}/` : ""}`;
+  const locks = [];
+  if (entry.pathLocked) locks.push(t("入口路径由 .env 的 ADMIN_ENTRY_PATH 固定，界面修改无效。"));
+  if (entry.publicLocked) locks.push(t("后台域名由 .env 的 ADMIN_PUBLIC_URL 固定，界面修改无效。"));
   return H`
     <section class="settings-card" data-card="security">
       <div class="settings-card__head">
-        <svg class="icon icon--s"><use href="#i-shield"/></svg>${t("安全入口")}
+        <svg class="icon icon--s"><use href="#i-shield"/></svg>${t("后台入口与域名")}
       </div>
       <p class="admin-hint">${t(
-        "分离部署时，管理后台只在自定义路径开放；留空表示根路径。修改后旧地址立即失效，请保存后用新地址访问。"
+        "分离部署时，管理后台只在自定义路径开放；绑定域名后，前台的「管理后台」按钮会直接跳到该域名。修改后旧地址立即失效，请保存后用新地址访问。"
       )}</p>
       <div class="admin-form-grid">
         <label class="field">
-          <span class="field__label">${t("入口路径")}</span>
-          <span class="textbox"><input data-key="adminEntryPath" maxlength="32"
-            value="${escapeHtml(path)}" placeholder="manage-9f3k" ${canEdit ? "" : "disabled"}></span>
+          <span class="field__label">${t("绑定域名")}</span>
+          <span class="textbox"><input data-key="adminPublicUrl" maxlength="300"
+            value="${escapeHtml(publicUrl)}" placeholder="https://admin.example.com"
+            ${canEditPublic ? "" : "disabled"}></span>
         </label>
         <label class="field">
+          <span class="field__label">${t("入口路径")}</span>
+          <span class="textbox"><input data-key="adminEntryPath" maxlength="32"
+            value="${escapeHtml(path)}" placeholder="manage-9f3k"
+            ${canEditPath ? "" : "disabled"}></span>
+        </label>
+        <label class="field field--wide">
           <span class="field__label">${t("当前入口")}</span>
-          <span class="textbox"><input readonly value="${escapeHtml(url)}"></span>
+          <span class="textbox"><input readonly value="${escapeHtml(preview)}"></span>
         </label>
       </div>
+      <p class="admin-hint">${t(
+        "域名需要解析并反向代理到管理后台端口（ADMIN_PORT）；与主站不同域名时，后台需要单独登录一次（会话 Cookie 不跨域名）。"
+      )}</p>
       <p class="admin-hint">${
-        locked
-          ? t("由 .env 的 ADMIN_ENTRY_PATH 固定，界面修改无效；要改请编辑 .env 并重启。")
+        locks.length
+          ? locks.join(" ")
           : entry.canEdit
-            ? t("只有超级管理员能修改；忘记路径时可在 .env 设置 ADMIN_ENTRY_PATH 并重启恢复。")
-            : t("只有超级管理员能修改安全入口。")
+            ? t("只有超级管理员能修改；忘记配置时可在 .env 设置 ADMIN_ENTRY_PATH / ADMIN_PUBLIC_URL 并重启恢复。")
+            : t("只有超级管理员能修改后台入口与域名。")
       }</p>
       ${
-        entry.split
+        split
           ? H`<div class="admin-card__foot">
-               <button class="btn" type="button" data-act="entry-random" ${canEdit ? "" : "disabled"}>${t("随机生成")}</button>
-               <button class="btn btn--accent" type="button" data-act="save-entry" ${canEdit ? "" : "disabled"}>${t("保存安全入口")}</button>
+               <button class="btn" type="button" data-act="entry-random" ${canEditPath ? "" : "disabled"}>${t("随机生成")}</button>
+               <button class="btn btn--accent" type="button" data-act="save-entry" ${canEditAny ? "" : "disabled"}>${t("保存入口设置")}</button>
                <span class="admin-count" data-entry-status></span>
              </div>`
           : H`<p class="admin-hint">${t(
-              "当前是单端口部署，安全入口只在分离部署（ADMIN_PORT）时生效；单端口仍使用 #/admin。"
+              "当前是单端口部署，后台域名只在分离部署（ADMIN_PORT）时生效；单端口仍使用 #/admin。"
             )}</p>`
       }
     </section>`;
@@ -707,6 +723,18 @@ export function renderAdmin(root, { tab } = {}) {
   const subEl = root.querySelector("[data-sub]");
   const nav = root.querySelector("[data-tabs]");
   const navBtns = [...nav.querySelectorAll("[data-tab]")];
+
+  /* 二级标签行吸顶时才铺玻璃底色（设置页 / 审核页共用）：
+     面板本身是半透明的，未滚动时常驻实色底会变成一条突兀的深色带；
+     滚动后卡片从下面经过，才需要底色把它们盖住。 */
+  function syncSubTabStuck() {
+    const tabs = panel.querySelector(".admin-subtabs");
+    if (!tabs) return;
+    // 标签行是面板的第一个子元素，滚动过 0 就是吸顶状态。
+    // （用 rect 判断会踩到 .admin-body 的 2px padding，静止时也误判成吸顶）
+    tabs.classList.toggle("is-stuck", panel.scrollTop > 0);
+  }
+  panel.addEventListener("scroll", syncSubTabStuck, { passive: true });
 
   function setSub(text) {
     subEl.textContent = text;
@@ -3192,6 +3220,7 @@ export function renderAdmin(root, { tab } = {}) {
       </section>
 
       ${securityCardMarkup(secInfo)}`;
+    syncSubTabStuck();
 
     /* --- 系统设置二级标签页：站点 / 功能 / 系统 ---
        只切 panel 上的 data-settings-group，卡片显隐交给 CSS：
@@ -3216,24 +3245,50 @@ export function renderAdmin(root, { tab } = {}) {
       const card = panel.querySelector('[data-card="security"]');
       if (!card) return;
       const status = card.querySelector("[data-entry-status]");
+      const pathInput = card.querySelector('[data-key="adminEntryPath"]');
       card.querySelector('[data-act="entry-random"]')?.addEventListener("click", () => {
-        const input = card.querySelector('[data-key="adminEntryPath"]');
-        if (input) input.value = `manage-${Math.random().toString(36).slice(2, 10)}`;
+        if (pathInput) pathInput.value = `manage-${Math.random().toString(36).slice(2, 10)}`;
       });
       card.querySelector('[data-act="save-entry"]')?.addEventListener("click", async (event) => {
         const btn = event.currentTarget;
-        const input = card.querySelector('[data-key="adminEntryPath"]');
-        if (!input) return;
+        const publicInput = card.querySelector('[data-key="adminPublicUrl"]');
+        const payload = {};
+        if (pathInput && !pathInput.disabled) payload.path = pathInput.value.trim();
+        if (publicInput && !publicInput.disabled) payload.publicUrl = publicInput.value.trim();
+        if (!Object.keys(payload).length) return;
         btn.disabled = true;
         try {
-          const data = await api.put("/api/admin/security", { path: input.value.trim() });
+          const data = await api.put("/api/admin/security", payload);
           const entry = data.entry || {};
-          Toast.success(t("安全入口已更新"));
-          if (entry.split) {
-            location.href = entry.path ? `/${entry.path}/#/admin` : "/#/admin";
+          Toast.success(t("入口设置已更新"));
+          if (!entry.split) {
+            if (status) status.textContent = t("当前单端口部署，设置未生效");
+            await showSettings();
             return;
           }
-          if (status) status.textContent = t("当前单端口部署，设置未生效");
+          const target = entry.entryUrl
+            ? `${entry.entryUrl}#/admin`
+            : `/${entry.path ? `${entry.path}/` : ""}#/admin`;
+          let sameHost = false;
+          try {
+            sameHost = new URL(target, location.href).host === location.host;
+          } catch {
+            sameHost = false;
+          }
+          if (sameHost) {
+            location.href = target;
+            return;
+          }
+          const go = await Dialog.confirm({
+            title: t("后台入口已更新"),
+            message: t("是否现在打开新的后台地址？{url}", { url: target }),
+            confirmText: t("打开"),
+            cancelText: t("稍后"),
+          });
+          if (go) {
+            location.href = target;
+            return;
+          }
           await showSettings();
         } catch (err) {
           Toast.error(err.message || t("保存失败"));
@@ -4763,6 +4818,7 @@ export function renderAdmin(root, { tab } = {}) {
         ).join("")}
       </div>
       <div class="admin-audit-body" data-audit-body></div>`;
+    syncSubTabStuck();
 
     const host = panel.querySelector("[data-audit-body]");
     const tabsEl = panel.querySelector("[data-audit-tabs]");

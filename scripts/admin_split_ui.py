@@ -338,6 +338,65 @@ def main() -> int:
             npage.wait_for_timeout(1200)
             check("普通账号登录不弹选择框", npage.locator(".dialog").count() == 0)
             nctx.close()
+
+            print("\n[E1] 后台设置卡绑定域名")
+            sctx, spage = new_page(admin_cookie, f"{back}/")
+            spage.wait_for_selector("[data-tab]", timeout=25000)
+            spage.click('[data-tab="settings"]')
+            spage.wait_for_selector('.admin-subtab[data-settings-section="site"]', timeout=20000)
+            spage.click('.admin-subtab[data-settings-section="system"]')
+            spage.wait_for_selector('[data-card="security"]', timeout=10000)
+            card = spage.locator('[data-card="security"]')
+            check("安全入口卡可见", card.is_visible())
+            pub_input = card.locator('[data-key="adminPublicUrl"]')
+            check("域名输入可编辑", pub_input.is_enabled())
+            pub_input.fill("http://admin.example.com")
+            card.locator('[data-act="save-entry"]').click()
+            spage.wait_for_selector(".dialog", timeout=15000)
+            dialog_text = spage.locator(".dialog__body").inner_text()
+            check("跨域名保存后询问新地址", "admin.example.com" in dialog_text, dialog_text)
+            spage.locator('.dialog [data-act="cancel"]').click()
+            spage.wait_for_selector(
+                '[data-card="security"] [data-key="adminPublicUrl"]', timeout=15000
+            )
+            saved = spage.locator('[data-key="adminPublicUrl"]').input_value()
+            check("取消后仍留在后台", spage.url.startswith(back), spage.url)
+            check("保存后域名回显", saved == "http://admin.example.com", saved)
+            spage.screenshot(path=str(OUT / "split_admin_security.png"))
+            sctx.close()
+
+            print("\n[E2] 绑定后台域名后的入口跳转")
+            dctx = browser.new_context(viewport={"width": 1440, "height": 950})
+            # 不真的解析域名：拦下请求直接回一个空页面，只验证跳转地址
+            dctx.route(
+                "http://admin.example.com/**",
+                lambda route: route.fulfill(
+                    status=200, content_type="text/html", body="<html><body>admin domain</body></html>"
+                ),
+            )
+            dctx.add_cookies(
+                [
+                    {
+                        "name": settings.COOKIE_NAME,
+                        "value": admin_cookie.split("=", 1)[1],
+                        "url": f"{front}/",
+                    }
+                ]
+            )
+            dpage = dctx.new_page()
+            dpage.on("pageerror", lambda exc: errors.append(str(exc)))
+            dpage.goto(f"{front}/#/files", wait_until="domcontentloaded")
+            dpage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            dpage.click("#user-chip")
+            dpage.wait_for_selector(".popover .menu-item", timeout=10000)
+            dpage.locator(".popover .menu-item", has_text="管理后台").click()
+            dpage.wait_for_url("http://admin.example.com/**", timeout=30000)
+            check(
+                "用户菜单直接跳到绑定域名",
+                dpage.url == "http://admin.example.com/#/admin",
+                dpage.url,
+            )
+            dctx.close()
             browser.close()
 
         print("\n[G] 控制台")

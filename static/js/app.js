@@ -80,7 +80,13 @@ function isAdminUser(user) {
 function goAdminPanel() {
   if (ADMIN_EDITION) return true;
   if (ADMIN_PORT && String(ADMIN_PORT) !== location.port) {
-    // 分离部署可自定义后台入口路径（服务端只在 /<entry>/ 提供登录页）
+    // 后台绑定了自定义域名时优先用它；否则用当前主机 + ADMIN_PORT + 入口路径
+    const full = String(store.get().user?.adminEntryUrl || "").trim();
+    if (full) {
+      const base = full.endsWith("/") ? full : `${full}/`;
+      location.href = `${base}#/admin`;
+      return true;
+    }
     const entry = String(store.get().user?.adminEntry || "").replace(/^\/+|\/+$/g, "");
     const path = entry ? `/${entry}` : "";
     location.href = `${location.protocol}//${location.hostname}:${ADMIN_PORT}${path}/#/admin`;

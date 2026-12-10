@@ -104,6 +104,10 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         "adminEntry": (
             admin_entry.resolve(db) if (user.role == 1 or user.is_super) else None
         ),
+        # 绑定了后台域名时的完整入口；前端优先用它跳转
+        "adminEntryUrl": (
+            admin_entry.entry_url(db) if (user.role == 1 or user.is_super) else None
+        ),
         "quotaBytes": user.quota_bytes,
         "usedBytes": user.used_bytes,
         "banned": bool(user.banned),

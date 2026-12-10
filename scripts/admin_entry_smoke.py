@@ -4,9 +4,10 @@
 临时库 + 双端口实例（run.py）：
   1. 设置入口后，后台根路径 / 与旧路径 404，/<entry> 200 且带 ADMIN 标记
   2. /<entry>/ 带尾斜杠也能打开；/admin 等旧别名 404
-  3. 前台 /api/me 只给管理员返回 adminEntry，普通用户为 null
+  3. 前台 /api/me 只给管理员返回 adminEntry / adminEntryUrl，普通用户为 null
   4. 超管可通过 /api/admin/security 修改入口，旧路径立即失效
-  5. 普通管理员只能看不能改；.env 覆盖时 save 被拒绝
+  5. 绑定后台域名后 entryUrl / adminEntryUrl 拼出完整地址，非法地址被拒绝
+  6. 普通管理员只能看不能改；.env 覆盖时 save / save_public 被拒绝
 
     ./.venv/Scripts/python.exe scripts/admin_entry_smoke.py
 """
@@ -169,19 +170,27 @@ def main() -> int:
         code, body = call(f"{front}/api/me", admin_cookie)
         me = json.loads(body or "{}").get("user") or {}
         check("管理员拿到 adminEntry", me.get("adminEntry") == "manage-test9", str(me.get("adminEntry")))
+        check("未绑域名时 adminEntryUrl 为空", not me.get("adminEntryUrl"), str(me.get("adminEntryUrl")))
         code, body = call(f"{front}/api/me", user_cookie)
         me = json.loads(body or "{}").get("user") or {}
         check("普通用户 adminEntry 为 null", me.get("adminEntry") is None, str(me.get("adminEntry")))
+        check("普通用户 adminEntryUrl 为 null", me.get("adminEntryUrl") is None, str(me.get("adminEntryUrl")))
 
         print("\n[C] 修改入口")
         code, body = call(f"{back}/api/admin/security", admin_cookie)
         check("超管可读安全入口", code == 200, str(code))
         data = json.loads(body or "{}").get("entry") or {}
         check("回显当前路径", data.get("path") == "manage-test9", str(data.get("path")))
+        check("未绑域名时 publicUrl 为空", data.get("publicUrl") == "", str(data.get("publicUrl")))
+        check("超管可改域名", data.get("canEditPublic") is True, str(data.get("canEditPublic")))
         code, _ = call(
             f"{back}/api/admin/security", admin2_cookie, "PUT", {"path": "manage-other"}
         )
         check("普通管理员不能改", code == 403, str(code))
+        code, _ = call(
+            f"{back}/api/admin/security", admin2_cookie, "PUT", {"publicUrl": "https://x.example.com"}
+        )
+        check("普通管理员不能改域名", code == 403, str(code))
         code, body = call(
             f"{back}/api/admin/security", admin_cookie, "PUT", {"path": "manage-new7"}
         )
@@ -190,6 +199,47 @@ def main() -> int:
         check("旧入口立即 404", code == 404, str(code))
         code, _ = call(f"{back}/manage-new7")
         check("新入口立即可用", code == 200, str(code))
+
+        print("\n[C2] 绑定后台域名")
+        code, body = call(
+            f"{back}/api/admin/security",
+            admin_cookie,
+            "PUT",
+            {"publicUrl": "https://admin.example.com/"},
+        )
+        entry = json.loads(body or "{}").get("entry") or {}
+        check("保存域名去掉尾斜杠", code == 200 and entry.get("publicUrl") == "https://admin.example.com", f"{code} {entry.get('publicUrl')}")
+        check(
+            "entryUrl 拼出域名+路径",
+            entry.get("entryUrl") == "https://admin.example.com/manage-new7/",
+            str(entry.get("entryUrl")),
+        )
+        code, body = call(f"{front}/api/me", admin_cookie)
+        me = json.loads(body or "{}").get("user") or {}
+        check(
+            "前台 adminEntryUrl 带上域名",
+            me.get("adminEntryUrl") == "https://admin.example.com/manage-new7/",
+            str(me.get("adminEntryUrl")),
+        )
+        code, body = call(
+            f"{back}/api/admin/security", admin_cookie, "PUT", {"publicUrl": "ftp://admin.example.com"}
+        )
+        check("非法协议被拒绝", code == 400, str(code))
+        code, body = call(
+            f"{back}/api/admin/security",
+            admin_cookie,
+            "PUT",
+            {"publicUrl": "https://admin.example.com/?a=1"},
+        )
+        check("带查询串被拒绝", code == 400, str(code))
+        code, body = call(
+            f"{back}/api/admin/security", admin_cookie, "PUT", {"publicUrl": ""}
+        )
+        entry = json.loads(body or "{}").get("entry") or {}
+        check("清空域名恢复空", code == 200 and entry.get("publicUrl") == "", f"{code} {entry.get('publicUrl')}")
+        code, body = call(f"{front}/api/me", admin_cookie)
+        me = json.loads(body or "{}").get("user") or {}
+        check("清空后 adminEntryUrl 为空", me.get("adminEntryUrl") == "", str(me.get("adminEntryUrl")))
 
         print("\n[D] .env 硬覆盖")
         old = settings.ADMIN_ENTRY_PATH
@@ -203,6 +253,29 @@ def main() -> int:
                 blocked = True
             check("env 固定时拒绝保存", blocked)
         settings.ADMIN_ENTRY_PATH = old
+
+        old_public = settings.ADMIN_PUBLIC_URL
+        settings.ADMIN_PUBLIC_URL = "https://env-admin.example.com"
+        with SessionLocal() as s:
+            check(
+                "env 域名覆盖优先",
+                admin_entry.public_url(s) == "https://env-admin.example.com",
+                admin_entry.public_url(s),
+            )
+            check(
+                "env 域名参与 entryUrl",
+                admin_entry.entry_url(s) == "https://env-admin.example.com/manage-new7/",
+                admin_entry.entry_url(s),
+            )
+            try:
+                admin_entry.save_public(s, "https://other.example.com")
+                blocked = False
+            except ValueError:
+                blocked = True
+            check("env 固定时拒绝保存域名", blocked)
+            snap = admin_entry.snapshot(s, can_edit=True)
+            check("env 域名 locked", snap.get("publicLocked") is True and snap.get("canEditPublic") is False)
+        settings.ADMIN_PUBLIC_URL = old_public
 
     finally:
         proc.terminate()

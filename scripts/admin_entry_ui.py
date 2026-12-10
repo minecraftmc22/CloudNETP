@@ -230,7 +230,31 @@ def main() -> int:
                 and page.locator('[data-card="ai"]').is_visible(),
             )
             check("切「系统」后功能卡隐藏", page.locator('[data-card="limits"]').is_hidden())
+            check(
+                "单端口下域名输入禁用",
+                page.locator('[data-card="security"] [data-key="adminPublicUrl"]').is_disabled(),
+            )
+            check(
+                "单端口下提示后台域名不生效",
+                "单端口部署" in page.locator('[data-card="security"]').inner_text(),
+            )
             page.screenshot(path=str(OUT / "entry_admin_settings_system.png"))
+            check(
+                "未滚动时二级标签无吸顶底色",
+                "is-stuck" not in (page.locator(".admin-subtabs").get_attribute("class") or ""),
+            )
+            page.evaluate("document.querySelector('[data-panel]').scrollTop = 400")
+            page.wait_for_timeout(300)
+            check(
+                "滚动后二级标签吸顶加玻璃底色",
+                "is-stuck" in (page.locator(".admin-subtabs").get_attribute("class") or ""),
+            )
+            page.evaluate("document.querySelector('[data-panel]').scrollTop = 0")
+            page.wait_for_timeout(300)
+            check(
+                "回到顶部后移除吸顶底色",
+                "is-stuck" not in (page.locator(".admin-subtabs").get_attribute("class") or ""),
+            )
 
             print("\n[C3] 审核分组")
             page.click('[data-tab="audit"]')

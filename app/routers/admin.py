@@ -379,11 +379,28 @@ def update_security(
     check_origin(request)
     if not me.is_super:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能修改安全入口")
+    if payload.path is None and payload.public_url is None:
+        return {"entry": admin_entry.snapshot(db, can_edit=True)}
     try:
-        path = admin_entry.save(db, payload.path)
+        path = (
+            admin_entry.save(db, payload.path)
+            if payload.path is not None
+            else admin_entry.resolve(db)
+        )
+        public = (
+            admin_entry.save_public(db, payload.public_url)
+            if payload.public_url is not None
+            else admin_entry.public_url(db)
+        )
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    log_action(db, "admin_security_entry", me.id, {"path": path}, request)
+    log_action(
+        db,
+        "admin_security_entry",
+        me.id,
+        {"path": path, "publicUrl": public},
+        request,
+    )
     db.commit()
     return {"entry": admin_entry.snapshot(db, can_edit=True)}
 
