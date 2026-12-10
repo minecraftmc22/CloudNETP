@@ -53,17 +53,39 @@ import {
 import { startNotifier, stopNotifier } from "./ui/notify.js";
 
 /**
- * 管理后台独立端口的两个注入标记（服务端写进 <head>）：
+ * 管理后台独立端口的注入标记（服务端写进 <head>）：
  * - __CLOUDNETP_ADMIN__：当前就是后台端口 → 只留管理后台、强制进 #/admin
  * - __CLOUDNETP_NO_ADMIN__：前台已把后台分出去 → 导航不显示入口、#/admin 直接弹回
- * 两者都没有 = 单端口老部署，后台仍挂在主站上，行为完全不变。
+ * - __CLOUDNETP_ADMIN_PORT__：前台分离部署时的后台端口，供「进入管理后台」跳转
+ * 前两个都没有 = 单端口老部署，后台仍挂在主站上，行为完全不变。
  */
 const ADMIN_EDITION = Boolean(window.__CLOUDNETP_ADMIN__);
 const NO_ADMIN = Boolean(window.__CLOUDNETP_NO_ADMIN__);
+// 分离部署时服务端注入的后台端口号：前端据此把「进管理后台」跳到同名主机的另一个端口
+const ADMIN_PORT = Number(window.__CLOUDNETP_ADMIN_PORT__) || 0;
 
 /** 管理员判定与服务端一致：role==1 或 isSuper */
 function isAdminUser(user) {
   return Boolean(user && (user.role === 1 || user.isSuper));
+}
+
+/**
+ * 打开管理后台：
+ * - 分离部署（注入 ADMIN_PORT）→ 跳到同协议同名主机的后台端口；
+ * - 单端口 / 未分离 → 站内 #/admin。
+ * 返回是否真的能去：分离了但没拿到端口号时返回 false，调用方好回退。
+ */
+function goAdminPanel() {
+  if (ADMIN_EDITION) return true;
+  if (ADMIN_PORT && String(ADMIN_PORT) !== location.port) {
+    location.href = `${location.protocol}//${location.hostname}:${ADMIN_PORT}/#/admin`;
+    return true;
+  }
+  if (!NO_ADMIN) {
+    location.hash = "#/admin";
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -309,9 +331,32 @@ function showAuth() {
         });
       } else {
         Toast.success(`欢迎回来，${user.username}`);
+        // 管理员登录后问一句：继续用网盘，还是去管理后台。
+        // 后台端口本身不弹（已经在那儿了）；第一位用户注册也不弹（上面的提示已经说明）；
+        // 新手教程 600ms 后就要弹，两个浮层会互相盖住，这次先不问。
+        if (!ADMIN_EDITION && isAdminUser(user) && user.settings?.tutorialDone !== false) {
+          askAdminEntry();
+        }
       }
     },
   });
+}
+
+/**
+ * 管理员登录后的二选一：继续用网盘，还是去管理后台。
+ * 选「进入网盘」= 关掉对话框什么都不做（已经进网盘了）；选「进入管理后台」= 跳后台。
+ */
+async function askAdminEntry() {
+  const toAdmin = await Dialog.confirm({
+    title: t("选择进入方式"),
+    message: t("当前账号是管理员，可以进入管理后台，也可以继续使用网盘。"),
+    confirmText: t("进入管理后台"),
+    cancelText: t("进入网盘"),
+  });
+  if (!toAdmin) return;
+  if (!goAdminPanel()) {
+    Toast.error(t("管理后台暂时打不开，请检查服务器是否配置了 ADMIN_PORT"));
+  }
 }
 
 /**

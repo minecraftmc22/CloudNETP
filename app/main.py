@@ -269,8 +269,15 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
         if admin_edition:
             html = html.replace("</head>", "  <script>window.__CLOUDNETP_ADMIN__=true;</script>\n</head>", 1)
         elif not allow_admin:
-            # 前台已经把后台分出去了：前端据此隐藏入口、不让进 #/admin
-            html = html.replace("</head>", "  <script>window.__CLOUDNETP_NO_ADMIN__=true;</script>\n</head>", 1)
+            # 前台已经把后台分出去了：前端据此隐藏入口、不让进 #/admin；
+            # 再把后台端口带上，管理员登录后选「进入管理后台」才能跳到另一个端口。
+            port = settings.ADMIN_PORT if settings.admin_split else 0
+            html = html.replace(
+                "</head>",
+                "  <script>window.__CLOUDNETP_NO_ADMIN__=true;"
+                f"window.__CLOUDNETP_ADMIN_PORT__={port};</script>\n</head>",
+                1,
+            )
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     @app.get("/robots.txt", include_in_schema=False)

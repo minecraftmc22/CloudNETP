@@ -1,0 +1,229 @@
+# -*- coding: utf-8 -*-
+"""管理员登录后的进入选择（单端口模式）回归。
+
+0.6.36：管理员在登录页登录成功后弹二选一——「进入网盘」/「进入管理后台」。
+单端口部署下后台仍挂在主站，选后台走站内 #/admin。
+
+临时库 + 独立实例（run.py 单端口，非 reload）：
+  1. 单端口首页不注入 NO_ADMIN / ADMIN_PORT（老部署行为不变）
+  2. 管理员登录 → 弹选择框（标题与两个按钮文案）
+  3. 选「进入网盘」→ 留在前台 #/files，网盘界面正常
+  4. 重新登录选「进入管理后台」→ 落到 #/admin，后台页签渲染
+  5. 普通账号登录不弹选择框
+
+    ./.venv/Scripts/python.exe scripts/admin_entry_ui.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = ROOT / ".venv" / "Scripts" / "python.exe"
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+OUT = Path(tempfile.gettempdir()) / "cloudnetp_shots"
+OUT.mkdir(exist_ok=True)
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
+
+PASS = FAIL = 0
+
+
+def check(label: str, ok: bool, extra: str = "") -> None:
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"  OK   {label} {extra}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {label} {extra}")
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def wait_up(base: str, proc: subprocess.Popen, log_path: Path) -> bool:
+    for _ in range(120):
+        if proc.poll() is not None:
+            return False
+        try:
+            with urllib.request.urlopen(f"{base}/api/version", timeout=2) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.5)
+    print(log_path.read_text(encoding="utf-8", errors="replace")[-2000:])
+    return False
+
+
+def get(url: str) -> tuple[int, str]:
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="cloudnetp-entry-")).resolve()
+    db = tmp / "ui.db"
+    shutil.copy(ROOT / "dev.db", db)
+    os.environ["DATABASE_URL"] = f"sqlite:///{db.as_posix()}"
+    os.environ["STORAGE_DIR"] = str(tmp / "storage")
+    os.environ["DB_FALLBACK_ENABLED"] = "0"
+    os.environ["DB_PROBE_INTERVAL"] = "0"
+    os.environ["DB_MIRROR_INTERVAL"] = "0"
+
+    sys.path.insert(0, str(ROOT))
+    from app.config import settings
+    from app.db import SessionLocal, engine, ensure_schema
+    from app.models import User, utcnow
+    from app.security import hash_password
+
+    ensure_schema(engine)
+    pw = "Passw0rd!2024"
+    with SessionLocal() as s:
+        boss = User(
+            username="entryboss",
+            password_hash=hash_password(pw),
+            role=1,
+            is_super=True,
+            created_at=utcnow(),
+        )
+        bobby = User(username="entrybob", password_hash=hash_password(pw), created_at=utcnow())
+        s.add_all([boss, bobby])
+        s.commit()
+
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env.update(
+        {
+            "PORT": str(port),
+            "ADMIN_PORT": "0",  # 0 = 不分离，后台仍在主站
+            "HOST": "127.0.0.1",
+            "RELOAD": "false",
+            "DB_FALLBACK_ENABLED": "0",
+            "DB_PROBE_INTERVAL": "0",
+            "DB_MIRROR_INTERVAL": "0",
+            "SECRET_KEY": settings.SECRET_KEY,
+        }
+    )
+    log_path = tmp / "server.log"
+    log_file = open(log_path, "w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
+        [str(PY), "run.py"], cwd=str(ROOT), env=env, stdout=log_file, stderr=subprocess.STDOUT
+    )
+
+    try:
+        if not wait_up(base, proc, log_path):
+            print(log_path.read_text(encoding="utf-8", errors="replace")[-2500:])
+            return 1
+        check("单端口实例已启动", True, base)
+
+        print("\n[A] 单端口不注入分离标记")
+        code, html = get(f"{base}/")
+        check("首页 200", code == 200, str(code))
+        check("没有 NO_ADMIN 标记", "__CLOUDNETP_NO_ADMIN__" not in html)
+        check("没有 ADMIN_PORT 标记", "__CLOUDNETP_ADMIN_PORT__" not in html)
+
+        print("\n[B] 管理员登录后的选择")
+        from playwright.sync_api import sync_playwright
+
+        errors: list[str] = []
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            except Exception:
+                browser = p.chromium.launch(executable_path=CHROME, headless=True)
+
+            def fill_login(page, account: str) -> None:
+                page.wait_for_selector('[data-form] [name="account"]', timeout=25000)
+                page.fill('[data-form] [name="account"]', account)
+                page.fill('[data-form] [name="password"]', pw)
+                page.evaluate(
+                    """() => {
+                        const box = document.querySelector("input[data-agree]");
+                        if (box) {
+                            box.checked = true;
+                            box.dispatchEvent(new Event("change", { bubbles: true }));
+                        }
+                    }"""
+                )
+                page.click("[data-submit]")
+
+            ctx = browser.new_context(viewport={"width": 1440, "height": 950})
+            page = ctx.new_page()
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(f"{base}/", wait_until="domcontentloaded")
+            fill_login(page, "entryboss")
+            page.wait_for_selector(".dialog", timeout=25000)
+            title = page.locator(".dialog__title").inner_text().strip()
+            check("管理员登录后弹出选择框", title == "选择进入方式", title)
+            ok_text = page.locator('[data-act="ok"]').inner_text().strip()
+            cancel_text = page.locator('[data-act="cancel"]').inner_text().strip()
+            check(
+                "两个选项都在",
+                ok_text == "进入管理后台" and cancel_text == "进入网盘",
+                f"{ok_text} / {cancel_text}",
+            )
+            page.screenshot(path=str(OUT / "entry_choice.png"))
+            page.locator('[data-act="cancel"]').click()
+            page.wait_for_timeout(500)
+            check("选进入网盘后留在 #/files", page.url.endswith("#/files"), page.url)
+            check("网盘界面正常显示", page.locator("#shell").is_visible())
+
+            print("\n[C] 选「进入管理后台」")
+            ctx.clear_cookies()
+            page.goto(f"{base}/", wait_until="domcontentloaded")
+            fill_login(page, "entryboss")
+            page.wait_for_selector(".dialog", timeout=25000)
+            page.locator('[data-act="ok"]').click()
+            page.wait_for_url(lambda url: url.endswith("#/admin"), timeout=30000)
+            page.wait_for_selector("[data-tab]", timeout=25000)
+            check("落到站内 #/admin", page.url.endswith("#/admin"), page.url)
+            check("后台页签已渲染", page.locator("[data-tab]").count() > 0)
+            ctx.close()
+
+            print("\n[D] 普通账号不弹")
+            nctx = browser.new_context(viewport={"width": 1440, "height": 950})
+            npage = nctx.new_page()
+            npage.on("pageerror", lambda exc: errors.append(str(exc)))
+            npage.goto(f"{base}/", wait_until="domcontentloaded")
+            fill_login(npage, "entrybob")
+            npage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            npage.wait_for_timeout(1200)
+            check("普通账号登录不弹选择框", npage.locator(".dialog").count() == 0)
+            nctx.close()
+            browser.close()
+
+        print("\n[E] 控制台")
+        check("没有 JS 报错", not errors, str(errors[:3]))
+
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log_file.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print(f"\n===== {PASS} 通过 / {FAIL} 失败 =====")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

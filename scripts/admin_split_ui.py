@@ -164,9 +164,15 @@ def main() -> int:
         check("前台首页 200", code == 200, str(code))
         check("前台带 NO_ADMIN 标记", "__CLOUDNETP_NO_ADMIN__" in html)
         check("前台不带后台标记", "__CLOUDNETP_ADMIN__" not in html)
+        check(
+            "前台注入后台端口（登录后跳转用）",
+            f"__CLOUDNETP_ADMIN_PORT__={admin_port}" in html,
+            str(admin_port),
+        )
         code, html = get(f"{back}/")
         check("后台首页 200", code == 200, str(code))
         check("后台带 ADMIN 标记", "__CLOUDNETP_ADMIN__" in html)
+        check("后台不注入后台端口", "__CLOUDNETP_ADMIN_PORT__" not in html)
 
         print("\n[C] 登录限制")
         code, body = post(f"{back}/api/auth/login", {"username": "splitbob", "password": pw, "agree": True})
@@ -238,9 +244,80 @@ def main() -> int:
             check("标题是管理后台", title.strip() == "管理后台", title)
             upage.screenshot(path=str(OUT / "split_admin_login.png"))
             uctx.close()
+
+            print("\n[F] 管理员登录后的进入选择")
+
+            def fill_login(page, account: str) -> None:
+                page.wait_for_selector('[data-form] [name="account"]', timeout=25000)
+                page.fill('[data-form] [name="account"]', account)
+                page.fill('[data-form] [name="password"]', pw)
+                page.evaluate(
+                    """() => {
+                        const box = document.querySelector("input[data-agree]");
+                        if (box) {
+                            box.checked = true;
+                            box.dispatchEvent(new Event("change", { bubbles: true }));
+                        }
+                    }"""
+                )
+                page.click("[data-submit]")
+
+            # 第一次：选「进入网盘」，留在前台
+            lctx = browser.new_context(viewport={"width": 1440, "height": 950})
+            lpage = lctx.new_page()
+            lpage.on("pageerror", lambda exc: errors.append(str(exc)))
+            lpage.goto(f"{front}/", wait_until="domcontentloaded")
+            fill_login(lpage, "splitboss")
+            lpage.wait_for_selector(".dialog", timeout=25000)
+            dialog_title = lpage.locator(".dialog__title").inner_text().strip()
+            check("管理员登录后弹出选择框", dialog_title == "选择进入方式", dialog_title)
+            ok_text = lpage.locator('[data-act="ok"]').inner_text().strip()
+            cancel_text = lpage.locator('[data-act="cancel"]').inner_text().strip()
+            check(
+                "两个选项都在",
+                ok_text == "进入管理后台" and cancel_text == "进入网盘",
+                f"{ok_text} / {cancel_text}",
+            )
+            lpage.screenshot(path=str(OUT / "split_login_choice.png"))
+            lpage.locator('[data-act="cancel"]').click()
+            lpage.wait_for_timeout(500)
+            check(
+                "选进入网盘后留在前台",
+                lpage.url.startswith(front) and lpage.url.endswith("#/files"),
+                lpage.url,
+            )
+            check("网盘界面正常显示", lpage.locator("#shell").is_visible())
+
+            # 第二次：选「进入管理后台」，应跳到后台端口
+            lctx.clear_cookies()
+            lpage.goto(f"{front}/", wait_until="domcontentloaded")
+            fill_login(lpage, "splitboss")
+            lpage.wait_for_selector(".dialog", timeout=25000)
+            lpage.locator('[data-act="ok"]').click()
+            lpage.wait_for_url(
+                lambda url: url.startswith(back) and url.endswith("#/admin"), timeout=30000
+            )
+            lpage.wait_for_selector("[data-tab]", timeout=25000)
+            check(
+                "选进入管理后台后落到后台端口",
+                lpage.url.startswith(back) and lpage.url.endswith("#/admin"),
+                lpage.url,
+            )
+            lctx.close()
+
+            # 普通账号不该看到这个选择框
+            nctx = browser.new_context(viewport={"width": 1440, "height": 950})
+            npage = nctx.new_page()
+            npage.on("pageerror", lambda exc: errors.append(str(exc)))
+            npage.goto(f"{front}/", wait_until="domcontentloaded")
+            fill_login(npage, "splitbob")
+            npage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            npage.wait_for_timeout(1200)
+            check("普通账号登录不弹选择框", npage.locator(".dialog").count() == 0)
+            nctx.close()
             browser.close()
 
-        print("\n[F] 控制台")
+        print("\n[G] 控制台")
         check("没有 JS 报错", not errors, str(errors[:3]))
 
     finally:
