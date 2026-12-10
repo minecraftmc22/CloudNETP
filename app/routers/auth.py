@@ -641,9 +641,7 @@ def two_factor_passkey_options(
 ) -> dict:
     """登录第二步：给出通行密钥断言的 challenge。"""
     check_origin(request)
-    passkey_service.require()
-    rp_id, origin = passkey_service.rp_and_origin(request)
-    passkey_service.ensure_secure(rp_id, origin)
+    rp_id, origin = _passkey_handshake(request)
 
     user, _nonce = _pending_user(payload.ticket, db)
     ids = list(
@@ -667,9 +665,7 @@ def two_factor_passkey_verify(
 ) -> dict:
     """校验通行密钥断言，通过才建立会话。"""
     check_origin(request)
-    passkey_service.require()
-    rp_id, origin = passkey_service.rp_and_origin(request)
-    passkey_service.ensure_secure(rp_id, origin)
+    rp_id, origin = _passkey_handshake(request)
 
     user, ticket_nonce = _pending_user(payload.ticket, db)
     challenge = webauthn_chal.pop("auth", user.id, payload.nonce)
@@ -735,6 +731,14 @@ def _find_account(db: Session, account: str) -> User | None:
     )
 
 
+def _passkey_handshake(request: Request) -> tuple[str, str]:
+    """通行密钥相关接口的共同握手：校验依赖、推 rpId/origin、安全上下文。"""
+    passkey_service.require()
+    rp_id, origin = passkey_service.rp_and_origin(request)
+    passkey_service.ensure_secure(rp_id, origin)
+    return rp_id, origin
+
+
 @router.post("/auth/passkey/options")
 def passkey_login_options(
     payload: PasskeyLoginOptionsIn, request: Request, db: Session = Depends(get_db)
@@ -745,9 +749,7 @@ def passkey_login_options(
     不带用户名：allowCredentials 为空，交给可发现凭据（resident key）自己挑。
     """
     check_origin(request)
-    passkey_service.require()
-    rp_id, origin = passkey_service.rp_and_origin(request)
-    passkey_service.ensure_secure(rp_id, origin)
+    rp_id, origin = _passkey_handshake(request)
 
     account = payload.username.strip()
     ids: list[str] = []
@@ -776,9 +778,7 @@ def passkey_login_verify(
 ):
     """校验断言并建立会话；不需要密码，也不走两步验证的待定票据。"""
     check_origin(request)
-    passkey_service.require()
-    rp_id, origin = passkey_service.rp_and_origin(request)
-    passkey_service.ensure_secure(rp_id, origin)
+    rp_id, origin = _passkey_handshake(request)
 
     key = _rate_key(request, f"passkey:{payload.username}")
     _guard_rate(key)

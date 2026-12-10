@@ -128,4 +128,4 @@ def apply_audit(
             reply=payload.reply,
         )
     except ai_audit_service.AiAuditError as exc:
-        raise HTTPException(exc.status, exc.message) from None
+        _raise(exc)

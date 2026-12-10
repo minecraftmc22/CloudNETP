@@ -43,10 +43,24 @@ _DEFAULTS = {
     "protocol": "auto",
     "systemPrompt": "",
     "maxOutput": 600,
+    "timeoutSeconds": 60,
     "autoEnabled": False,
     "autoMinConfidence": 90,
     "autoIntervalMinutes": 5,
 }
+
+# 每个数值字段的 clamp 范围，_decrypt / save / merge_preview 共用
+_FIELD_BOUNDS = {
+    "maxOutput": (100, 4000),
+    "timeoutSeconds": (10, 300),
+    "autoMinConfidence": (0, 100),
+    "autoIntervalMinutes": (1, 1440),
+}
+
+
+def _clamp_int(field: str, value: int) -> int:
+    low, high = _FIELD_BOUNDS.get(field, (0, 0))
+    return max(low, min(high, value))
 
 
 def _read(db: Session) -> dict:
@@ -74,14 +88,10 @@ def _decrypt(raw: dict) -> dict:
             data["key"] = plain
     if raw.get("protocol") in PROTOCOLS:
         data["protocol"] = raw["protocol"]
-    for field, low, high in (
-        ("maxOutput", 100, 4000),
-        ("autoMinConfidence", 0, 100),
-        ("autoIntervalMinutes", 1, 1440),
-    ):
+    for field in _FIELD_BOUNDS:
         if raw.get(field) is not None:
             try:
-                data[field] = max(low, min(high, int(raw[field])))
+                data[field] = _clamp_int(field, int(raw[field]))
             except (TypeError, ValueError):
                 pass
     return data
@@ -110,6 +120,7 @@ def snapshot(db: Session) -> dict:
         "protocol": cfg["protocol"],
         "systemPrompt": cfg["systemPrompt"],
         "maxOutput": cfg["maxOutput"],
+        "timeoutSeconds": cfg["timeoutSeconds"],
         "autoEnabled": bool(cfg["autoEnabled"]),
         "autoMinConfidence": cfg["autoMinConfidence"],
         "autoIntervalMinutes": cfg["autoIntervalMinutes"],
@@ -153,17 +164,11 @@ def save(db: Session, patch: dict) -> dict:
         if field == "protocol":
             current[field] = value if value in PROTOCOLS else "auto"
             continue
-        if field in ("maxOutput", "autoMinConfidence", "autoIntervalMinutes"):
+        if field in _FIELD_BOUNDS:
             try:
-                number = int(value)
+                current[field] = _clamp_int(field, int(value))
             except (TypeError, ValueError):
                 continue
-            low, high = {
-                "maxOutput": (100, 4000),
-                "autoMinConfidence": (0, 100),
-                "autoIntervalMinutes": (1, 1440),
-            }[field]
-            current[field] = max(low, min(high, number))
     settings_store.set_value(db, STORE_KEY, json.dumps(current, ensure_ascii=False))
     db.commit()
     return snapshot(db)
@@ -193,11 +198,11 @@ def merge_preview(db: Session, patch: dict) -> dict:
         if field in ("enabled", "autoEnabled"):
             cfg[field] = bool(value)
             continue
-        if field == "protocol" and value in PROTOCOLS:
+        elif field == "protocol" and value in PROTOCOLS:
             cfg["protocol"] = value
-        if field in ("maxOutput", "autoMinConfidence", "autoIntervalMinutes"):
+        elif field in _FIELD_BOUNDS:
             try:
-                cfg[field] = int(value)
+                cfg[field] = _clamp_int(field, int(value))
             except (TypeError, ValueError):
                 pass
     # 测试时强制打开，避免「开关没开但想先测接口」

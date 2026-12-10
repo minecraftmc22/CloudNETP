@@ -42,6 +42,9 @@ VERDICTS = {"approve", "reject", "uncertain"}
 _TIMEOUT = 60
 _MAX_PROMPT_BYTES = 12_000
 
+_RE_FENCE_START = re.compile(r"^```[A-Za-z0-9_-]*\s*")
+_RE_FENCE_END = re.compile(r"\s*```$")
+
 _APPROVE_WORDS = {
     "approve", "approved", "pass", "allow", "yes", "true", "block", "remove",
     "通过", "下架", "拉黑", "封禁", "解封", "同意",
@@ -192,6 +195,7 @@ def call_model(cfg: dict, system: str, user: str) -> str:
     protocol = ai_service.protocol_of(cfg)
     _, chat_url, _ = ai_service.endpoints(cfg["baseUrl"], protocol)
     headers = ai_service.headers_for(cfg, protocol)
+    timeout = int(cfg.get("timeoutSeconds", 60))
     max_tokens = int(cfg.get("maxOutput") or 600)
     if protocol == "anthropic":
         payload = {
@@ -212,7 +216,7 @@ def call_model(cfg: dict, system: str, user: str) -> str:
         }
     try:
         with ai_service._response(
-            chat_url, headers=headers, payload=payload, method="POST", timeout=_TIMEOUT
+            chat_url, headers=headers, payload=payload, method="POST", timeout=timeout
         ) as resp:
             raw = resp.read().decode("utf-8", "replace")
     except ai_service.AiError as exc:
@@ -221,34 +225,36 @@ def call_model(cfg: dict, system: str, user: str) -> str:
         obj = json.loads(raw)
     except (TypeError, ValueError):
         raise AiAuditError("接口返回的不是 JSON，确认填的是 API 根地址", 502) from None
+    text = _extract_response_text(obj, protocol).strip()
+    if not text:
+        raise AiAuditError("模型没有返回内容", 502)
+    return text
+
+
+def _extract_response_text(obj: dict, protocol: str) -> str:
+    """从 OpenAI / Anthropic 非流式响应中取出消息正文。"""
     if protocol == "anthropic":
         parts = [
             block.get("text", "")
             for block in obj.get("content") or []
             if isinstance(block, dict) and block.get("type") == "text"
         ]
-        text = "\n".join(parts)
-    else:
-        choices = obj.get("choices") or []
-        message = (choices[0] or {}).get("message") if choices else {}
-        content = message.get("content") if isinstance(message, dict) else ""
-        if isinstance(content, list):
-            text = "".join(
-                part.get("text", "") for part in content if isinstance(part, dict)
-            )
-        else:
-            text = str(content or "")
-    text = text.strip()
-    if not text:
-        raise AiAuditError("模型没有返回内容", 502)
-    return text
+        return "\n".join(parts)
+    choices = obj.get("choices") or []
+    message = (choices[0] or {}).get("message") if choices else {}
+    content = message.get("content") if isinstance(message, dict) else ""
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    return str(content or "")
 
 
 def _extract_json(text: str) -> dict | None:
     clean = (text or "").strip()
     if clean.startswith("```"):
-        clean = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", clean)
-        clean = re.sub(r"\s*```$", "", clean)
+        clean = _RE_FENCE_START.sub("", clean)
+        clean = _RE_FENCE_END.sub("", clean)
     try:
         data = json.loads(clean)
         return data if isinstance(data, dict) else None
@@ -315,17 +321,20 @@ def run(
     *,
     admin_id: int | None = None,
     auto: bool = False,
+    _config: dict | None = None,
 ) -> dict[str, Any]:
     if kind not in KINDS:
         raise AiAuditError("未知审核类型", 400)
     subject = build_subject(db, kind, target_id)
-    cfg = ai_audit_config.resolved(db)
+    cfg = _config or ai_audit_config.resolved(db)
     if not ai_audit_config.ready(cfg):
         raise AiAuditError("请先在「AI 审核」里配置接口地址、密钥和模型", 400)
     raw = call_model(cfg, _system_prompt(cfg), _render_subject(subject))
     result = parse_result(raw)
     row = _audit_row(db, kind, target_id)
-    if row is None:
+    is_new = row is None
+    verdict_changed = not is_new and row.verdict != result["verdict"]
+    if is_new:
         row = AiAudit(target_type=kind, target_id=int(target_id))
         db.add(row)
     row.verdict = result["verdict"]
@@ -334,9 +343,11 @@ def run(
     row.model = cfg["model"]
     row.raw = (result["raw"] or "")[:20000]
     row.created_by = admin_id
-    row.applied = False
-    row.applied_at = None
-    row.applied_by = None
+    # 只在首次审核或结论变化时清掉处置标记；同一结论重跑不丢已处置记录
+    if is_new or verdict_changed:
+        row.applied = False
+        row.applied_at = None
+        row.applied_by = None
     row.updated_at = utcnow()
     log_action(
         db,
@@ -507,6 +518,28 @@ def queue(db: Session, *, kind: str = "all", limit: int = 30, me: User | None = 
                 )
             ).all():
                 review_map[(name, review.target_id)] = review
+    # 批量预加载关联对象，避免循环里逐行 db.get（N+1 问题）
+    conv_ids = {
+        r.conversation_id
+        for r in rows_by_kind.get("chat", [])
+    }
+    conv_map: dict[int, Any] = {}
+    if conv_ids:
+        for c in db.scalars(
+            select(ChatConversation).where(ChatConversation.id.in_(conv_ids))
+        ).all():
+            conv_map[c.id] = c
+    appeal_user_ids = {
+        r.user_id
+        for r in rows_by_kind.get("appeal", [])
+    }
+    user_map: dict[int, Any] = {}
+    if appeal_user_ids:
+        for u in db.scalars(
+            select(User).where(User.id.in_(appeal_user_ids))
+        ).all():
+            user_map[u.id] = u
+
     for name, rows in rows_by_kind.items():
         for row in rows:
             review = review_map.get((name, row.id))
@@ -529,13 +562,13 @@ def queue(db: Session, *, kind: str = "all", limit: int = 30, me: User | None = 
                 )
                 created = iso(row.created_at)
             elif name == "chat":
-                conv = db.get(ChatConversation, row.conversation_id)
+                conv = conv_map.get(row.conversation_id)
                 title = (conv.title if conv and conv.kind == "group" else "单聊") or "单聊"
                 summary = row.reason or "（未填写理由）"
                 detail = (row.snapshot or "")[:300]
                 created = iso(row.created_at)
             else:
-                user = db.get(User, row.user_id)
+                user = user_map.get(row.user_id)
                 title = (user.display_name or user.username) if user else f"用户 #{row.user_id}"
                 summary = (row.message or "")[:200]
                 detail = f"封禁原因：{row.ban_reason or '（无记录）'}"
@@ -607,13 +640,20 @@ def _auto_cycle(db: Session, cfg: dict) -> None:
     threshold = int(cfg.get("autoMinConfidence") or 90)
     for kind in KINDS:
         rows = _pending_without_review(db, kind, 5)
+        # 批量预加载申诉对象关联的用户，避免循环里逐行 db.get(User)
+        if kind == "appeal" and rows:
+            user_ids = {r.user_id for r in rows}
+            user_map = {
+                u.id: u
+                for u in db.scalars(select(User).where(User.id.in_(user_ids))).all()
+            }
         for row in rows:
             try:
                 if kind == "appeal":
-                    target = db.get(User, row.user_id)
+                    target = user_map.get(row.user_id)
                     if target and (target.role == 1 or target.is_super):
                         continue  # 管理员申诉永远人工
-                result = run(db, kind, row.id, admin_id=None, auto=True)
+                result = run(db, kind, row.id, admin_id=None, auto=True, _config=cfg)
                 if result["verdict"] in ("approve", "reject") and result["confidence"] >= threshold:
                     apply(
                         db,
