@@ -868,6 +868,13 @@ window.addEventListener("session:banned", (event) => {
   });
 });
 
+// 管理员解封：遮罩自己会撤掉，这里把整页重载成正常状态（会话还在就直接进网盘）
+window.addEventListener("ban:lifted", () => {
+  stopBanWatch();
+  Toast.success(t("账号已解封，正在刷新页面…"));
+  window.setTimeout(() => window.location.reload(), 800);
+});
+
 window.addEventListener("session:expired", () => {
   if (store.get().user) {
     Toast.warn(t("登录状态已失效，请重新登录"));

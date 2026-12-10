@@ -4,10 +4,16 @@
  * 单独实现而不用 Dialog：这里必须一直挡着（不许点背景 / ESC 关掉），
  * 按钮也是「退出登录」「去申诉」这两个固定的出口。
  */
+import { api } from "../api.js";
 import { H, t } from "../i18n.js";
 
 const HOST_ID = "ban-host";
+// 封禁信息轮询间隔：管理员点「解封」以后，遮罩最多这么久就会自己撤掉
+const POLL_MS = 15000;
 let mounted = false;
+let pollTimer = null;
+let lastDetail = null;
+let lastOptions = {};
 
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -77,7 +83,15 @@ function host() {
 }
 
 /** 显示封禁遮罩；重复调用只更新内容，不会叠出两层 */
-export function showBanNotice(detail, { onAppeal, onLogout } = {}) {
+export function showBanNotice(detail, options = {}) {
+  lastDetail = detail || {};
+  lastOptions = options || {};
+  paint();
+  startPoll();
+}
+
+function paint() {
+  const detail = lastDetail || {};
   const ban = detail?.ban || {};
   const el = host();
   el.innerHTML = H`
@@ -97,11 +111,65 @@ export function showBanNotice(detail, { onAppeal, onLogout } = {}) {
     </div>`;
   el.classList.add("is-open");
   mounted = true;
-  el.querySelector('[data-ban="logout"]').addEventListener("click", () => onLogout?.());
-  el.querySelector('[data-ban="appeal"]').addEventListener("click", () => onAppeal?.());
+  el.querySelector('[data-ban="logout"]').addEventListener("click", () => lastOptions.onLogout?.());
+  el.querySelector('[data-ban="appeal"]').addEventListener("click", () => lastOptions.onAppeal?.());
 }
 
+/* ------------------------------------------------------------------ *
+ * 解封轮询：遮罩挡住整个页面，用户没法自己刷新，得由这里发现「已经不封了」
+ * ------------------------------------------------------------------ */
+function stopPoll() {
+  if (pollTimer) {
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function startPoll() {
+  stopPoll();
+  pollTimer = window.setInterval(tick, POLL_MS);
+}
+
+/** 只比会真正影响展示的字段：剩余秒数每轮都在变，不能拿它判断 */
+function banChanged(before, after) {
+  if (!before || !after) return true;
+  return (
+    Boolean(before.active) !== Boolean(after.active) ||
+    (before.reason || "") !== (after.reason || "") ||
+    String(before.banUntil || "") !== String(after.banUntil || "") ||
+    Boolean(before.permanent) !== Boolean(after.permanent)
+  );
+}
+
+async function tick() {
+  // 页面在后台时不查：省流量，也避免切回来时一次性弹一堆
+  if (!mounted || document.visibilityState !== "visible") return;
+  try {
+    const data = await api.get("/api/ban/info");
+    if (!mounted) return;
+    if (data?.ban?.active === false) {
+      stopPoll();
+      hideBanNotice();
+      window.dispatchEvent(new CustomEvent("ban:lifted"));
+      return;
+    }
+    // 管理员改了原因或时长：就地更新，别让「还剩 x 天」一直停在旧值
+    if (data?.ban && banChanged(lastDetail?.ban, data.ban)) {
+      lastDetail = { ...lastDetail, ban: data.ban, username: data.username || lastDetail?.username };
+      paint();
+    }
+  } catch {
+    /* 网络抖动 / 会话已失效都不管，下一轮再试 */
+  }
+}
+
+// 从后台切回来看一眼，不用等满一个轮询周期
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && mounted) void tick();
+});
+
 export function hideBanNotice() {
+  stopPoll();
   if (!mounted) return;
   const el = document.getElementById(HOST_ID);
   if (el) {
@@ -109,6 +177,8 @@ export function hideBanNotice() {
     el.innerHTML = "";
   }
   mounted = false;
+  lastDetail = null;
+  lastOptions = {};
 }
 
 export function banNoticeOpen() {

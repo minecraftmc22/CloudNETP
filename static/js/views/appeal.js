@@ -13,6 +13,19 @@ const TICKET_KEY = "cn:ban-ticket";
 const MAX = 1000;
 // 申诉页的轮询定时器：重复进入 / 离开页面都要清掉，别越积越多
 let pollTimer = null;
+// 解封后自动回网盘的延时器：只安排一次，别让轮询反复触发跳转
+let returnTimer = null;
+
+/** 封禁状态指纹：只取影响展示的字段，剩余秒数每轮都变、不参与比较 */
+function banSig(ban) {
+  if (!ban) return "";
+  return [ban.active ? 1 : 0, ban.reason || "", ban.banUntil || "", ban.permanent ? 1 : 0].join("|");
+}
+
+function appealSig(appeal) {
+  if (!appeal) return "";
+  return [appeal.id || 0, appeal.status || "", appeal.reply || ""].join("|");
+}
 
 export function storedBanTicket() {
   try {
@@ -159,6 +172,7 @@ export function renderAppeal(root, { detail = null, ticket = "", onExit } = {}) 
       if (res?.unbanned) {
         ban = { ...(ban || {}), active: false };
         Toast.success(t("封禁刚好到期，已经自动解封了"));
+        scheduleReturn(true);
       } else {
         appeal = res?.appeal || null;
         Toast.success(t("申诉已提交，请等待管理员审核"));
@@ -180,11 +194,17 @@ export function renderAppeal(root, { detail = null, ticket = "", onExit } = {}) 
     try {
       const query = currentTicket ? `?ticket=${encodeURIComponent(currentTicket)}` : "";
       const data = await api.get(`/api/ban/info${query}`);
+      const wasBanned = ban?.active === true;
+      const beforeBan = banSig(ban);
+      const beforeAppeal = appealSig(appeal);
       ban = data.ban || ban;
       appeal = data.appeal || null;
       username = data.username || username;
       if (username) who.textContent = `@${username}`;
-      paint();
+      // 静默轮询只有内容真变了才重画：否则会把正在写的申诉输入框清空
+      if (!silent || beforeBan !== banSig(ban) || beforeAppeal !== appealSig(appeal)) paint();
+      // 刚才还被封、这次已经放行：说明管理员处理完了，自动回网盘
+      if (wasBanned && ban?.active === false) scheduleReturn();
     } catch (err) {
       if (!silent) {
         const expired = err instanceof ApiError && err.status === 401;
@@ -204,9 +224,24 @@ export function renderAppeal(root, { detail = null, ticket = "", onExit } = {}) 
     }
   }
 
+  /** 解封后自动回网盘：会话还有效就直接进应用，失效了自然落到登录页 */
+  function scheduleReturn(quiet = false) {
+    if (returnTimer) return;
+    if (pollTimer) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (!quiet) Toast.success(t("账号已解封，正在返回网盘…"));
+    returnTimer = window.setTimeout(() => {
+      returnTimer = null;
+      window.location.assign("/");
+    }, 1200);
+  }
+
   if (ban) paint();
   load();
-  // 审核结果可能在用户停留期间更新：半分钟拉一次，别让页面一直停在「审核中」
+  // 只要还在封禁中就继续查：审核结果、到期解封、管理员直接放行都从这里发现
+  // （没提交申诉时 appeal 是空的，不能只按 pending 判断）
   if (pollTimer) window.clearInterval(pollTimer);
   pollTimer = window.setInterval(() => {
     if (!root.querySelector(".appeal-card")) {
@@ -214,7 +249,7 @@ export function renderAppeal(root, { detail = null, ticket = "", onExit } = {}) 
       pollTimer = null;
       return;
     }
-    if (appeal?.status === "pending" || !ban) load(true);
+    if (!ban || ban.active !== false) load(true);
   }, 30000);
 }
 
