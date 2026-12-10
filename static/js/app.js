@@ -241,11 +241,15 @@ function showAuth() {
   // 登录成功后 enterApp 会用本人设置覆盖，这里只影响未登录状态。
   const meta = store.get().meta || {};
   if (meta.defaultWallpaper || meta.defaultAccentColor) {
+    const wallpaper = meta.defaultWallpaper || "sakura";
+    // 站点默认的黑/白是纯色底：白配亮、黑配暗。登录页没有「跟随系统」的上下文，
+    // 若按 2 渲染，暗色机器上默认白壁纸会被镜像成黑，和后台选的对不上。
+    const defaultThemeMode = wallpaper === "black" ? 1 : wallpaper === "white" ? 0 : 2;
     applyAppearance({
-      wallpaper: meta.defaultWallpaper || "sakura",
+      wallpaper,
       accentColor: meta.defaultAccentColor || "#c084fc",
       themeStyle: meta.defaultThemeStyle || "classic",
-      themeMode: 2,
+      themeMode: defaultThemeMode,
     });
   }
   stopBanWatch();

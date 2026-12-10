@@ -33,8 +33,8 @@ _FACTORY_ACCENT = "#c084fc"
 _FACTORY_THEME_STYLE = "classic"
 
 
-def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, str]:
-    """合并出用户实际生效的壁纸、主题色与主题风格。
+def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, str, int]:
+    """合并出用户实际生效的壁纸、主题色、主题风格与主题模式。
 
     用户在设置里动过（wallpaper_custom / accent_custom / theme_style_custom）就完全用自己的；
     否则值仍是出厂默认的话，换成管理员在后台设置的站点默认。
@@ -52,13 +52,27 @@ def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, 
     theme_style = s.theme_style or _FACTORY_THEME_STYLE
     if not s.theme_style_custom and theme_style == _FACTORY_THEME_STYLE:
         theme_style = get_value(db, "default_theme_style").strip() or _FACTORY_THEME_STYLE
-    return wallpaper, accent, accent_style, theme_style
+
+    # 站点默认的黑/白是「跟随主题模式的纯色底」：白必须配亮色、黑必须配暗色，
+    # 否则「跟随系统」在暗色机器上会把白镜像成黑，黑/白两档看起来一个样。
+    # 只对「没自己选过壁纸 + 主题模式仍是出厂跟随系统(2)」的人联动，
+    # 本人改过模式或选过壁纸就完全尊重本人，免得顶栏切换被默认值反复拉回。
+    theme_mode = s.theme_mode
+    if (
+        not s.wallpaper_custom
+        and (s.wallpaper or _FACTORY_WALLPAPER) == _FACTORY_WALLPAPER
+        and theme_mode == 2
+        and wallpaper in ("black", "white")
+    ):
+        theme_mode = 1 if wallpaper == "black" else 0
+
+    return wallpaper, accent, accent_style, theme_style, theme_mode
 
 
 def user_payload(db: Session, user: User) -> dict[str, Any]:
     s = ensure_settings(db, user.id)
     # 站点默认外观：只对没自己选过壁纸 / 主题色 / 主题风格的人生效（见 _effective_appearance）
-    wallpaper, accent, accent_style, theme_style = _effective_appearance(db, s)
+    wallpaper, accent, accent_style, theme_style, theme_mode = _effective_appearance(db, s)
     return {
         "id": user.id,
         "username": user.username,
@@ -83,7 +97,7 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         "createdAt": iso(user.created_at),
         "lastLoginAt": iso(user.last_login_at),
         "settings": {
-            "themeMode": s.theme_mode,
+            "themeMode": theme_mode,
             "accentColor": accent,
             "accentStyle": accent_style,
             # 用户是否亲手挑过主题色：False = 换壁纸时主题色跟着壁纸搭配色走
