@@ -75,6 +75,8 @@ DEFAULTS: dict[str, str] = {
     "default_accent_color": "#c084fc",
     # 主题风格（classic 经典 / material Material You / emil Emil 精致风）
     "default_theme_style": "classic",
+    # 站点默认字号缩放百分比（85–130，100 = 标准）
+    "default_font_scale": "100",
 }
 
 

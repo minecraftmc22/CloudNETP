@@ -210,9 +210,7 @@ export function renderFiles(root) {
 
   // 上传队列是全局的，切页回来要能看到期间传完的文件
   let refreshTimer = 0;
-  const unsubscribe = () => onUploadChange(null);
-  view.signal.addEventListener("abort", unsubscribe, { once: true });
-  onUploadChange(() => {
+  function scheduleRefresh() {
     if (view.signal.aborted || !root.isConnected) return;
     window.clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => {
@@ -220,7 +218,13 @@ export function renderFiles(root) {
       load({ keepScroll: true });
       refreshUser();
     }, 600);
-  });
+  }
+  const unsubscribe = () => onUploadChange(null);
+  view.signal.addEventListener("abort", unsubscribe, { once: true });
+  onUploadChange(scheduleRefresh);
+  // CDP娘 的 AI 工具改了文件（建/写/移动/删除/取件保存）后自动刷新：
+  // 对话浮层盖在文件页上时，工具结果一回来列表就跟着更新，不用手动点刷新。
+  window.addEventListener("files:changed", scheduleRefresh, on);
 
   async function refreshUser() {
     try {

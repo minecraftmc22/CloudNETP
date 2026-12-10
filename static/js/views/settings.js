@@ -18,11 +18,13 @@ import {
 import {
   ACCENT_GRADIENTS,
   ACCENT_PRESETS,
+  FONT_SCALES,
   THEMES,
   WALLPAPERS,
   accentCompanion,
   accentStyleOf,
   applyAppearance,
+  clampFontScale,
   dominantColors,
   patchSettingsLocal,
   rememberBackgroundLuma,
@@ -206,6 +208,8 @@ export function renderSettings(root, { tab } = {}) {
   const wallpaper = s.wallpaper === "custom" && !s.backgroundImage ? "sakura" : s.wallpaper || "sakura";
   // 主题风格：classic / material / emil（非法值回落经典）
   const themeStyle = themeStyleOf(s.themeStyle);
+  // 字号：取当前生效值，映射到最近的档位做高亮
+  const fontScale = clampFontScale(s.fontScale);
   const displayName = (user?.displayName || user?.username || "").trim();
   const maskedPreview = displayName.slice(0, 2) || "—";
   const savedOpacity = s.surfaceOpacity || {};
@@ -309,6 +313,19 @@ export function renderSettings(root, { tab } = {}) {
                 ${THEMES.map(
                   (th) =>
                     H`<button class="segmented__btn ${th.id === themeStyle ? "is-active" : ""}" type="button" data-style-id="${th.id}">${t(th.name)}</button>`
+                ).join("")}
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row__main">
+                <div class="setting-row__label">字体大小</div>
+                <div class="setting-row__desc">只缩放界面文字，不改变间距与布局</div>
+              </div>
+              <div class="segmented segmented--wide" data-font-seg>
+                <div class="segmented__thumb" data-font-thumb></div>
+                ${FONT_SCALES.map(
+                  (f) =>
+                    H`<button class="segmented__btn ${f.value === fontScale ? "is-active" : ""}" type="button" data-font-scale="${f.value}">${t(f.label)}</button>`
                 ).join("")}
               </div>
             </div>
@@ -1874,15 +1891,38 @@ export function renderSettings(root, { tab } = {}) {
       persist({ themeStyle: btn.dataset.styleId });
     });
   });
+
+  /* --- 字体大小：小 / 标准 / 大 / 特大，切换立即生效并保存 --- */
+  const fontSeg = root.querySelector("[data-font-seg]");
+  const fontThumb = root.querySelector("[data-font-thumb]");
+  const fontBtns = [...fontSeg.querySelectorAll("[data-font-scale]")];
+
+  function layoutFontThumb() {
+    const active = fontBtns.find((b) => b.classList.contains("is-active"));
+    if (!active) return;
+    if (!fontSeg.offsetParent) return; // 面板藏着时不量，可见时补排
+    fontThumb.style.width = `${active.offsetWidth}px`;
+    fontThumb.style.transform = `translateX(${active.offsetLeft - fontThumb.offsetLeft}px)`;
+  }
+
+  fontBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      fontBtns.forEach((b) => b.classList.toggle("is-active", b === btn));
+      layoutFontThumb();
+      persist({ fontScale: Number(btn.dataset.fontScale) });
+    });
+  });
+
   /* 无过渡重排：挂载首排 / 翻主题风格 / 切回外观页签都属于几何突变，
      滑块该直接落位而不是从旧几何（或 0）滑过去——滑的途中看着就像错位 */
   function snapSegs() {
-    const els = [thumb, styleThumb].filter(Boolean);
+    const els = [thumb, styleThumb, fontThumb].filter(Boolean);
     els.forEach((el) => {
       el.style.transition = "none";
     });
     layoutThumb();
     layoutStyleThumb();
+    layoutFontThumb();
     void styleSeg.offsetWidth; // 强制同步 layout，让「无过渡」的赋值先生效
     els.forEach((el) => {
       el.style.transition = "";
@@ -3135,7 +3175,7 @@ export function renderSettings(root, { tab } = {}) {
       if (view.signal.aborted) return;
       layoutTabs();
       const appearancePane = panes.find((p) => p.dataset.settingsPane === "appearance");
-      if (appearancePane && !appearancePane.hidden) layoutThumb();
+      if (appearancePane && !appearancePane.hidden) snapSegs();
     },
     keep
   );

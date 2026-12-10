@@ -26,7 +26,7 @@
   background: transparent;
   color: var(--text-2);
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-fast) var(--ease-standard), color var(--dur-fast);
@@ -73,12 +73,12 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.65;
 }
 
 .quick-warn__text b {
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--danger);
 }
 
@@ -103,7 +103,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
 }
@@ -116,7 +116,7 @@
 
 .quick-gate__lead {
   margin: 10px 0 12px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.75;
   color: var(--text-2);
 }
@@ -127,7 +127,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.75;
   color: var(--text-2);
 }
@@ -144,7 +144,7 @@
   margin-bottom: 14px;
   border-radius: var(--radius-s);
   background: var(--fill-subtle);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.6;
   color: var(--text-1);
   cursor: pointer;
@@ -179,14 +179,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
   margin-bottom: 4px;
 }
 
 .quick-card__desc {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.7;
   color: var(--text-2);
   margin-bottom: 12px;
@@ -207,7 +207,7 @@
 }
 
 .quick-field > span {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -220,7 +220,7 @@
   background: var(--fill-subtle);
   color: var(--text-1);
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .quick-field .input:focus,
@@ -239,7 +239,7 @@
 
 .quick-hint {
   margin-top: 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.7;
   color: var(--text-3);
 }
@@ -265,7 +265,7 @@
   border-radius: var(--radius-pill);
   background: var(--fill-subtle);
   border: 1px solid var(--stroke-hair);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-2);
 }
 
@@ -342,7 +342,7 @@
   background: var(--fill-subtle);
   border: 1px dashed var(--stroke-strong);
   font-family: var(--font-mono);
-  font-size: 22px;
+  font-size: calc(22px * var(--font-scale));
   letter-spacing: 0.24em;
   color: var(--text-1);
 }
@@ -370,7 +370,7 @@
   background: var(--fill-subtle);
   color: var(--text-2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
 }
 
 /* 手机窄屏：输入框独占一行，两个复制按钮并排到下一行 */
@@ -395,7 +395,7 @@
   align-items: center;
   gap: 8px;
   padding: 2px 2px 0;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -422,7 +422,7 @@
   border-radius: var(--radius-pill);
   border: 1px solid var(--stroke-hair);
   background: var(--fill-subtle);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
@@ -430,7 +430,7 @@
 .quick-listbar .btn {
   height: 28px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
 }
 
 .quick-row {
@@ -473,7 +473,7 @@
   border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--text-1);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.5;
 }
 .quick-notice > .icon {
@@ -504,7 +504,7 @@
 }
 
 .quick-row__name {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--font-scale));
   color: var(--text-1);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -513,7 +513,7 @@
 
 .quick-row__meta {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -524,7 +524,7 @@
   flex: 0 0 auto;
   padding: 3px 8px;
   border-radius: var(--radius-pill);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   background: var(--fill-subtle);
   color: var(--text-2);
 }
@@ -555,7 +555,7 @@
   padding: 34px 18px;
   text-align: center;
   color: var(--text-3);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .quick-empty .icon {
@@ -579,7 +579,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   color: var(--text-2);
 }
 
@@ -590,13 +590,13 @@
 }
 
 .quick-pub__title {
-  font-size: 17px;
+  font-size: calc(17px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
 }
 
 .quick-pub__sub {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-3);
   line-height: 1.7;
 }
@@ -622,7 +622,7 @@
 }
 
 .quick-item__name {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--font-scale));
   color: var(--text-1);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -631,7 +631,7 @@
 
 .quick-item__meta {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -664,12 +664,12 @@
 }
 
 .quick-drop__title {
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   color: var(--text-1);
 }
 
 .quick-drop__hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -689,7 +689,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-2);
 }
 
@@ -735,7 +735,7 @@
   border-radius: var(--radius-m);
   background: var(--success-soft);
   color: var(--success);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .quick-pub__err {
@@ -746,11 +746,11 @@
   border-radius: var(--radius-m);
   background: var(--danger-soft);
   color: var(--danger);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .quick-note {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.7;
   color: var(--text-3);
   text-align: center;
@@ -800,7 +800,7 @@
 .picker__row .picker__size {
   flex: 0 0 auto;
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -856,7 +856,7 @@
   border-radius: var(--radius-s);
   border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
   background: var(--danger-soft);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.65;
   color: var(--text-2);
 }
@@ -900,7 +900,7 @@
 /* 上传失败原因（黑名单拦截等）：单独一行，别被进度条的百分比挤掉 */
 .quick-up__err {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.55;
   color: var(--danger);
   word-break: break-word;
@@ -945,7 +945,7 @@
   gap: 8px;
   flex-wrap: wrap;
   justify-content: center;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-2);
 }
 
@@ -955,7 +955,7 @@
 }
 
 .quick-pick-drop__hint {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -990,7 +990,7 @@
   gap: 8px;
   padding: 7px 8px;
   border-radius: var(--radius-s);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
 }
 
 .quick-item-row:hover {
@@ -1022,7 +1022,7 @@
 
 .quick-item-row__meta {
   margin-top: 1px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -1036,7 +1036,7 @@
   background-image: var(--accent-tint, none);
   color: var(--text-2);
   font: inherit;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
 }
 
 .quick-uploads {
@@ -1050,7 +1050,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 10px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-2);
 }
 
@@ -1080,7 +1080,7 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-2);
 }
 
@@ -1094,7 +1094,7 @@
   border-radius: var(--radius-s);
   background: var(--danger-soft);
   color: var(--danger);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
 }
 
 .quick-item-row .btn.is-disabled {

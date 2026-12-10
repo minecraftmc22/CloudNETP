@@ -49,7 +49,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--text-2);
   letter-spacing: 0.4px;
 }
@@ -68,7 +68,7 @@ body {
   border-radius: var(--radius-pill);
   border: 1px solid var(--stroke-hair);
   background: color-mix(in srgb, var(--layer-2) 72%, transparent);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-2);
   text-decoration: none;
   transition: color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
@@ -106,7 +106,7 @@ body {
   display: inline-block;
   padding: 2px 9px;
   border-radius: var(--radius-pill);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   letter-spacing: 0.3px;
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -114,20 +114,20 @@ body {
 .legal-doc__head h1 {
   margin: 10px 0 6px;
   font-family: var(--font-display);
-  font-size: 26px;
+  font-size: calc(26px * var(--font-scale));
   font-weight: 650;
   letter-spacing: 0.2px;
 }
 .legal-doc__meta {
   margin: 0;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-3);
 }
 .legal-note {
   margin: 12px 0 0;
   padding: 9px 12px;
   border-radius: var(--radius-s);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.7;
   color: var(--text-2);
   background: color-mix(in srgb, var(--accent) 9%, transparent);
@@ -143,7 +143,7 @@ body {
   border: 1px solid var(--stroke-hair);
 }
 .legal-toc__title {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
   color: var(--text-3);
   letter-spacing: 0.6px;
@@ -154,7 +154,7 @@ body {
   padding-left: 18px;
   columns: 2;
   column-gap: 28px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   line-height: 1.9;
 }
 .legal-toc a {
@@ -170,7 +170,7 @@ body {
 /* ---------- 条款正文 ---------- */
 .legal-body {
   margin-top: 8px;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   line-height: 1.9;
   color: var(--text-1);
 }
@@ -183,21 +183,21 @@ body {
   align-items: baseline;
   gap: 8px;
   margin: 0 0 8px;
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale));
   font-weight: 650;
   letter-spacing: 0.2px;
 }
 .legal-body h2 .legal-body__no {
   flex: none;
   min-width: 22px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   font-weight: 600;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 .legal-body h3 {
   margin: 16px 0 4px;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
 }
@@ -224,7 +224,7 @@ body {
 .legal-body code {
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   background: color-mix(in srgb, var(--layer-3) 70%, transparent);
 }
 .legal-body .legal-em {
@@ -258,7 +258,7 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
 }
 .legal-foot a {
@@ -283,13 +283,13 @@ body {
     border-radius: var(--radius-l);
   }
   .legal-doc__head h1 {
-    font-size: 22px;
+    font-size: calc(22px * var(--font-scale));
   }
   .legal-toc ol {
     columns: 1;
   }
   .legal-body {
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--font-scale));
     line-height: 1.85;
   }
   .legal-body section {

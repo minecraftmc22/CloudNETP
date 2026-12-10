@@ -19,7 +19,7 @@
   border-radius: var(--radius-pill);
   background: var(--accent-grad);
   color: #fff;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale));
   font-weight: 700;
   line-height: 16px;
   text-align: center;
@@ -75,7 +75,7 @@
 }
 .notice-tile__label {
   display: block;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
@@ -83,7 +83,7 @@
 }
 .notice-tile__num {
   display: block;
-  font-size: 17px;
+  font-size: calc(17px * var(--font-scale));
   font-weight: 650;
   line-height: 1.2;
 }
@@ -138,14 +138,14 @@
 }
 .notice-item__title {
   display: block;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--font-scale));
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 .notice-item__body {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-2);
   line-height: 1.5;
   display: -webkit-box;
@@ -155,7 +155,7 @@
   overflow-wrap: anywhere;
 }
 .notice-item__time {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   color: var(--text-3);
   white-space: nowrap;
   padding-top: 2px;
@@ -244,7 +244,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
   min-width: 0;
@@ -256,7 +256,7 @@
 }
 .friend-row__meta {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -264,7 +264,7 @@
 }
 .friend-row__msg {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-2);
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -279,14 +279,14 @@
 .friend-row__ops .btn {
   height: 30px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
 }
 
 .friend-empty {
   padding: 34px 18px;
   text-align: center;
   color: var(--text-3);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.6;
 }
 .friend-empty .icon {
@@ -297,7 +297,7 @@
 }
 
 .friend-hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
   line-height: 1.6;
   padding: 0 2px;
@@ -319,7 +319,7 @@
 .cdp-head__status {
   flex: 1;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   line-height: 1.4;
   color: var(--text-3);
   text-align: right;
@@ -411,7 +411,7 @@
   border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--stroke));
   background: var(--acrylic-strong);
   backdrop-filter: blur(18px);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
   transition: transform var(--dur-fast) var(--ease-fluent),
@@ -498,7 +498,7 @@
     display: none;
   }
   .mchat.is-embedded .mchat__input {
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
 }
 /* 提示语藏起来之后按钮会挤到左边：发送永远贴右，其它贴左 */
@@ -519,13 +519,13 @@
     padding-top: 46px;
   }
   .mchat.is-embedded .mchat__hello p {
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--font-scale));
     line-height: 1.55;
     margin-bottom: 6px;
   }
   .mchat.is-embedded .mchat__chip {
     padding: 3px 8px;
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
   .cdp-hero .mascot:not(.is-live) .mascot__cloud {
     height: 46%;
@@ -571,7 +571,7 @@
     flex: 1 1 0;
     justify-content: center;
     height: 36px;
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--font-scale));
     background-color: var(--layer-2);
     background-image: var(--accent-tint);
     border-color: var(--stroke-hair);

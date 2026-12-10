@@ -394,6 +394,8 @@ def settings_payload(db: Session) -> dict:
         "defaultWallpaper": values.get("default_wallpaper", "sakura") or "sakura",
         "defaultAccentColor": values.get("default_accent_color", "#c084fc") or "#c084fc",
         "defaultThemeStyle": values.get("default_theme_style", "classic") or "classic",
+        # 站点默认字号缩放百分比（85–130，100 = 标准）
+        "defaultFontScale": num("default_font_scale") or 100,
         "runtime": {
             "version": settings.VERSION,
             "database": "mysql" if settings.DATABASE_URL.startswith("mysql") else "sqlite",

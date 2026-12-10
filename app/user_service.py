@@ -31,13 +31,15 @@ def iso(dt) -> str | None:
 _FACTORY_WALLPAPER = "sakura"
 _FACTORY_ACCENT = "#c084fc"
 _FACTORY_THEME_STYLE = "classic"
+_FACTORY_FONT_SCALE = 100
 
 
-def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, str, int]:
-    """合并出用户实际生效的壁纸、主题色、主题风格与主题模式。
+def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, str, int, int]:
+    """合并出用户实际生效的壁纸、主题色、主题风格、主题模式与字号。
 
-    用户在设置里动过（wallpaper_custom / accent_custom / theme_style_custom）就完全用自己的；
-    否则值仍是出厂默认的话，换成管理员在后台设置的站点默认。
+    用户在设置里动过（wallpaper_custom / accent_custom / theme_style_custom /
+    font_scale_custom）就完全用自己的；否则值仍是出厂默认的话，
+    换成管理员在后台设置的站点默认。
     自定义背景图（wallpaper=custom）不算"没改过"，永远尊重本人选择。
     """
     wallpaper = s.wallpaper or _FACTORY_WALLPAPER
@@ -66,13 +68,22 @@ def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, 
     ):
         theme_mode = 1 if wallpaper == "black" else 0
 
-    return wallpaper, accent, accent_style, theme_style, theme_mode
+    # 字号缩放：自己调过就用自己的，否则出厂 100 时套站点默认
+    font_scale = s.font_scale if s.font_scale else _FACTORY_FONT_SCALE
+    if not s.font_scale_custom and font_scale == _FACTORY_FONT_SCALE:
+        try:
+            font_scale = int(get_value(db, "default_font_scale").strip())
+        except (TypeError, ValueError):
+            font_scale = _FACTORY_FONT_SCALE
+        font_scale = min(130, max(85, font_scale))
+
+    return wallpaper, accent, accent_style, theme_style, theme_mode, font_scale
 
 
 def user_payload(db: Session, user: User) -> dict[str, Any]:
     s = ensure_settings(db, user.id)
     # 站点默认外观：只对没自己选过壁纸 / 主题色 / 主题风格的人生效（见 _effective_appearance）
-    wallpaper, accent, accent_style, theme_style, theme_mode = _effective_appearance(db, s)
+    wallpaper, accent, accent_style, theme_style, theme_mode, font_scale = _effective_appearance(db, s)
     return {
         "id": user.id,
         "username": user.username,
@@ -105,6 +116,9 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
             "wallpaper": wallpaper,
             "themeStyle": theme_style,
             "themeStyleCustom": bool(s.theme_style_custom),
+            # 界面字号缩放百分比（85–130，100 = 标准）
+            "fontScale": font_scale,
+            "fontScaleCustom": bool(s.font_scale_custom),
             "backgroundImage": (
                 f"/api/background/{s.background_image}" if s.background_image else None
             ),

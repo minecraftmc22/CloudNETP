@@ -36,6 +36,10 @@
   --font-hand: "LXGW WenKai", "霞鹜文楷", "Segoe UI", sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
+  /* --- 字号缩放（用户在设置里调；1 = 标准，只放大/缩小文字，不动间距布局） --- */
+  /* 全站 font-size 都写成 calc(Npx * var(--font-scale))，改这一个值即可整体缩放 */
+  --font-scale: 1;
+
   /* --- 主题色（用户可改，JS 写入 --accent-user） --- */
   --accent-user: #c084fc;
   --accent: var(--accent-user);
@@ -178,7 +182,7 @@ body {
 
 body {
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   line-height: 1.55;
   color: var(--text-1);
   background: var(--bg-a);
@@ -748,7 +752,7 @@ h1, h2, h3, h4, p {
   padding: var(--sp-5) var(--sp-5) var(--sp-3);
 }
 :root[data-style="material"] .view-title {
-  font-size: 22px;
+  font-size: calc(22px * var(--font-scale));
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -781,7 +785,7 @@ h1, h2, h3, h4, p {
   content: none;
 }
 :root[data-style="emil"] .nav__group {
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale));
   letter-spacing: 1.2px;
 }
 :root[data-style="emil"] .nav__storage {
@@ -791,7 +795,7 @@ h1, h2, h3, h4, p {
 :root[data-style="emil"] .btn {
   height: 30px;
   padding: 0 12px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
 }
 :root[data-style="emil"] .textbox {
   height: 32px;
@@ -802,7 +806,7 @@ h1, h2, h3, h4, p {
 }
 :root[data-style="emil"] .settings-card__head {
   padding: 12px 14px 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
 }
 :root[data-style="emil"] .setting-row {
   padding: 10px 14px;
@@ -813,7 +817,7 @@ h1, h2, h3, h4, p {
 }
 :root[data-style="emil"] .segmented__btn {
   height: 26px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
 }
 :root[data-style="emil"] .segmented__thumb {
   top: 2px;
@@ -829,7 +833,7 @@ h1, h2, h3, h4, p {
   padding: var(--sp-3) var(--sp-4) var(--sp-2);
 }
 :root[data-style="emil"] .view-title {
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale));
   letter-spacing: -0.3px;
 }
 :root[data-style="emil"] .view-body {

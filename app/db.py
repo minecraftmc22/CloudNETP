@@ -170,6 +170,9 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         # 主题风格（classic / material / emil）与是否自己选过：老库补列后按 classic 处理
         "theme_style": "VARCHAR(24) NOT NULL DEFAULT 'classic'",
         "theme_style_custom": "BOOLEAN NOT NULL DEFAULT 0",
+        # 界面字号缩放百分比（100 = 标准）与是否自己调过：老库补列后即用站点默认
+        "font_scale": "SMALLINT NOT NULL DEFAULT 100",
+        "font_scale_custom": "BOOLEAN NOT NULL DEFAULT 0",
     },
     "quick_transfers": {
         # 站内快传改成「接收方同意后才进我的文件」：老记录都是已投递的，按已接收处理

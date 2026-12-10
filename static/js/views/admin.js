@@ -14,7 +14,7 @@ import { copyText } from "../ui/share.js";
 import { refreshNoticeBadge } from "../ui/notice.js";
 import { Toast } from "../ui/toast.js";
 import { checkForUpdates, updateResultHtml, applyResultHtml } from "../ui/update.js";
-import { ACCENT_PRESETS, THEMES, WALLPAPERS } from "../theme.js";
+import { ACCENT_PRESETS, FONT_SCALES, THEMES, WALLPAPERS } from "../theme.js";
 
 /** 审计动作的字典 key 带「审计动作:」前缀（避免和按钮文案撞义）。
  * 中文界面下 t() 查不到就原样返回 key，这里把前缀去掉，界面上不出现 key 本身。 */
@@ -2744,9 +2744,23 @@ export function renderAdmin(root, { tab } = {}) {
             ).join("")}
           </div>
         </div>
+        <div class="setting-row setting-row--stack">
+          <div class="setting-row__main">
+            <div class="setting-row__label">${t("默认字体大小")}</div>
+            <div class="setting-row__desc">${t("只缩放界面文字，不改变间距与布局；对没自己调过字号的用户生效")}</div>
+          </div>
+          <div class="segmented segmented--wide" data-font-seg>
+            <div class="segmented__thumb" data-font-thumb></div>
+            ${FONT_SCALES.map(
+              (f) =>
+                H`<button class="segmented__btn ${f.value === (settings.defaultFontScale || 100) ? "is-active" : ""}" type="button" data-font-scale="${f.value}">${t(f.label)}</button>`
+            ).join("")}
+          </div>
+        </div>
         <input type="hidden" data-key="defaultWallpaper" value="${escapeHtml(settings.defaultWallpaper)}">
         <input type="hidden" data-key="defaultAccentColor" value="${escapeHtml(settings.defaultAccentColor)}">
         <input type="hidden" data-key="defaultThemeStyle" value="${escapeHtml(settings.defaultThemeStyle)}">
+        <input type="hidden" data-key="defaultFontScale" data-kind="number" value="${escapeHtml(settings.defaultFontScale || 100)}">
         <div class="admin-card__foot">
           <button class="btn btn--accent" type="button" data-save="appearance">${t("保存默认外观")}</button>
         </div>
@@ -3143,6 +3157,25 @@ export function renderAdmin(root, { tab } = {}) {
         });
       });
       layoutStyleThumb();
+
+      // 默认字号：小 / 标准 / 大 / 特大（值写进隐藏 input，保存走统一 collectCard）
+      const fsInput = card.querySelector('[data-key="defaultFontScale"]');
+      const fontBtns = [...card.querySelectorAll("[data-font-scale]")];
+      const fontThumb = card.querySelector("[data-font-thumb]");
+      const layoutFontThumb = () => {
+        const active = fontBtns.find((b) => b.classList.contains("is-active"));
+        if (!active || !fontThumb) return;
+        fontThumb.style.width = `${active.offsetWidth}px`;
+        fontThumb.style.transform = `translateX(${active.offsetLeft - fontThumb.offsetLeft}px)`;
+      };
+      fontBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          fontBtns.forEach((b) => b.classList.toggle("is-active", b === btn));
+          if (fsInput) fsInput.value = btn.dataset.fontScale;
+          layoutFontThumb();
+        });
+      });
+      layoutFontThumb();
       card.querySelectorAll(".swatch[data-color]").forEach((btn) => {
         btn.addEventListener("click", () => {
           card.querySelectorAll(".swatch").forEach((b) => b.classList.toggle("is-active", b === btn));

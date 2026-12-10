@@ -76,7 +76,7 @@
   height: 15px;
 }
 .viewer__name {
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
   white-space: nowrap;
@@ -85,7 +85,7 @@
   min-width: 0;
 }
 .viewer__meta {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
   white-space: nowrap;
   flex: none;
@@ -116,7 +116,7 @@
 .viewer__zoom .icon-btn {
   width: 26px;
   height: 26px;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
   font-weight: 600;
   line-height: 1;
 }
@@ -130,7 +130,7 @@
   border: 0;
   background: none;
   color: var(--text-2);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   font-variant-numeric: tabular-nums;
   cursor: default;
 }
@@ -278,7 +278,7 @@
   display: block;
 }
 .lyr__song {
-  font-size: 19px;
+  font-size: calc(19px * var(--font-scale));
   font-weight: 700;
   color: #fff;
   overflow: hidden;
@@ -287,7 +287,7 @@
 }
 .lyr__artist {
   margin-top: 4px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: rgba(255, 255, 255, 0.66);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -354,7 +354,7 @@
 }
 .lyr__trans {
   margin-top: 4px;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   color: rgba(255, 255, 255, 0.48);
   transition: color 0.3s;
 }
@@ -372,7 +372,7 @@
 }
 .lyr__bgv {
   margin-top: 4px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   font-style: italic;
   color: rgba(255, 255, 255, 0.4);
 }
@@ -383,7 +383,7 @@
   place-items: center;
   padding: 24px;
   text-align: center;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   color: rgba(255, 255, 255, 0.6);
 }
 /* 切换歌词时的加载态：盖在歌词区上，播放条仍可操作。
@@ -398,7 +398,7 @@
   place-content: center;
   justify-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: rgba(255, 255, 255, 0.82);
   background: color-mix(in srgb, #120d1d 30%, transparent);
   animation: lyr-fade 160ms var(--ease-standard);
@@ -494,7 +494,7 @@
 }
 .lyr__time {
   flex: none;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-variant-numeric: tabular-nums;
   color: rgba(255, 255, 255, 0.62);
 }
@@ -613,7 +613,7 @@
   padding: 14px 18px 10px;
 }
 .lyr__panel-title {
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
   font-weight: 700;
   color: var(--text-1);
 }
@@ -644,20 +644,20 @@
   gap: 10px;
 }
 .lyr__panel-label {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 700;
   color: var(--text-2);
   margin-top: 4px;
 }
 .lyr__panel-hint {
   margin: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.5;
   color: var(--text-3);
 }
 .lyr__panel-status {
   margin: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-2);
 }
 /* 切换歌词中：面板里的常驻提示带一个小转圈 */
@@ -700,7 +700,7 @@
   border: 1px solid var(--stroke-hair);
   background: var(--fill-subtle);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.6;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease-fluent), color var(--dur-fast) var(--ease-fluent);
@@ -750,7 +750,7 @@
   background: var(--fill-hover);
 }
 .lyr__result-title {
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
 }
@@ -770,13 +770,13 @@
   flex: none;
   padding: 1px 7px;
   border-radius: var(--radius-pill);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale));
   line-height: 1.5;
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .lyr__result-artist {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-2);
 }
 .lyr__custom {
@@ -789,7 +789,7 @@
   background: var(--fill-subtle);
   color: var(--text-1);
   font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.6;
 }
 .lyr__custom:focus {
@@ -800,7 +800,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--text-2);
 }
 .lyr__stylerow > span:first-child {
@@ -813,7 +813,7 @@
 .lyr__styleval {
   min-width: 42px;
   text-align: right;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-2);
 }
 .lyr__swatches {
@@ -866,7 +866,7 @@
   padding: 18px 20px;
   overflow: auto;
   font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.65;
   color: var(--text-1);
   tab-size: 4;
@@ -900,12 +900,12 @@
   height: 26px;
 }
 .viewer__fallback-title {
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
   font-weight: 600;
   color: var(--text-1);
 }
 .viewer__fallback-desc {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-3);
   line-height: 1.6;
   word-break: break-all;

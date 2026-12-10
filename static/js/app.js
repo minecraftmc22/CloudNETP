@@ -250,6 +250,7 @@ function showAuth() {
       accentColor: meta.defaultAccentColor || "#c084fc",
       themeStyle: meta.defaultThemeStyle || "classic",
       themeMode: defaultThemeMode,
+      fontScale: meta.defaultFontScale || 100,
     });
   }
   stopBanWatch();

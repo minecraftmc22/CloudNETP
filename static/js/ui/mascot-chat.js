@@ -1113,6 +1113,16 @@ function applyToolSettings(patch) {
   }
 }
 
+/** 这些工具会真正改动「我的文件」列表：建 / 写 / 改名 / 移动 / 复制 / 删除 / 取件保存。
+ *  与服务端 WRITE_TOOL_NAMES 对应，但排除只换主题色、只生成取件码的写工具。 */
+const FILE_MUTATION_TOOLS = new Set([
+  "create_folder", "write_file", "rename_item", "copy_item", "move_item",
+  "delete_item", "empty_trash", "pickup_files",
+]);
+function isFileMutation(name) {
+  return FILE_MUTATION_TOOLS.has(name);
+}
+
 /* ------------------------------------------------------------------ */
 /* 图片                                                               */
 /* ------------------------------------------------------------------ */
@@ -1304,6 +1314,11 @@ async function streamReply(item) {
         toolEntry(target.toolsBody, data);
         // 工具顺手改了界面偏好（主题色）：立刻套上，别等刷新页面才变色
         if (data.status === "done" && data.settings) applyToolSettings(data.settings);
+        // 工具动了文件（建/写/改名/移动/复制/删除/取件保存）：让「我的文件」自动刷新，
+        // 不用用户手动点刷新才看到结果。纯主题色 / 只生成取件码的工具不算。
+        if (data.status === "done" && isFileMutation(data.name)) {
+          window.dispatchEvent(new CustomEvent("files:changed", { detail: { tool: data.name } }));
+        }
         scrollFeed();
         return;
       }

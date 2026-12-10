@@ -37,6 +37,14 @@ export const THEMES = [
   { id: "emil", name: "Emil" },
 ];
 
+// 字号档位（百分比）：只缩放文字，不动间距与布局。设置页与后台默认外观共用。
+export const FONT_SCALES = [
+  { value: 85, label: "小号" },
+  { value: 100, label: "标准" },
+  { value: 115, label: "大号" },
+  { value: 130, label: "特大号" },
+];
+
 const THEME_IDS = new Set(THEMES.map((th) => th.id));
 
 /** 非法值（老缓存 / 手改坏了）一律回落经典 */
@@ -338,6 +346,9 @@ export function applyAppearance(settings = {}) {
   root.dataset.petals = settings.showPetals === false ? "off" : "on";
   applyAccentStyle(root, settings, theme);
   applySurfaceOpacity(settings.surfaceOpacity);
+  // 字号缩放：全站 font-size 都是 calc(Npx * var(--font-scale))，改这一个变量即可
+  const fontScale = clampFontScale(settings.fontScale);
+  root.style.setProperty("--font-scale", String(fontScale / 100));
 
   if (custom) {
     root.style.setProperty("--bg-image", `url("${settings.backgroundImage}")`);
@@ -374,7 +385,15 @@ export function applyCachedAppearance() {
     document.documentElement.dataset.theme = MEDIA.matches ? "dark" : "light";
     document.documentElement.dataset.style = "classic";
     document.documentElement.dataset.petals = "on";
+    document.documentElement.style.setProperty("--font-scale", "1");
   }
+}
+
+/** 字号百分比夹到 85–130；非法值回落到 100（标准） */
+export function clampFontScale(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 100;
+  return Math.min(130, Math.max(85, Math.round(n)));
 }
 
 /** 退出登录：自定义背景图要鉴权才能读，登录页挂着它只会 401，顺手摘掉 */

@@ -159,6 +159,8 @@ class SettingsIn(CamelModel):
     wallpaper: str | None = Field(default=None, max_length=64)
     # 主题风格：只收三个已支持的 ID（前端按它挂 data-style 切换 token 覆盖层）
     theme_style: Literal["classic", "material", "emil"] | None = None
+    # 界面字号缩放百分比（85–130，100 = 标准）
+    font_scale: int | None = Field(default=None, ge=85, le=130)
     show_mascot: bool | None = None
     show_petals: bool | None = None
     view_mode: Literal["grid", "list"] | None = None
@@ -525,6 +527,8 @@ class AdminSettingsIn(CamelModel):
     default_accent_color: str | None = Field(default=None, pattern="^#[0-9a-fA-F]{6}$")
     # 站点默认主题风格：对没自己选过主题风格的用户生效
     default_theme_style: Literal["classic", "material", "emil"] | None = None
+    # 站点默认字号缩放百分比（85–130，100 = 标准）
+    default_font_scale: int | None = Field(default=None, ge=85, le=130)
 
 
 class AdminQuickCleanupIn(CamelModel):

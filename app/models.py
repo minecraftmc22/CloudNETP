@@ -157,6 +157,10 @@ class UserSetting(Base):
     theme_style: Mapped[str] = mapped_column(String(24), nullable=False, default="classic")
     # 用户是否自己选过主题风格（True = 站点默认主题风格对这个人不再生效）
     theme_style_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 界面字号缩放百分比（85–130，默认 100 = 标准；只缩放文字不动布局）
+    font_scale: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=100)
+    # 用户是否自己调过字号（True = 站点默认字号对这个人不再生效）
+    font_scale_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     show_mascot: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     show_petals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     trash_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

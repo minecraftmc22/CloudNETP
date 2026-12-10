@@ -148,6 +148,15 @@ export default {
   "默认主题色": "Default accent color",
   "默认主题风格": "Default theme style",
   "经典是出厂观感；Material You 偏圆润、Emil 偏克制锐利": "Classic is the factory look; Material You is rounder, Emil is crisper and more restrained",
+  "默认字体大小": "Default font size",
+  "只缩放界面文字，不改变间距与布局；对没自己调过字号的用户生效": "Scales interface text only, without changing spacing or layout; applies to users who haven't adjusted their own font size",
+  "字体大小": "Font size",
+  "只缩放界面文字，不改变间距与布局": "Scales interface text only, without changing spacing or layout",
+  "小号": "Small",
+  "标准": "Standard",
+  "大号": "Large",
+  "特大号": "Extra large",
+  "字号": "Font size",
   "按钮、图标、高亮用的主色": "The main color used by buttons, icons and highlights",
   "自定义默认主题色": "Custom default accent color",
   "保存默认外观": "Save default appearance",
@@ -821,6 +830,7 @@ export default {
   "预览失败": "Preview failed",
   "高亮色": "Highlight colour",
   "已复制": "Copied",
+  "复制代码": "Copy code",
 
   /* ---------- 看板娘对话 ---------- */
   "CDP娘": "CDP娘",

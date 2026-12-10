@@ -40,7 +40,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--text-2);
   letter-spacing: 0.4px;
 }
@@ -81,7 +81,7 @@ body {
 .share-auth .btn {
   height: 30px;
   padding: 0 13px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   letter-spacing: 0;
 }
 .share-auth__who {
@@ -95,7 +95,7 @@ body {
   border: 1px solid var(--stroke-hair);
   background: color-mix(in srgb, var(--layer-2) 82%, transparent);
   color: var(--text-2);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   letter-spacing: 0;
   transition: border-color var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard);
@@ -118,7 +118,7 @@ body {
   display: grid;
   place-items: center;
   background: color-mix(in srgb, var(--accent) 18%, transparent);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   font-weight: 600;
   color: var(--accent);
 }
@@ -162,7 +162,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--text-3);
   padding: 40px 0;
 }
@@ -184,12 +184,12 @@ body {
 }
 .share-empty__title {
   margin: 0 0 8px;
-  font-size: 17px;
+  font-size: calc(17px * var(--font-scale));
   font-weight: 600;
 }
 .share-empty__desc {
   margin: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   line-height: 1.7;
   color: var(--text-3);
 }
@@ -208,11 +208,11 @@ body {
   text-align: center;
   letter-spacing: 4px;
   text-transform: uppercase;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
 }
 .share-gate__error {
   margin: 10px 0 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--danger);
 }
 
@@ -242,7 +242,7 @@ body {
 }
 .share-file__name {
   margin: 0;
-  font-size: 15.5px;
+  font-size: calc(15.5px * var(--font-scale));
   font-weight: 600;
   line-height: 1.4;
   overflow: hidden;
@@ -251,7 +251,7 @@ body {
 }
 .share-file__meta {
   margin: 3px 0 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
 }
 .share-file > .btn {
@@ -325,7 +325,7 @@ body {
   margin: 0;
   padding: 16px 18px;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
@@ -336,7 +336,7 @@ body {
   margin-top: 18px;
   padding: 30px 20px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-3);
   border: 1px dashed var(--stroke-hair);
   border-radius: var(--radius-l);
@@ -344,7 +344,7 @@ body {
 
 .share-tip {
   margin: 12px 0 0;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
   text-align: center;
 }
@@ -381,7 +381,7 @@ body {
   padding: 8px 8px 2px;
   border-top: 1px solid var(--stroke-hair);
   margin-top: 8px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
 }
 .share-listbar__all {
@@ -484,14 +484,14 @@ body {
 .share-item__name {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .share-item__size {
   flex: none;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
   min-width: 64px;
   text-align: right;
@@ -504,7 +504,7 @@ body {
 }
 
 .share-foot {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -551,7 +551,7 @@ body {
   border-radius: var(--radius-pill);
   border: 1px solid var(--stroke-hair);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
   max-width: 100%;
 }
@@ -565,7 +565,7 @@ body {
   place-items: center;
   background: linear-gradient(135deg, var(--accent), var(--accent-warm));
   color: #fff;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale));
   font-weight: 600;
 }
 .share-author__img {
@@ -628,12 +628,12 @@ body {
 }
 .share-modal__title {
   margin: 0 0 10px;
-  font-size: 17px;
+  font-size: calc(17px * var(--font-scale));
   font-weight: 700;
   color: var(--text-1);
 }
 .share-modal__body {
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   color: var(--text-2);
 }
 .share-modal__desc {
@@ -644,7 +644,7 @@ body {
 .share-modal__label {
   display: block;
   margin: 10px 0 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
   color: var(--text-2);
 }
@@ -665,7 +665,7 @@ body {
 }
 .share-modal__error {
   margin: 10px 0 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--danger);
 }
 .share-modal__foot {
@@ -686,7 +686,7 @@ body {
   align-items: center;
   gap: 6px;
   margin: 2px 0 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 600;
   color: var(--text-2);
   letter-spacing: 0.3px;
@@ -719,7 +719,7 @@ body {
   white-space: nowrap;
   padding: 3px 7px;
   border-radius: var(--radius-xs);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--text-2);
   transition: background var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard);
@@ -752,7 +752,7 @@ body {
   gap: 9px;
   width: 100%;
   padding: 9px 11px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--text-1);
   text-align: left;
   transition: background var(--dur-fast) var(--ease-standard);
@@ -782,7 +782,7 @@ body {
 .save-tree__empty,
 .save-tree__hint {
   padding: 16px 12px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.6;
   color: var(--text-3);
   text-align: center;
@@ -790,7 +790,7 @@ body {
 .save-tree__hint {
   margin: 8px 2px 0;
   padding: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   line-height: 1.55;
   color: var(--text-2);
   opacity: 0.72;
@@ -819,7 +819,7 @@ body {
 .share-preview__loading {
   padding: 28px 12px;
   text-align: center;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   color: var(--text-3);
 }
 
@@ -882,7 +882,7 @@ body {
 }
 .share-preview-modal__title h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -890,7 +890,7 @@ body {
 }
 .share-preview-modal__meta {
   margin: 2px 0 0;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
 }
 .share-preview-modal__body {
