@@ -146,6 +146,48 @@ def _banned_response(user: User) -> JSONResponse:
     return res
 
 
+def _check_login_allowed(
+    db: Session, user: User, request: Request, method: str = "password"
+) -> JSONResponse | None:
+    """登录前的共同闸门：封禁（到期懒解封）+ 后台端口只认管理员。
+
+    返回 None = 放行；返回 JSONResponse = 账号被封禁，直接原样返回给前端。
+    """
+    if user.banned:
+        # 到期自动解封，直接放行；没到期就把封禁详情 + 申诉票据交给前端
+        if ban_service.lift_expired(db, user):
+            log_action(db, "ban_expired", user.id, {"reason": "到期自动解封"}, request)
+            db.commit()
+        else:
+            log_action(
+                db,
+                "login_banned",
+                user.id,
+                {"account": user.username, "method": method},
+                request,
+            )
+            db.commit()
+            return _banned_response(user)
+
+    # 管理后台端口只认管理员：普通账号该去主站登录，这里直接挡掉，
+    # 免得普通用户进了后台端口只看到一个空壳。
+    # 用 scope.get("app") 而不是 request.app：有些测试传输没往 scope 里塞 app。
+    _app_state = getattr(request.scope.get("app"), "state", None)
+    if getattr(_app_state, "admin_edition", False) and user.role != 1 and not user.is_super:
+        log_action(
+            db,
+            "login_admin_denied",
+            user.id,
+            {"account": user.username, "method": method},
+            request,
+        )
+        db.commit()
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "该账号不是管理员，无法登录管理后台"
+        )
+    return None
+
+
 def _set_session(db: Session, response: Response, user: User, request: Request) -> None:
     """发会话 Cookie。每次登录都落一条 login_sessions（设备管理能看到）。
 
@@ -371,27 +413,10 @@ def login(
         db.commit()
         return _auth_error(_FAIL_MESSAGE, count >= CAPTCHA_AFTER_FAILURES, count)
 
-    if user.banned:
-        # 到期自动解封，直接放行；没到期就把封禁详情 + 申诉票据交给前端
-        if ban_service.lift_expired(db, user):
-            log_action(db, "ban_expired", user.id, {"reason": "到期自动解封"}, request)
-            db.commit()
-        else:
-            log_action(db, "login_banned", user.id, {"account": account}, request)
-            db.commit()
-            return _banned_response(user)
-
     _failures.pop(key, None)
-    # 管理后台端口只认管理员：普通账号该去主站登录，这里直接挡掉，
-    # 免得普通用户进了后台端口只看到一个空壳。
-    # 用 scope.get("app") 而不是 request.app：有些测试传输没往 scope 里塞 app。
-    _app_state = getattr(request.scope.get("app"), "state", None)
-    if getattr(_app_state, "admin_edition", False) and user.role != 1 and not user.is_super:
-        log_action(db, "login_admin_denied", user.id, {"account": account}, request)
-        db.commit()
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "该账号不是管理员，无法登录管理后台"
-        )
+    blocked = _check_login_allowed(db, user, request, "password")
+    if blocked is not None:
+        return blocked
     if not user.dav_ha1:
         # 网页登录拿得到明文，正好给老账号补上 WebDAV Digest 需要的 HA1
         user.dav_ha1 = da.ha1(user.username, payload.password)
@@ -804,35 +829,9 @@ def passkey_login_verify(
     if user is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "账号不存在")
 
-    if user.banned:
-        if ban_service.lift_expired(db, user):
-            log_action(db, "ban_expired", user.id, {"reason": "到期自动解封"}, request)
-            db.commit()
-        else:
-            log_action(
-                db,
-                "login_banned",
-                user.id,
-                {"account": user.username, "method": "passkey"},
-                request,
-            )
-            db.commit()
-            return _banned_response(user)
-
-    # 后台端口只认管理员（与密码登录同一道闸）
-    _app_state = getattr(request.scope.get("app"), "state", None)
-    if getattr(_app_state, "admin_edition", False) and user.role != 1 and not user.is_super:
-        log_action(
-            db,
-            "login_admin_denied",
-            user.id,
-            {"account": user.username, "method": "passkey"},
-            request,
-        )
-        db.commit()
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "该账号不是管理员，无法登录管理后台"
-        )
+    blocked = _check_login_allowed(db, user, request, "passkey")
+    if blocked is not None:
+        return blocked
 
     try:
         result = passkey_service.verify_authentication(

@@ -86,7 +86,10 @@ def snapshot(db: Session, *, can_edit: bool = True) -> dict:
 
 
 def save(db: Session, path: str) -> str:
-    """保存自定义路径；`.env` 固定时拒绝。空串 = 恢复根路径。"""
+    """保存自定义路径；`.env` 固定时拒绝。空串 = 恢复根路径。
+
+    只写 session，不 commit；由调用方连同审计日志一起提交。
+    """
     if env_value():
         raise ValueError("入口路径已由 .env 的 ADMIN_ENTRY_PATH 固定，请修改 .env 并重启")
     raw = (path or "").strip()
@@ -94,5 +97,4 @@ def save(db: Session, path: str) -> str:
     if raw not in ("", "/") and not text:
         raise ValueError("入口路径只允许 3-32 位字母、数字、下划线或连字符，且不能使用保留路径")
     settings_store.set_value(db, STORE_KEY, text)
-    db.commit()
     return text

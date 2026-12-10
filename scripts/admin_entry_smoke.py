@@ -116,6 +116,7 @@ def main() -> int:
         admin2_id, admin2_ver = admin2.id, admin2.token_version
         normal_id, normal_ver = normal.id, normal.token_version
         admin_entry.save(s, "manage-test9")
+        s.commit()
 
     admin_cookie = f"{settings.COOKIE_NAME}={create_token(boss_id, boss_ver)}"
     admin2_cookie = f"{settings.COOKIE_NAME}={create_token(admin2_id, admin2_ver)}"

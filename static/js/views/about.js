@@ -117,6 +117,14 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.45",
+    title: "后端收尾优化",
+    items: [
+      "AI 审核配置与后台安全入口的保存改为只 flush、不单独 commit；配置修改和审计日志由路由放在同一事务提交",
+      "密码登录与通行密钥登录共用同一套封禁检查 / 后台端口管理员限制，减少重复分支",
+    ],
+  },
+  {
     version: "0.6.44",
     title: "后端审核链路优化",
     items: [

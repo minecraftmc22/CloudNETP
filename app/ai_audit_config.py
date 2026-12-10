@@ -130,7 +130,10 @@ def snapshot(db: Session) -> dict:
 
 
 def save(db: Session, patch: dict) -> dict:
-    """保存配置。key 传 ``__keep__`` 不改；空串 = 清除密钥。"""
+    """保存配置。key 传 ``__keep__`` 不改；空串 = 清除密钥。
+
+    只 flush，不 commit；由调用方把配置和审计日志放在同一个事务里提交。
+    """
     current = _read(db)
     for field, value in patch.items():
         if value is None:
@@ -170,13 +173,14 @@ def save(db: Session, patch: dict) -> dict:
             except (TypeError, ValueError):
                 continue
     settings_store.set_value(db, STORE_KEY, json.dumps(current, ensure_ascii=False))
-    db.commit()
+    # 只 flush 不 commit：方便调用方把设置与审计日志放进同一个事务。
+    db.flush()
     return snapshot(db)
 
 
 def clear(db: Session) -> None:
+    """清空配置；调用方负责 commit。"""
     settings_store.set_value(db, STORE_KEY, "")
-    db.commit()
 
 
 def merge_preview(db: Session, patch: dict) -> dict:
