@@ -188,8 +188,7 @@ def main() -> int:
                 ("files", ".toolbar .searchbox", "排序按钮", ".sort-btn"),
                 ("settings", ".settings-tabs", "设置页分类栏", ".settings-tabs .segmented"),
                 ("settings", ".settings-tabs", "设置页分类栏滑块", ".settings-tabs .segmented__thumb"),
-                ("admin", ".admin-tabs", "后台分类栏", ".admin-tabs .segmented"),
-                ("admin", ".admin-tabs", "后台分类栏滑块", ".admin-tabs .segmented__thumb"),
+                ("admin", ".admin-nav", "后台分类栏选中项", ".admin-nav__btn.is-active"),
             ]
 
             results: dict[str, dict[str, dict]] = {}
@@ -210,9 +209,9 @@ def main() -> int:
                     )
                 # 分类栏选中项的文字也掺了主色：Chrome 把 color-mix 算成 color(srgb …)，
                 # 不能按 rgb 字符串搜，直接跟另一次换色比
-                load("admin", ".admin-tabs")
+                load("admin", ".admin-nav")
                 results[hex_color]["active"] = page.evaluate(
-                    STYLE_JS, ".admin-tabs .segmented__btn.is-active"
+                    STYLE_JS, ".admin-nav__btn.is-active"
                 )
 
             # 换色前后必须真的不一样（防「本来就写死成紫色」的假通过）
@@ -244,7 +243,7 @@ def main() -> int:
                     page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
                     page.wait_for_timeout(250)
                     page.screenshot(path=str(OUT / f"accent-settings-{theme}-{hex_color[1:]}.png"))
-                    load("admin", ".admin-tabs")
+                    load("admin", ".admin-nav")
                     page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
                     page.wait_for_timeout(250)
                     page.screenshot(path=str(OUT / f"accent-admin-{theme}-{hex_color[1:]}.png"))

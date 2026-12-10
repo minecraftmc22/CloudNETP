@@ -197,6 +197,10 @@ def main() -> int:
             page.wait_for_selector("[data-tab]", timeout=25000)
             check("落到站内 #/admin", page.url.endswith("#/admin"), page.url)
             check("后台页签已渲染", page.locator("[data-tab]").count() > 0)
+            nav_display = page.eval_on_selector("#nav", "el => getComputedStyle(el).display")
+            check("单端口保留全局导航", nav_display != "none", nav_display)
+            check("分类栏竖排 11 项", page.locator(".admin-nav [data-tab]").count() >= 11)
+            page.screenshot(path=str(OUT / "entry_admin_site.png"))
 
             # 头像菜单里的「管理后台」也应能进（单端口走站内 hash）
             page.evaluate("location.hash = '#/files'")

@@ -211,10 +211,17 @@ def main() -> int:
             actx, apage = new_page(admin_cookie, f"{back}/")
             apage.wait_for_selector("[data-tab]", timeout=25000)
             check("后台端口直接落在 #/admin", apage.url.endswith("#/admin"), apage.url)
-            nav_routes = apage.eval_on_selector_all(
-                "#nav [data-route]", "els => els.map(e => e.dataset.route)"
+            nav_display = apage.eval_on_selector("#nav", "el => getComputedStyle(el).display")
+            check("后台全局导航已隐藏", nav_display == "none", nav_display)
+            tab_count = apage.locator(".admin-nav [data-tab]").count()
+            check("后台分类栏齐全", tab_count >= 11, str(tab_count))
+            first = apage.locator(".admin-nav [data-tab]").nth(0).bounding_box()
+            second = apage.locator(".admin-nav [data-tab]").nth(1).bounding_box()
+            check(
+                "分类栏竖排（第二项在第一项下方）",
+                bool(first and second and second["y"] >= first["y"] + first["height"] - 1),
+                f"{first} / {second}",
             )
-            check("后台导航只剩管理后台", nav_routes == ["admin"], str(nav_routes))
             apage.screenshot(path=str(OUT / "split_admin_site.png"))
             actx.close()
 

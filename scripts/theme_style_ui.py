@@ -243,11 +243,11 @@ try:
     # ---------- 管理后台：默认外观卡 ----------
     send("Page.navigate", url=f"{BASE}/#/admin")
     for _ in range(50):
-        if js("!!document.querySelector('.admin-tabs .segmented')"):
+        if js("!!document.querySelector('.admin-nav')"):
             break
         time.sleep(0.3)
     js("""(() => {
-      const b = [...document.querySelectorAll('.admin-tabs .segmented__btn')]
+      const b = [...document.querySelectorAll('.admin-nav__btn')]
         .find(x => x.dataset.tab === 'settings');
       if (b) b.click();
       return true;

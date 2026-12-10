@@ -615,42 +615,24 @@ export function renderAdmin(root, { tab } = {}) {
         <svg class="icon"><use href="#i-refresh"/></svg>
       </button>
     </div>
-    <div class="admin-tabs">
-      <div class="segmented" data-tabs>
-        <div class="segmented__thumb" data-thumb></div>
-        ${TABS.map(
-          (tab) =>
-            H`<button class="segmented__btn ${tab.id === state.tab ? "is-active" : ""}" type="button" data-tab="${tab.id}">
-               <svg class="icon"><use href="#${tab.icon}"/></svg>${t(tab.label)}
-             </button>`
-        ).join("")}
-      </div>
-    </div>
-    <div class="view-body admin-body" data-panel></div>`;
+    <div class="admin-layout">
+      <aside class="admin-side">
+        <nav class="admin-nav" data-tabs aria-label="${t("管理后台")}">
+          ${TABS.map(
+            (item) =>
+              H`<button class="admin-nav__btn ${item.id === state.tab ? "is-active" : ""}" type="button" data-tab="${item.id}">
+                 <svg class="icon"><use href="#${item.icon}"/></svg><span>${t(item.label)}</span>
+               </button>`
+          ).join("")}
+        </nav>
+      </aside>
+      <div class="view-body admin-body" data-panel></div>
+    </div>`;
 
   const panel = root.querySelector("[data-panel]");
   const subEl = root.querySelector("[data-sub]");
-  const seg = root.querySelector("[data-tabs]");
-  const tabsWrap = root.querySelector(".admin-tabs");
-  const thumb = root.querySelector("[data-thumb]");
-  const segBtns = [...seg.querySelectorAll("[data-tab]")];
-
-  function layoutThumb() {
-    const active = segBtns.find((b) => b.classList.contains("is-active"));
-    if (!active) return;
-    // 基准取滑块自己的布局左缘：不同主题风格 / 页面里 CSS left 不一定是 3px
-    thumb.style.width = `${active.offsetWidth}px`;
-    thumb.style.transform = `translateX(${active.offsetLeft - thumb.offsetLeft}px)`;
-  }
-
-  /* 手机上一行放不下 9 个页签，页签条是横向滚动的：
-     两侧还有没有内容决定要不要加渐隐蒙版，否则用户不知道右边还有页签 */
-  function syncTabScroll() {
-    const max = tabsWrap.scrollWidth - tabsWrap.clientWidth;
-    tabsWrap.classList.toggle("is-scrolled", max > 1 && tabsWrap.scrollLeft > 1);
-    tabsWrap.classList.toggle("is-more", max > 1 && tabsWrap.scrollLeft < max - 1);
-  }
-  tabsWrap.addEventListener("scroll", syncTabScroll, { passive: true });
+  const nav = root.querySelector("[data-tabs]");
+  const navBtns = [...nav.querySelectorAll("[data-tab]")];
 
   function setSub(text) {
     subEl.textContent = text;
@@ -4623,16 +4605,17 @@ export function renderAdmin(root, { tab } = {}) {
     // 给面板留个页签标记：设置页的卡片要按阅读宽度收窄（见 admin.css 的 [data-tab="settings"]），
     // 只在系统设置这一页生效，用户/日志那些表格仍旧铺满
     panel.dataset.tab = name;
-    segBtns.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.tab === name));
-    window.requestAnimationFrame(() => {
-      layoutThumb();
-      syncTabScroll();
-      // 页签条可横向滚动时，把刚选中的页签带进视野（窄屏上常常点不到右边几个）
-      const active = segBtns.find((btn) => btn.dataset.tab === name);
-      if (active && tabsWrap.scrollWidth > tabsWrap.clientWidth + 1) {
-        active.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
-      }
-    });
+    navBtns.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.tab === name));
+    // 窄屏分类栏是横向滚动的：把刚选中的项带到中间，保证整块可见
+    // （nearest 会被容器左右 padding 卡住，边缘还差几像素）
+    const active = navBtns.find((btn) => btn.dataset.tab === name);
+    const side = nav.parentElement;
+    if (active && side && (side.scrollWidth > side.clientWidth + 1 || side.scrollHeight > side.clientHeight + 1)) {
+      active.scrollIntoView({
+        block: "nearest",
+        inline: side.scrollWidth > side.clientWidth + 1 ? "center" : "nearest",
+      });
+    }
     if (name === "overview") showOverview();
     else if (name === "users") showUsers();
     else if (name === "reports") showReports();
@@ -4646,13 +4629,11 @@ export function renderAdmin(root, { tab } = {}) {
     else showSettings();
   }
 
-  segBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+  navBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
   root.querySelector('[data-act="refresh"]').addEventListener("click", () => {
     state.actions = null;
     switchTab(state.tab);
   });
 
-  // 窗口尺寸变化时 app.js 的全局 resize 监听会重排 segmented 滑块，这里不必重复挂
-  window.requestAnimationFrame(layoutThumb);
   switchTab(state.tab);
 }

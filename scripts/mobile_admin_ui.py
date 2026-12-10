@@ -152,11 +152,11 @@ def main() -> None:
             f"后台概览未横向溢出（innerWidth={info['iw']} scrollWidth={info['sw']}）",
         )
 
-        # 2) 页签：文字不能被压到溢出按钮（等分压缩时「举报审核」会叠在一起）
+        # 2) 分类栏：窄屏从左侧竖排变成顶部横向滚动条，文字不能被压窄
         tabs = js(
             """
             (() => {
-              const btns = [...document.querySelectorAll('.admin-tabs [data-tab]')];
+              const btns = [...document.querySelectorAll('.admin-nav [data-tab]')];
               const clipped = btns.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent.trim());
               const overlap = [];
               for (let i = 1; i < btns.length; i += 1) {
@@ -164,41 +164,44 @@ def main() -> None:
                   overlap.push(btns[i].textContent.trim());
                 }
               }
-              const wrap = document.querySelector('.admin-tabs');
+              const wrap = document.querySelector('.admin-side');
+              const horizontal = btns.length > 1
+                && Math.abs(btns[0].getBoundingClientRect().top - btns[1].getBoundingClientRect().top) <= 2;
               return {
                 n: btns.length,
                 clipped,
                 overlap,
+                horizontal,
                 scrollable: wrap.scrollWidth > wrap.clientWidth + 1,
-                thumbVisible: (() => {
-                  const t = document.querySelector('.segmented__thumb');
-                  return !!t && t.getBoundingClientRect().width > 10;
-                })(),
               };
             })()
             """
         )
-        check(tabs["n"] >= 10, f"后台页签齐全（{tabs['n']} 个）")
-        check(not tabs["clipped"], f"页签文字未被压窄（{tabs['clipped']}）")
-        check(not tabs["overlap"], f"页签互不重叠（{tabs['overlap']}）")
-        check(tabs["scrollable"], "页签条可横向滚动（窄屏放不下时）")
-        check(tabs["thumbVisible"], "页签滑块仍然可见")
+        check(tabs["n"] >= 10, f"后台分类齐全（{tabs['n']} 个）")
+        check(not tabs["clipped"], f"分类文字未被压窄（{tabs['clipped']}）")
+        check(not tabs["overlap"], f"分类互不重叠（{tabs['overlap']}）")
+        check(tabs["horizontal"], "窄屏分类栏改为横排")
+        check(tabs["scrollable"], "分类栏可横向滚动（窄屏放不下时）")
 
-        # 3) 页签切换后当前项要滚进视野
+        # 3) 切换分类后当前项要滚进视野（smooth 滚动在无头里慢一点，轮询等它落定）
         js("document.querySelector('[data-tab=\"settings\"]').click()")
-        time.sleep(1.2)
-        in_view = js(
-            """
-            (() => {
-              const b = document.querySelector('[data-tab="settings"]');
-              const w = document.querySelector('.admin-tabs');
-              const rb = b.getBoundingClientRect();
-              const rw = w.getBoundingClientRect();
-              return rb.left >= rw.left - 1 && rb.right <= rw.right + 1;
-            })()
-            """
-        )
-        check(in_view, "切到「系统设置」后页签自动滚进视野")
+        in_view = False
+        for _ in range(20):
+            time.sleep(0.15)
+            in_view = js(
+                """
+                (() => {
+                  const b = document.querySelector('[data-tab="settings"]');
+                  const w = document.querySelector('.admin-side');
+                  const rb = b.getBoundingClientRect();
+                  const rw = w.getBoundingClientRect();
+                  return rb.left >= rw.left - 1 && rb.right <= rw.right + 1;
+                })()
+                """
+            )
+            if in_view:
+                break
+        check(in_view, "切到「系统设置」后分类自动滚进视野")
 
         # 4) 用户行：配额与状态不能整块消失
         js("document.querySelector('[data-tab=\"users\"]').click()")

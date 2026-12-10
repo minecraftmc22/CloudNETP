@@ -281,7 +281,7 @@ export async function openGroupPanel(convId, { onChanged, onInvite } = {}) {
   }
 
   /* 页签滑块：paint() 每次都重建 DOM，量出来的 left/width 跟着失效，得重新摆一次。
-     做法和后台 .admin-tabs 一样——宽度取当前页签，水平位移 = 页签左边减掉槽的 3px 内边距。 */
+     做法和设置页 .settings-tabs 一样——宽度取当前页签，水平位移 = 页签左边减掉槽的 3px 内边距。 */
   function layoutThumb() {
     const seg = backdrop.querySelector(".group-tabs");
     const thumb = seg?.querySelector("[data-group-thumb]");

@@ -615,7 +615,7 @@ def main() -> None:
 
             # 7. 管理后台
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
-            page.wait_for_selector(".admin-tabs", timeout=20000)
+            page.wait_for_selector(".admin-nav", timeout=20000)
             page.wait_for_timeout(1600)
             shot(page, "admin")
             ctx.close()

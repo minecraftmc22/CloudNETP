@@ -688,6 +688,20 @@ h1, h2, h3, h4, p {
 :root[data-style="material"] .nav-item .icon {
   opacity: 1;
 }
+/* 后台分类栏沿用同一套导航语言（窄屏横排由 mobile.css 接管，别把 48px 带过去） */
+@media (min-width: 861px) {
+  :root[data-style="material"] .admin-nav__btn {
+    height: 48px;
+    padding: 0 14px;
+    border-radius: var(--radius-pill);
+  }
+  :root[data-style="material"] .admin-nav__btn.is-active {
+    background-color: color-mix(in srgb, var(--accent-user) 16%, transparent);
+  }
+  :root[data-style="material"] .admin-nav__btn.is-active::before {
+    content: none;
+  }
+}
 :root[data-style="material"] .nav__storage {
   border-radius: var(--radius-m);
   border: none;
@@ -783,6 +797,21 @@ h1, h2, h3, h4, p {
 :root[data-style="emil"] .nav-item::before,
 :root[data-style="emil"] .app-body[data-nav="collapsed"] .nav-item::before {
   content: none;
+}
+@media (min-width: 861px) {
+  :root[data-style="emil"] .admin-nav__btn {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-m);
+  }
+  :root[data-style="emil"] .admin-nav__btn.is-active {
+    background-color: var(--fill-subtle);
+    background-image: none;
+    box-shadow: inset 0 0 0 1px var(--stroke);
+  }
+  :root[data-style="emil"] .admin-nav__btn.is-active::before {
+    content: none;
+  }
 }
 :root[data-style="emil"] .nav__group {
   font-size: calc(10px * var(--font-scale));

@@ -630,10 +630,6 @@
     flex: 1 1 140px;
     width: auto;
   }
-  .admin-tabs {
-    gap: 2px;
-    padding: 0 12px 8px;
-  }
   .admin-card__head {
     padding: 12px 14px 8px;
   }
@@ -943,46 +939,65 @@
 }
 
 /* ------------------------------------------------------------
-   后台页签：9 个页签在 390px 上不可能等分塞下
-   ------------------------------------------------------------
-   admin.css 的 ≤560px 规则会把它们压成等宽列，「举报审核」「申诉审核」
-   直接叠在一起、「系统设置」只剩半个字。手机上改成「按内容宽度 + 横向
-   滚动」，两端加渐隐提示还能继续滑。 */
+   后台分类栏：再窄一些把图标收掉，只留文字，横向滚动条放得下更多项
+   ------------------------------------------------------------ */
 @media (max-width: 560px) {
-  .admin-tabs {
+  .admin-nav__btn {
     gap: 0;
-    /* 右侧不留白：最后那截页签被切掉一点，本身就是「可以滑」的提示 */
-    padding: 0 0 8px 12px;
-    /* 页签条是 flex 子项，默认 min-width:auto = max-content，
-       不显式压住会把整个视图撑到 600px 宽（页面能左右拖） */
+  }
+  .admin-nav__btn .icon {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------
+   后台分类栏：窄屏从左侧竖排改成顶部横向滚动条
+   ------------------------------------------------------------
+   11 个分类在 390px 上不可能塞下；横向滚动 + scroll-snap 比
+   压成等分列更好点。≤860 就切，给内容区让出 188px。 */
+@media (max-width: 860px) {
+  .admin-layout {
+    flex-direction: column;
+    gap: 8px;
     min-width: 0;
+  }
+  .admin-side {
+    flex: none;
     width: 100%;
+    padding: 0 12px;
     overflow-x: auto;
+    overflow-y: hidden;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
     scroll-snap-type: x proximity;
   }
-  .admin-tabs::-webkit-scrollbar {
+  .admin-side::-webkit-scrollbar {
     display: none;
   }
-  .admin-tabs .segmented {
-    flex: 0 0 auto;
-    width: auto;
-    min-width: 0;
-    grid-auto-columns: max-content;
-    padding-right: 6px;
+  .admin-nav {
+    flex-direction: row;
+    width: max-content;
+    padding: 0 0 8px;
+    gap: 2px;
   }
-  .admin-tabs .segmented__btn {
+  .admin-nav__btn {
+    width: auto;
+    height: 32px;
     padding: 0 11px;
-    gap: 0;
+    gap: 6px;
     font-size: calc(12.5px * var(--font-scale));
-    white-space: nowrap;
     scroll-snap-align: center;
   }
-  .admin-tabs .segmented__btn .icon {
+  /* 横排时左侧竖条没有意义，选中态靠底色 */
+  .admin-nav__btn.is-active::before {
     display: none;
   }
-  /* 两端渐隐的通用规则已提到 admin.css 的 .admin-tabs 基础样式里 */
+  .admin-layout > .admin-body {
+    width: 100%;
+    min-width: 0;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
 }
 
 /* ------------------------------------------------------------
@@ -991,14 +1006,6 @@
    原来只是把几列 display:none 掉：举报行最惨 —— 操作按钮那一列正好被
    藏起来，窄屏上根本没法通过/驳回。所以举报行在 ≤860 就换成卡片式。 */
 @media (max-width: 860px) {
-  /* 页签条是 flex 子项，min-width 默认 auto = max-content：
-     页签比屏幕宽时会把整个视图撑开（页面能左右拖）。
-     601–860px 这一段也放不下 9 个页签，所以约束要一直给到这里。 */
-  .admin-tabs {
-    min-width: 0;
-    width: 100%;
-  }
-
   /* 表头是给多列表格用的，卡片式布局下一行放不下也读不懂 */
   .admin-table .admin-row--head {
     display: none;

@@ -63,6 +63,8 @@ const ADMIN_EDITION = Boolean(window.__CLOUDNETP_ADMIN__);
 const NO_ADMIN = Boolean(window.__CLOUDNETP_NO_ADMIN__);
 // 分离部署时服务端注入的后台端口号：前端据此把「进管理后台」跳到同名主机的另一个端口
 const ADMIN_PORT = Number(window.__CLOUDNETP_ADMIN_PORT__) || 0;
+// 后台端口隐藏全局导航：只剩「管理后台」一项，和后台自己的分类栏重复（见 admin.css）
+if (ADMIN_EDITION) document.documentElement.dataset.adminEdition = "1";
 
 /** 管理员判定与服务端一致：role==1 或 isSuper */
 function isAdminUser(user) {

@@ -161,7 +161,7 @@ def main() -> None:
                 ("trash", "#/trash", ".view-head"),
                 ("quick", "#/quick", ".view-head"),
                 ("feedback", "#/feedback", ".view-head"),
-                ("admin", "#/admin", ".admin-tabs"),
+                ("admin", "#/admin", ".admin-nav"),
             ]:
                 page.goto(f"{base}/{route}", wait_until="domcontentloaded")
                 page.wait_for_selector(sel, timeout=15000)
@@ -172,7 +172,7 @@ def main() -> None:
                     """() => {
                         const out = [];
                         const pick = ['#nav', '.view-head', '.settings', '.empty', '.toolbar', '.titlebar',
-                                      '.admin-tabs', '.settings-card', '.admin-facts', '.stat-card',
+                                      '.admin-nav', '.settings-card', '.admin-facts', '.stat-card',
                                       '.admin-toolbar', '.admin-hint', '.admin-pager',
                                       '.about', '.share-page', '.quick-tabs', '.quick-gate',
                                       '.quick-card', '.quick-list', '.quick-warn'];
@@ -200,7 +200,7 @@ def main() -> None:
 
             # 管理后台的「系统设置」页最长（一整页卡片 + 数据库卡），单独进去截一张
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
-            page.wait_for_selector(".admin-tabs", timeout=15000)
+            page.wait_for_selector(".admin-nav", timeout=15000)
             page.click('[data-tab="settings"]')
             page.wait_for_selector('[data-card="db"]', timeout=15000)
             page.wait_for_timeout(800)

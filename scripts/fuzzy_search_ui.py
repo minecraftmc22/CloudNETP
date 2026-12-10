@@ -317,7 +317,7 @@ def main() -> int:
             # ---------------- D 管理后台 ----------------
             print("\n[D] 管理后台")
             page.goto(base + "/#/admin", wait_until="domcontentloaded")
-            page.wait_for_selector(".admin-tabs [data-tab]", timeout=25000)
+            page.wait_for_selector(".admin-nav [data-tab]", timeout=25000)
             page.locator('[data-tab="users"]').click()
             page.wait_for_selector(".admin-toolbar [data-search]", timeout=25000)
             user_search = page.locator(".admin-toolbar [data-search]")

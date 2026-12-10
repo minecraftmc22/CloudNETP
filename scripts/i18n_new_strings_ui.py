@@ -257,7 +257,7 @@ def main() -> int:
             # ---------------- B 后台 → 审计日志 ----------------
             print("\n[B] Admin → Audit log")
             page.goto(base + "/#/admin", wait_until="domcontentloaded")
-            page.wait_for_selector(".admin-tabs [data-tab]", timeout=25000)
+            page.wait_for_selector(".admin-nav [data-tab]", timeout=25000)
             page.locator('[data-tab="logs"]').click()
             page.wait_for_selector(".log-row", timeout=25000)
             page.wait_for_timeout(700)

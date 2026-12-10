@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
-"""英文界面下管理后台页签错位复现 + 修复验证。
+"""英文界面下管理后台分类栏（左侧竖排）的排版回归。
+
 用法：python scripts/admin_tabs_en_ui.py <port>
+      （需要一个已启动的实例；脚本自己从当前库签管理员会话）
 """
 import base64
 import json
@@ -93,33 +95,43 @@ def launch_cdp(port, token, width=1280, height=900, mobile=False):
 
 
 STATE = """(() => {
-  const wrap = document.querySelector('.admin-tabs');
-  const seg = wrap && wrap.querySelector('.segmented');
-  if (!seg) return null;
-  const segR = seg.getBoundingClientRect();
-  const btns = [...seg.querySelectorAll('.segmented__btn')].map(b => {
+  const side = document.querySelector('.admin-side');
+  const nav = document.querySelector('.admin-nav');
+  if (!side || !nav) return null;
+  const sr = side.getBoundingClientRect();
+  const btns = [...nav.querySelectorAll('.admin-nav__btn')].map(b => {
     const r = b.getBoundingClientRect();
-    return { id: b.dataset.tab, w: Math.round(r.width), x: Math.round(r.x), right: Math.round(r.right) };
+    return {
+      id: b.dataset.tab,
+      w: Math.round(r.width), h: Math.round(r.height),
+      x: Math.round(r.x), y: Math.round(r.y),
+      right: Math.round(r.right), bottom: Math.round(r.bottom),
+      clipped: b.scrollWidth > b.clientWidth + 1,
+    };
   });
-  const thumb = seg.querySelector('.segmented__thumb');
-  const tr = thumb.getBoundingClientRect();
-  const active = seg.querySelector('.segmented__btn.is-active');
-  const ar = active.getBoundingClientRect();
+  const active = nav.querySelector('.admin-nav__btn.is-active');
+  const ar = active ? active.getBoundingClientRect() : null;
   return {
-    segW: Math.round(segR.width),
-    segRight: Math.round(segR.right),
-    wrapRight: Math.round(wrap.getBoundingClientRect().right),
-    scrollable: wrap.scrollWidth > wrap.clientWidth + 1,
-    isMore: wrap.classList.contains('is-more'),
+    sideW: Math.round(sr.width),
+    sideLeft: Math.round(sr.left),
+    sideRight: Math.round(sr.right),
+    horizontal: btns.length > 1 && Math.abs(btns[0].y - btns[1].y) <= 2,
+    scrollX: side.scrollWidth > side.clientWidth + 1,
+    scrollY: side.scrollHeight > side.clientHeight + 1,
     inner: innerWidth,
     bodyScrollW: document.body.scrollWidth,
     overflow: document.body.scrollWidth - innerWidth,
     btns,
-    thumbOver: Math.round(tr.right - ar.right),
-    thumbLeft: Math.round(tr.left - ar.left),
+    clipped: btns.filter(b => b.clipped).map(b => b.id),
+    active: active ? { id: active.dataset.tab, left: Math.round(ar.left), right: Math.round(ar.right) } : null,
     lang: localStorage.getItem('cloudnetp.lang'),
   };
 })()"""
+
+
+def cards_inside(st):
+    return [b["id"] for b in st["btns"] if b["x"] < st["sideLeft"] - 1 or b["right"] > st["sideRight"] + 1]
+
 
 try:
     proc, ws, send, js, shot = launch_cdp(9481, admin_token)
@@ -141,42 +153,41 @@ try:
     time.sleep(1.5)
     print("lang:", js("localStorage.getItem('cloudnetp.lang')"))
 
-    # 桌面端后台页签
+    # 桌面端：左侧竖排
     send("Page.navigate", url=f"{BASE}/#/admin")
     for _ in range(50):
-        if js("!!document.querySelector('.admin-tabs .segmented')"):
+        if js("!!document.querySelector('.admin-nav')"):
             break
         time.sleep(0.3)
     time.sleep(1.0)
     st = js(STATE)
     print("DESKTOP", json.dumps(st, ensure_ascii=False)[:500])
     check("英文已生效", st and st["lang"] == "en-US", st and st["lang"])
-    check("桌面页签无横向溢出", st["overflow"] <= 0, f"overflow={st['overflow']}")
-    # 装不下时必须可横向滚动且右端有渐隐提示（is-more），不该静默裁掉
-    check("桌面页签可容纳或可滚动渐隐",
-          st["segRight"] <= st["wrapRight"] + 1 or (st["scrollable"] and st["isMore"]),
-          f"segRight={st['segRight']} wrapRight={st['wrapRight']} scrollable={st['scrollable']} isMore={st['isMore']}")
-    check("滑块与激活项对齐", abs(st["thumbOver"]) <= 2 and abs(st["thumbLeft"]) <= 2,
-          f"left={st['thumbLeft']} right={st['thumbOver']}")
+    check("桌面分类栏无页面级横向溢出", st["overflow"] <= 0, f"overflow={st['overflow']}")
+    check("桌面为竖排", st["horizontal"] is False, str(st["horizontal"]))
+    check("英文标签未被裁切", st["clipped"] == [], str(st["clipped"]))
+    check("分类项都在侧栏内", cards_inside(st) == [], str(cards_inside(st)))
+    check("有选中项", bool(st["active"]), str(st["active"]))
     shot("en_tabs_desktop.png")
 
-    # 逐个页签点击，滑块跟随
+    # 逐个分类点击：选中态跟随、侧栏宽度不抖
     follow = js("""(async () => {
-      const btns = [...document.querySelectorAll('.admin-tabs .segmented__btn')];
+      const side = document.querySelector('.admin-side');
+      const btns = [...document.querySelectorAll('.admin-nav__btn')];
       const bad = [];
+      const baseW = side.getBoundingClientRect().width;
       for (const b of btns) {
         b.click();
-        await new Promise(r => setTimeout(r, 450));
-        const seg = document.querySelector('.admin-tabs .segmented');
-        const t = seg.querySelector('.segmented__thumb').getBoundingClientRect();
-        const a = seg.querySelector('.segmented__btn.is-active').getBoundingClientRect();
-        if (Math.abs(t.left - a.left) > 2 || Math.abs(t.width - a.width) > 2) bad.push(b.dataset.tab);
+        await new Promise(r => setTimeout(r, 300));
+        const active = document.querySelector('.admin-nav__btn.is-active');
+        if (!active || active.dataset.tab !== b.dataset.tab) bad.push(b.dataset.tab);
+        if (Math.abs(side.getBoundingClientRect().width - baseW) > 2) bad.push('width:' + b.dataset.tab);
       }
       return bad;
     })()""")
-    check("滑块逐页签跟随", follow == [], follow)
+    check("选中态逐项跟随且侧栏不抖", follow == [], follow)
 
-    # 平板宽度（861~1180 之间等分规则之外）与手机宽度
+    # 平板 / 手机 / 窄屏：≤860 变成横向滚动条
     for w, h, name in ((1024, 800, "tablet"), (390, 844, "mobile"), (360, 780, "narrow")):
         send("Emulation.setDeviceMetricsOverride", width=w, height=h,
              deviceScaleFactor=2, mobile=w <= 600)
@@ -184,15 +195,16 @@ try:
         time.sleep(1.6)
         st = js(STATE)
         print(name.upper(), json.dumps(st, ensure_ascii=False)[:400])
-        check(f"{name} 页签无页面级溢出", st["overflow"] <= 0, f"overflow={st['overflow']}")
-        bad = [b["id"] for b in st["btns"]]
-        check(f"{name} 滑块对齐", abs(st["thumbOver"]) <= 2 and abs(st["thumbLeft"]) <= 2,
-              f"left={st['thumbLeft']} right={st['thumbOver']}")
+        check(f"{name} 无页面级溢出", st["overflow"] <= 0, f"overflow={st['overflow']}")
+        check(f"{name} 标签未被裁切", st["clipped"] == [], str(st["clipped"]))
+        if w <= 860:
+            check(f"{name} 分类栏为横排", st["horizontal"] is True, str(st["horizontal"]))
+            check(f"{name} 分类栏可横向滚动", st["scrollX"] is True, str(st["scrollX"]))
+        else:
+            check(f"{name} 分类栏为竖排", st["horizontal"] is False, str(st["horizontal"]))
         shot(f"en_tabs_{name}.png")
 
-    # 切回中文确认桌面端没有回归（中文 4 字标签应能整个放下）。
-    # 语言优先级是 账号设置 > localStorage，前面点过 English 已存到账号上，
-    # 这里直接把账号偏好清掉再reload，光改 localStorage 会被服务端盖回去。
+    # 切回中文确认桌面端没有回归
     send("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
     js("""(async () => {
       await fetch('/api/me/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
@@ -204,16 +216,15 @@ try:
     time.sleep(1.5)
     send("Page.navigate", url=f"{BASE}/#/admin")
     for _ in range(50):
-        if js("!!document.querySelector('.admin-tabs .segmented')"):
+        if js("!!document.querySelector('.admin-nav')"):
             break
         time.sleep(0.3)
     time.sleep(1.0)
     st = js(STATE)
     check("已切回中文", st["lang"] == "zh-CN", st["lang"])
-    check("中文桌签无横向溢出", st["overflow"] <= 0, f"overflow={st['overflow']}")
-    check("中文桌签能整个放下", st["segRight"] <= st["wrapRight"] + 1,
-          f"segRight={st['segRight']} wrapRight={st['wrapRight']}")
-    check("中文滑块对齐", abs(st["thumbOver"]) <= 2 and abs(st["thumbLeft"]) <= 2)
+    check("中文分类栏无页面级溢出", st["overflow"] <= 0, f"overflow={st['overflow']}")
+    check("中文标签未被裁切", st["clipped"] == [], str(st["clipped"]))
+    check("中文分类栏为竖排", st["horizontal"] is False, str(st["horizontal"]))
     shot("zh_tabs_desktop.png")
 
     ws.close()

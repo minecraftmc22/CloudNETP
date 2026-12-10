@@ -2,52 +2,98 @@
    管理后台：概览 / 用户 / 审计日志 / 系统设置
    ============================================================ */
 
-.admin-tabs {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  padding: 0 var(--sp-5) var(--sp-3);
-  flex: none;
-  /* 页签宽度跟内容走（英文标签比中文长得多，等分列会被最长项拉平撑爆整条），
-     放不下就横向滚动，两端渐隐提示（is-scrolled/is-more 由 admin.js 切） */
-  min-width: 0;
-  overflow-x: auto;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-}
-.admin-tabs::-webkit-scrollbar {
+/* 后台端口：全局导航只剩「管理后台」一项，和下面的分类栏重复，直接让位。
+   单端口部署不隐藏（网盘导航还要用），后台分类栏作为二级导航。 */
+:root[data-admin-edition="1"] .nav,
+:root[data-admin-edition="1"] #nav-toggle {
   display: none;
 }
-.admin-tabs .segmented {
-  width: auto;
-  /* 容器被压缩时 grid 列会变窄、按钮文字折行并溢出药丸，索性禁止收缩，交给横向滚动 */
+:root[data-admin-edition="1"] .app-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 分类栏：左侧竖排（窄屏在 mobile.css 里改成横向滚动条）。
+   放在 view-head 下面、和内容区并排，滚动各自独立。 */
+.admin-layout {
+  display: flex;
+  gap: var(--sp-4);
+  flex: 1;
+  min-height: 0;
+}
+.admin-side {
   flex: none;
-  grid-auto-columns: max-content;
-  min-width: 0;
+  width: 188px;
+  min-height: 0;
+  padding: 0 0 var(--sp-5) var(--sp-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
 }
-.admin-tabs .segmented__btn {
-  padding: 0 11px;
-  gap: 6px;
+.admin-side::-webkit-scrollbar {
+  display: none;
+}
+.admin-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+.admin-nav__btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 38px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: calc(13px * var(--font-scale));
+  text-align: left;
   white-space: nowrap;
-  scroll-snap-align: center;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
-.admin-tabs .segmented__btn .icon {
-  width: 14px;
-  height: 14px;
+.admin-nav__btn .icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
 }
-/* 左边还有内容时淡出左端，滚到头就取消右端渐隐（由 admin.js 切 class）；
-   英文标签很长，桌面放不下时同样要滑，蒙版不限于窄屏 */
-.admin-tabs.is-scrolled {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px);
-  mask-image: linear-gradient(to right, transparent, #000 18px);
+.admin-nav__btn:hover {
+  background: var(--fill-hover);
+  color: var(--text-1);
 }
-.admin-tabs.is-scrolled.is-more {
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 22px), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 22px), transparent);
+.admin-nav__btn.is-active {
+  background-color: color-mix(in srgb, var(--accent-user) 14%, var(--layer-3));
+  background-image: var(--accent-tint);
+  color: var(--accent);
+  font-weight: 600;
 }
-.admin-tabs.is-more:not(.is-scrolled) {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+/* 选中项左侧竖条：和全局导航的 is-active 指示条同一个语言 */
+.admin-nav__btn.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.admin-nav__btn:focus-visible {
+  outline: none;
+  box-shadow: var(--glow);
+}
+
+/* 内容区：左边距交给分类栏，右/下沿用 .view-body 的默认内边距 */
+.admin-layout > .admin-body {
+  flex: 1;
+  min-width: 0;
+  padding-left: 0;
 }
 
 .admin-body {
@@ -803,9 +849,6 @@
 }
 
 @media (max-width: 860px) {
-  .admin-tabs {
-    padding: 0 var(--sp-3) var(--sp-2);
-  }
   .stat-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -833,23 +876,12 @@
   }
 }
 
-/* 手机：页签「按内容宽 + 横向滚动」的完整规则在 mobile.css（两端渐隐、
-   隐藏图标、scroll-snap），这里不再等分——英文标签会把窄列挤爆 */
+/* 窄屏分类栏改成横向滚动条的完整规则在 mobile.css（≤860px），这里不再管页签布局 */
 
 /* 事实列表在手机上一列到底：两列会把「未运行」「不周期镜像」挤成省略号 */
 @media (max-width: 640px) {
   .admin-facts {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* 再窄一些，图标 + 四个字挤在等分列里贴边，去掉图标 */
-@media (max-width: 520px) {
-  .admin-tabs .segmented__btn {
-    gap: 0;
-  }
-  .admin-tabs .segmented__btn .icon {
-    display: none;
   }
 }
 
