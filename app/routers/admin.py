@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy.orm import Session
 
 from .. import admin_service as admin
+from .. import admin_entry
 from .. import ai_defaults
 from .. import ban_service
 from .. import chat_service as chat_svc
@@ -51,6 +52,7 @@ from ..schemas import (
     AdminOAuthIn,
     AdminOrphanGcIn,
     AdminQuickCleanupIn,
+    AdminSecurityIn,
     ChatReportHandleIn,
     AdminLyricsTestIn,
     AdminSettingsIn,
@@ -360,6 +362,30 @@ def update_settings(
     log_action(db, "admin_settings_update", me.id, patch, request)
     db.commit()
     return {"settings": admin.settings_payload(db)}
+
+
+# --------------------------------------------------------------------------- #
+# 安全入口：自定义后台路径（分离部署时生效）
+# --------------------------------------------------------------------------- #
+@router.get("/security")
+def get_security(db: DbSession, me: AdminUser) -> dict:
+    return {"entry": admin_entry.snapshot(db, can_edit=me.is_super)}
+
+
+@router.put("/security")
+def update_security(
+    payload: AdminSecurityIn, request: Request, db: DbSession, me: AdminUser
+) -> dict:
+    check_origin(request)
+    if not me.is_super:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能修改安全入口")
+    try:
+        path = admin_entry.save(db, payload.path)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    log_action(db, "admin_security_entry", me.id, {"path": path}, request)
+    db.commit()
+    return {"entry": admin_entry.snapshot(db, can_edit=True)}
 
 
 # --------------------------------------------------------------------------- #

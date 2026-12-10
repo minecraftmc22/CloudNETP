@@ -180,6 +180,8 @@ def main() -> None:
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
             page.wait_for_selector("[data-tab='settings']", timeout=20000)
             page.click("[data-tab='settings']")
+            page.wait_for_selector('.admin-subtab[data-settings-section="system"]', timeout=20000)
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector("[data-card='netease'] [data-ng-act='login']", timeout=20000)
 
             card = page.locator("[data-card='netease']")
@@ -274,6 +276,8 @@ def main() -> None:
             page.reload(wait_until="domcontentloaded")
             page.wait_for_selector("[data-tab='settings']", timeout=20000)
             page.click("[data-tab='settings']")
+            page.wait_for_selector('.admin-subtab[data-settings-section="system"]', timeout=20000)
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector("[data-card='netease']", timeout=20000)
             en_text = page.inner_text("[data-card='netease']")
             check("英文卡片已翻译", "Not connected" in en_text, en_text.splitlines()[:2])

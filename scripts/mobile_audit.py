@@ -287,16 +287,26 @@ def main() -> None:
                     time.sleep(2.2)
                     ses.shot(f"1{i}_admin_{tab}.png")
                     ses.report(f"admin/{tab}")
-                    if tab == "reports":
-                        # 顺手看一眼手机上的底部抽屉详情
-                        ses.js("document.querySelector('.admin-row--report[data-id]')?.click()")
-                        time.sleep(1.8)
-                        ses.shot("1i_admin_report_detail.png")
-                        ses.report("admin/举报详情弹层")
-                        ses.js(
-                            "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"
-                        )
-                        time.sleep(0.9)
+                    if tab == "audit":
+                        # 审核页的四个子页签各自截一张；举报详情单独看一眼
+                        for sub in ("reports", "chat", "appeals", "ai"):
+                            ses.js(
+                                f"document.querySelector('[data-audit-section=\"{sub}\"]')?.click()"
+                            )
+                            time.sleep(2.0)
+                            ses.shot(f"1{i}_admin_audit_{sub}.png")
+                            ses.report(f"admin/audit/{sub}")
+                            if sub == "reports":
+                                ses.js(
+                                    "document.querySelector('.admin-row--report[data-id]')?.click()"
+                                )
+                                time.sleep(1.8)
+                                ses.shot("1i_admin_report_detail.png")
+                                ses.report("admin/举报详情弹层")
+                                ses.js(
+                                    "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"
+                                )
+                                time.sleep(0.9)
                 except Exception as exc:  # noqa: BLE001
                     print(f"\n!! admin/{tab} 失败：{exc}（重启会话）")
                     try:

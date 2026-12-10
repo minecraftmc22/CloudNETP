@@ -199,7 +199,7 @@ def main() -> int:
             check("后台页签已渲染", page.locator("[data-tab]").count() > 0)
             nav_display = page.eval_on_selector("#nav", "el => getComputedStyle(el).display")
             check("单端口保留全局导航", nav_display != "none", nav_display)
-            check("分类栏竖排 11 项", page.locator(".admin-nav [data-tab]").count() >= 11)
+            check("分类栏竖排 9 项", page.locator(".admin-nav [data-tab]").count() >= 9)
             page.screenshot(path=str(OUT / "entry_admin_site.png"))
 
             # 头像菜单里的「管理后台」也应能进（单端口走站内 hash）
@@ -210,6 +210,46 @@ def main() -> int:
             page.locator(".popover .menu-item", has_text="管理后台").click()
             page.wait_for_selector("[data-tab]", timeout=15000)
             check("用户菜单的管理后台入口可用", page.url.endswith("#/admin"), page.url)
+
+            print("\n[C2] 系统设置二级标签")
+            page.click('[data-tab="settings"]')
+            page.wait_for_selector('.admin-subtab[data-settings-section="site"]', timeout=20000)
+            check("三个分组标签齐全", page.locator(".admin-subtab").count() == 3)
+            check("默认在「站点」组", page.locator('[data-card="site"]').is_visible())
+            check("「功能」组默认隐藏", page.locator('[data-card="limits"]').is_hidden())
+            check("「系统」组默认隐藏", page.locator('[data-card="ai"]').is_hidden())
+            page.click('.admin-subtab[data-settings-section="feature"]')
+            page.wait_for_timeout(300)
+            check("切「功能」显示配额卡", page.locator('[data-card="limits"]').is_visible())
+            check("切「功能」后站点卡隐藏", page.locator('[data-card="site"]').is_hidden())
+            page.click('.admin-subtab[data-settings-section="system"]')
+            page.wait_for_timeout(300)
+            check(
+                "切「系统」显示数据库 / AI 卡",
+                page.locator('[data-card="db"]').is_visible()
+                and page.locator('[data-card="ai"]').is_visible(),
+            )
+            check("切「系统」后功能卡隐藏", page.locator('[data-card="limits"]').is_hidden())
+            page.screenshot(path=str(OUT / "entry_admin_settings_system.png"))
+
+            print("\n[C3] 审核分组")
+            page.click('[data-tab="audit"]')
+            page.wait_for_selector('.admin-subtab[data-audit-section="reports"]', timeout=20000)
+            check("审核四个子页签", page.locator(".admin-subtab[data-audit-section]").count() == 4)
+            check(
+                "默认落在举报审核",
+                page.locator('[data-audit-section="reports"]').evaluate(
+                    "el => el.classList.contains('is-active')"
+                ),
+            )
+            page.click('.admin-subtab[data-audit-section="ai"]')
+            page.wait_for_selector("[data-ai-audit-card]", timeout=20000)
+            check("AI 审核配置卡可见", page.locator("[data-ai-audit-card]").is_visible())
+            check("AI 待审核队列可见", page.locator("[data-ai-audit-queue]").is_visible())
+            page.click('.admin-subtab[data-audit-section="reports"]')
+            page.wait_for_selector("[data-table]", timeout=20000)
+            check("切回举报审核渲染列表", page.locator("[data-table]").count() == 1)
+            page.screenshot(path=str(OUT / "entry_admin_audit.png"))
             ctx.close()
 
             print("\n[D] 普通账号不弹")

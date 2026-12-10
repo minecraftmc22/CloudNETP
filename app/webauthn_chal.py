@@ -59,6 +59,25 @@ def pop(kind: str, user_id: int, nonce: str) -> bytes | None:
     return item.value if item.expires_at > time.time() else None
 
 
+def put_key(kind: str, challenge: bytes) -> str:
+    """不绑定用户的 challenge：免密通行密钥登录时，断言前还不知道是谁。"""
+    nonce = secrets.token_urlsafe(12)
+    now = time.time()
+    with _lock:
+        _purge(now)
+        _items[f"{kind}|key|{nonce}"] = _Challenge(challenge, now + CHALLENGE_TTL)
+    return nonce
+
+
+def pop_key(kind: str, nonce: str) -> bytes | None:
+    key = f"{kind}|key|{(nonce or '').strip()}"
+    with _lock:
+        item = _items.pop(key, None)
+    if item is None:
+        return None
+    return item.value if item.expires_at > time.time() else None
+
+
 def reset() -> None:
     """清空（测试用）。"""
     with _lock:

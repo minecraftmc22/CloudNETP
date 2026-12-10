@@ -9,6 +9,7 @@ from fastapi import Request
 from sqlalchemy.orm import Session
 
 from .models import AuditLog, User, UserSetting, utcnow
+from . import admin_entry
 from .security import client_ip
 from .settings_store import get_flag, get_value
 
@@ -99,6 +100,10 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         "role": user.role,
         # 超级管理员：前端据此决定是否显示「成员权限」操作
         "isSuper": bool(user.is_super),
+        # 分离部署时后台的自定义入口路径（仅管理员可见；空 = 根路径）
+        "adminEntry": (
+            admin_entry.resolve(db) if (user.role == 1 or user.is_super) else None
+        ),
         "quotaBytes": user.quota_bytes,
         "usedBytes": user.used_bytes,
         "banned": bool(user.banned),

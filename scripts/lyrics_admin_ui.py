@@ -163,6 +163,8 @@ def main() -> None:
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
             page.wait_for_selector("[data-tab='settings']", timeout=20000)
             page.click("[data-tab='settings']")
+            page.wait_for_selector('.admin-subtab[data-settings-section="system"]', timeout=20000)
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector("[data-card='lyrics'] [data-lyr-save]", timeout=20000)
 
             card = page.locator("[data-card='lyrics']")
@@ -255,6 +257,8 @@ def main() -> None:
             page.reload(wait_until="domcontentloaded")
             page.wait_for_selector("[data-tab='settings']", timeout=20000)
             page.click("[data-tab='settings']")
+            page.wait_for_selector('.admin-subtab[data-settings-section="system"]', timeout=20000)
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector("[data-card='lyrics'] [data-lyr-save]", timeout=20000)
             text3 = page.inner_text("[data-card='lyrics']")
             key_ph3 = page.get_attribute("[data-lyr-key]", "placeholder")
@@ -275,6 +279,8 @@ def main() -> None:
             page.reload(wait_until="domcontentloaded")
             page.wait_for_selector("[data-tab='settings']", timeout=20000)
             page.click("[data-tab='settings']")
+            page.wait_for_selector('.admin-subtab[data-settings-section="system"]', timeout=20000)
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector("[data-card='lyrics'] [data-lyr-save]", timeout=20000)
             en_text = page.inner_text("[data-card='lyrics']")
             import re as _re

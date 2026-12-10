@@ -476,3 +476,26 @@ CREATE TABLE IF NOT EXISTS login_sessions (
   CONSTRAINT fk_lsession_user FOREIGN KEY (user_id)
     REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- AI 审核结果：每个对象只保留最新一次（target_type + target_id 唯一）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ai_audits (
+  id           BIGINT       NOT NULL AUTO_INCREMENT,
+  target_type  VARCHAR(8)   NOT NULL,
+  target_id    BIGINT       NOT NULL,
+  verdict      VARCHAR(12)  NOT NULL DEFAULT 'uncertain',
+  reason       TEXT         NOT NULL,
+  confidence   INT          NOT NULL DEFAULT 0,
+  model        VARCHAR(120) NOT NULL DEFAULT '',
+  raw          TEXT         NULL,
+  applied      TINYINT(1)   NOT NULL DEFAULT 0,
+  applied_at   DATETIME     NULL,
+  applied_by   BIGINT       NULL,
+  created_by   BIGINT       NULL,
+  created_at   DATETIME     NOT NULL,
+  updated_at   DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_ai_audit_target (target_type, target_id),
+  KEY idx_ai_audit_type (target_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

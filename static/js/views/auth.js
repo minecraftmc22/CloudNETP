@@ -178,6 +178,10 @@ const template = () => H`
         <button class="btn btn--accent btn--block auth-form__submit" type="submit" data-submit>
           <span>登录</span>
         </button>
+        <!-- 已添加通行密钥的账号可以免密登录；没有可发现凭据时会提示先填账号 -->
+        <button class="btn btn--subtle btn--block auth-passkey" type="button" data-passkey-login hidden>
+          <svg class="icon"><use href="#i-key"/></svg><span>${t("使用通行密钥登录")}</span>
+        </button>
         <!-- 第三方登录：只在管理员配好凭据时才渲染内容（见 renderOAuthButtons） -->
         <div class="auth-oauth" data-oauth hidden></div>
         <div class="auth-links" data-links>
@@ -414,6 +418,9 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   const msg = el("[data-msg]");
   const fmsg = el("[data-fmsg]");
   const submit = el("[data-submit]");
+  const passkeyBtn = el("[data-passkey-login]");
+  // 服务端装了 webauthn + 浏览器处于安全上下文才显示免密入口
+  const passkeyReady = Boolean(meta.passkeyReady) && webauthnSupported();
   const segButtons = [...root.querySelectorAll("[data-mode]")];
   const thumb = el("[data-thumb]");
   const titleEl = el("[data-title]");
@@ -600,6 +607,11 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         : t("登录后继续管理你的文件");
       submit.querySelector("span").textContent = t("登录");
       hideCaptcha();
+    }
+    if (passkeyBtn) {
+      passkeyBtn.hidden = next !== "login" || !passkeyReady;
+      passkeyBtn.disabled = false;
+      passkeyBtn.querySelector("span").textContent = t("使用通行密钥登录");
     }
     // 每次切模式都回到第一步：subEl 与提交按钮文案也在这里统一设置
     setRegStep(1);
@@ -946,6 +958,46 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     } finally {
       tfSubmit.dataset.busy = "0";
       tfSubmit.disabled = false;
+    }
+  });
+
+  /* ---------- 免密通行密钥登录 ---------- */
+  passkeyBtn?.addEventListener("click", async () => {
+    if (!passkeyReady || mode !== "login") return;
+    const account = accountInput.value.trim();
+    const label = passkeyBtn.querySelector("span");
+    const original = label.textContent;
+    passkeyBtn.disabled = true;
+    label.textContent = t("正在等待通行密钥…");
+    msg.textContent = "";
+    msg.classList.remove("is-ok");
+    try {
+      // 填了账号就只列这个账号的凭据；留空则交给可发现凭据自己挑
+      const start = await api.post(
+        "/api/auth/passkey/options",
+        account ? { username: account } : {}
+      );
+      let assertion;
+      try {
+        assertion = await getAssertion(start.options);
+      } catch (err) {
+        if (!account) {
+          throw new Error(t("没有找到可用通行密钥；请先输入账号，或改用密码登录"));
+        }
+        throw err;
+      }
+      const data = await api.post("/api/auth/passkey/verify", {
+        nonce: start.nonce,
+        credential: assertion,
+        username: account,
+      });
+      onSuccess?.(data.user);
+    } catch (err) {
+      if (err instanceof ApiError) showError(err.message);
+      else showError(describeWebauthnError(err));
+    } finally {
+      passkeyBtn.disabled = false;
+      label.textContent = original;
     }
   });
 

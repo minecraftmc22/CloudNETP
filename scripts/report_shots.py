@@ -155,8 +155,10 @@ def main():
              domain="127.0.0.1", path="/", httpOnly=True)
         send("Page.navigate", url=f"{BASE}/#/admin")
         time.sleep(4)
-        evaljs("[...document.querySelectorAll('[data-tab]')].find(b=>b.dataset.tab==='reports')?.click()")
-        time.sleep(1.5)
+        evaljs("document.querySelector('[data-tab='audit']')?.click()")
+        time.sleep(0.6)
+        evaljs("[...document.querySelectorAll('[data-audit-section]')].find(b=>b.dataset.auditSection==='reports')?.click()")
+        time.sleep(1.2)
         shot("report_admin_tab.png")
     finally:
         proc.kill()

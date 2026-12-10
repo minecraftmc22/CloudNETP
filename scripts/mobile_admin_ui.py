@@ -177,7 +177,7 @@ def main() -> None:
             })()
             """
         )
-        check(tabs["n"] >= 10, f"后台分类齐全（{tabs['n']} 个）")
+        check(tabs["n"] >= 9, f"后台分类齐全（{tabs['n']} 个）")
         check(not tabs["clipped"], f"分类文字未被压窄（{tabs['clipped']}）")
         check(not tabs["overlap"], f"分类互不重叠（{tabs['overlap']}）")
         check(tabs["horizontal"], "窄屏分类栏改为横排")
@@ -237,7 +237,9 @@ def main() -> None:
             check(users["menu"], "用户行保留更多操作按钮")
 
         # 5) 举报行：手机上没有操作按钮等于不能审核
-        js("document.querySelector('[data-tab=\"reports\"]').click()")
+        js("document.querySelector('[data-tab=\"audit\"]').click()")
+        time.sleep(0.5)
+        js("document.querySelector('[data-audit-section=\"reports\"]').click()")
         time.sleep(2.2)
         reports = js(
             """
@@ -267,7 +269,9 @@ def main() -> None:
             check(reports["overflowX"] <= W + 1, f"举报行不撑宽页面（scrollWidth={reports['overflowX']}）")
 
         # 5b) 聊天举报：快照要看得见，下架/驳回按钮不能被挤出屏幕
-        js("document.querySelector('[data-tab=\"chat\"]').click()")
+        js("document.querySelector('[data-tab=\"audit\"]').click()")
+        time.sleep(0.5)
+        js("document.querySelector('[data-audit-section=\"chat\"]').click()")
         time.sleep(2.2)
         creports = js(
             """

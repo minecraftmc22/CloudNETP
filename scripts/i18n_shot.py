@@ -221,16 +221,19 @@ def main() -> None:
             )
             report["admin-settings"] = residual(admin_texts)
 
-            # 其余四个页签（用户 / 举报 / 反馈 / 审计）只收文案，不截图
-            for tab, label in [
-                ("users", "admin-users"),
-                ("reports", "admin-reports"),
-                ("appeals", "admin-appeals"),
-                ("feedback", "admin-feedback"),
-                ("logs", "admin-logs"),
+            # 其余页签（用户 / 审核子页 / 反馈 / 审计）只收文案，不截图
+            for tab, label, sub in [
+                ("users", "admin-users", ""),
+                ("audit", "admin-reports", "reports"),
+                ("audit", "admin-appeals", "appeals"),
+                ("feedback", "admin-feedback", ""),
+                ("logs", "admin-logs", ""),
             ]:
                 page.click(f'[data-tab="{tab}"]')
-                page.wait_for_timeout(900)
+                page.wait_for_timeout(700)
+                if sub:
+                    page.click(f'.admin-subtab[data-audit-section="{sub}"]')
+                    page.wait_for_timeout(700)
                 texts = page.evaluate(
                     """() => {
                         const out = [];

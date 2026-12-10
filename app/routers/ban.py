@@ -226,14 +226,15 @@ def review_appeal(
     if target.role == 1 and not me.is_super:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能处理管理员的申诉")
 
-    reply = (payload.reply or "").strip()[:200]
-    row.status = "approved" if payload.approve else "rejected"
-    row.reply = reply or None
-    row.handled_by = me.id
-    row.handled_at = utcnow()
-    if payload.approve:
-        ban_service.clear_ban(db, target)
-        # 不踢会话：正在申诉页的本人下一次轮询就能直接回到网盘
+    ban_service.review_appeal(
+        db,
+        row,
+        target,
+        approve=payload.approve,
+        reply=payload.reply,
+        actor_id=me.id,
+    )
+    # 不踢会话：正在申诉页的本人下一次轮询就能直接回到网盘
     log_action(
         db,
         "admin_appeal_approve" if payload.approve else "admin_appeal_reject",

@@ -1,0 +1,131 @@
+"""AI 审核后台接口：独立配置、测试连接、待审队列、单条审核与一键处置。
+
+权限：所有管理员（require_admin）都能查看/修改配置并使用 AI 审核；
+申诉的「管理员账号只能超管处理」仍由服务层拦截。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy.orm import Session
+
+from .. import ai_audit_config, ai_audit_service
+from ..db import get_db
+from ..deps import require_admin
+from ..models import User
+from ..schemas import AiAuditApplyIn, AiAuditConfigIn, AiAuditRunIn, AiAuditTestIn
+from ..security import check_origin
+from ..user_service import log_action
+
+router = APIRouter(prefix="/api/admin/ai-audit", tags=["admin"])
+
+DbSession = Annotated[Session, Depends(get_db)]
+AdminUser = Annotated[User, Depends(require_admin)]
+
+
+def _raise(exc: ai_audit_service.AiAuditError) -> None:
+    raise HTTPException(exc.status, exc.message) from None
+
+
+@router.get("/config")
+def get_config(db: DbSession, _: AdminUser) -> dict:
+    return {"config": ai_audit_config.snapshot(db)}
+
+
+@router.put("/config")
+def put_config(
+    payload: AiAuditConfigIn, request: Request, db: DbSession, me: AdminUser
+) -> dict:
+    check_origin(request)
+    patch = payload.model_dump(exclude_none=True, by_alias=True)
+    if not patch:
+        return {"config": ai_audit_config.snapshot(db)}
+    config = ai_audit_config.save(db, patch)
+    log_action(
+        db,
+        "ai_audit_config",
+        me.id,
+        {
+            "enabled": config["enabled"],
+            "baseUrl": config["baseUrl"],
+            "model": config["model"],
+            "hasKey": config["hasKey"],
+            "autoEnabled": config["autoEnabled"],
+        },
+        request,
+    )
+    db.commit()
+    return {"config": config}
+
+
+@router.delete("/config")
+def clear_config(request: Request, db: DbSession, me: AdminUser) -> dict:
+    check_origin(request)
+    ai_audit_config.clear(db)
+    log_action(db, "ai_audit_config", me.id, {"cleared": True}, request)
+    db.commit()
+    return {"config": ai_audit_config.snapshot(db)}
+
+
+@router.post("/test")
+def test_config(
+    payload: AiAuditTestIn, request: Request, db: DbSession, me: AdminUser
+) -> dict:
+    check_origin(request)
+    patch = payload.model_dump(exclude_none=True, by_alias=True)
+    try:
+        result = ai_audit_service.test_config(db, patch)
+    except ai_audit_service.AiAuditError as exc:
+        _raise(exc)
+    log_action(
+        db,
+        "ai_audit_test",
+        me.id,
+        {"model": result.get("model"), "protocol": result.get("protocol")},
+        request,
+    )
+    db.commit()
+    return result
+
+
+@router.get("/queue")
+def get_queue(
+    db: DbSession,
+    me: AdminUser,
+    kind: str = Query(default="all", pattern="^(all|report|chat|appeal)$"),
+    limit: int = Query(default=30, ge=1, le=100),
+) -> dict:
+    try:
+        return ai_audit_service.queue(db, kind=kind, limit=limit, me=me)
+    except ai_audit_service.AiAuditError as exc:
+        _raise(exc)
+
+
+@router.post("/run")
+def run_audit(
+    payload: AiAuditRunIn, request: Request, db: DbSession, me: AdminUser
+) -> dict:
+    check_origin(request)
+    try:
+        return ai_audit_service.run(db, payload.kind, payload.id, admin_id=me.id)
+    except ai_audit_service.AiAuditError as exc:
+        _raise(exc)
+
+
+@router.post("/apply")
+def apply_audit(
+    payload: AiAuditApplyIn, request: Request, db: DbSession, me: AdminUser
+) -> dict:
+    check_origin(request)
+    try:
+        return ai_audit_service.apply(
+            db,
+            payload.kind,
+            payload.id,
+            admin=me,
+            reply=payload.reply,
+        )
+    except ai_audit_service.AiAuditError as exc:
+        raise HTTPException(exc.status, exc.message) from None

@@ -40,6 +40,8 @@ from ..schemas import (
     LoginIn,
     MeEmailCodeIn,
     PasskeyAssertIn,
+    PasskeyLoginOptionsIn,
+    PasskeyLoginVerifyIn,
     PasswordIn,
     PasswordOnlyIn,
     ProfileIn,
@@ -715,6 +717,161 @@ def two_factor_passkey_verify(
     log_action(db, "passkey_used", user.id, {"passkeyId": row.id}, request)
     _burn_nonce(ticket_nonce)
     _finish_login(db, user, request, "2fa_passkey")
+    _set_session(db, response, user, request)
+    return {"user": user_payload(db, user)}
+
+
+# --------------------------------------------------------------------------- #
+# 免密通行密钥登录：不输密码，直接弹系统认证器
+# --------------------------------------------------------------------------- #
+def _find_account(db: Session, account: str) -> User | None:
+    ident = (account or "").strip().lower()
+    if not ident:
+        return None
+    return db.scalar(
+        select(User).where(
+            or_(func.lower(User.username) == ident, func.lower(User.email) == ident)
+        )
+    )
+
+
+@router.post("/auth/passkey/options")
+def passkey_login_options(
+    payload: PasskeyLoginOptionsIn, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    """下发免密登录的断言 challenge。
+
+    带用户名：只列该账号的凭据（兼容非 resident key）；
+    不带用户名：allowCredentials 为空，交给可发现凭据（resident key）自己挑。
+    """
+    check_origin(request)
+    passkey_service.require()
+    rp_id, origin = passkey_service.rp_and_origin(request)
+    passkey_service.ensure_secure(rp_id, origin)
+
+    account = payload.username.strip()
+    ids: list[str] = []
+    if account:
+        user = _find_account(db, account)
+        if user is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "该账号没有可用的通行密钥")
+        ids = list(
+            db.scalars(select(Passkey.credential_id).where(Passkey.user_id == user.id)).all()
+        )
+        if not ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "该账号还没有添加通行密钥")
+
+    challenge = secrets.token_bytes(32)
+    nonce = webauthn_chal.put_key("login", challenge)
+    options = passkey_service.authentication_options(rp_id, ids, challenge)
+    return {"options": options, "nonce": nonce, "usernameBased": bool(account)}
+
+
+@router.post("/auth/passkey/verify")
+def passkey_login_verify(
+    payload: PasskeyLoginVerifyIn,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """校验断言并建立会话；不需要密码，也不走两步验证的待定票据。"""
+    check_origin(request)
+    passkey_service.require()
+    rp_id, origin = passkey_service.rp_and_origin(request)
+    passkey_service.ensure_secure(rp_id, origin)
+
+    key = _rate_key(request, f"passkey:{payload.username}")
+    _guard_rate(key)
+
+    challenge = webauthn_chal.pop_key("login", payload.nonce)
+    if challenge is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "验证已过期，请重新发起登录")
+
+    credential_id = str((payload.credential or {}).get("id") or "")
+    row = db.scalar(select(Passkey).where(Passkey.credential_id == credential_id))
+    if row is None:
+        _record_failure(key)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "这个通行密钥不存在")
+
+    account = payload.username.strip()
+    if account:
+        requested = _find_account(db, account)
+        if requested is None or requested.id != row.user_id:
+            _record_failure(key)
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "这个通行密钥不属于该账号")
+
+    user = db.get(User, row.user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "账号不存在")
+
+    if user.banned:
+        if ban_service.lift_expired(db, user):
+            log_action(db, "ban_expired", user.id, {"reason": "到期自动解封"}, request)
+            db.commit()
+        else:
+            log_action(
+                db,
+                "login_banned",
+                user.id,
+                {"account": user.username, "method": "passkey"},
+                request,
+            )
+            db.commit()
+            return _banned_response(user)
+
+    # 后台端口只认管理员（与密码登录同一道闸）
+    _app_state = getattr(request.scope.get("app"), "state", None)
+    if getattr(_app_state, "admin_edition", False) and user.role != 1 and not user.is_super:
+        log_action(
+            db,
+            "login_admin_denied",
+            user.id,
+            {"account": user.username, "method": "passkey"},
+            request,
+        )
+        db.commit()
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "该账号不是管理员，无法登录管理后台"
+        )
+
+    try:
+        result = passkey_service.verify_authentication(
+            rp_id, origin, challenge, payload.credential, row.public_key, row.sign_count
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        _record_failure(key)
+        log_action(
+            db,
+            "login_failed",
+            user.id,
+            {"account": user.username, "method": "passkey"},
+            request,
+        )
+        db.commit()
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "通行密钥验证失败，请重试"
+        ) from None
+
+    if result["clone"]:
+        log_action(db, "passkey_clone_warn", user.id, {"passkeyId": row.id}, request)
+        db.commit()
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "这个通行密钥的计数异常，请改用密码登录"
+        )
+
+    _failures.pop(key, None)
+    row.sign_count = result["sign_count"]
+    row.last_used_at = utcnow()
+    log_action(
+        db,
+        "passkey_login",
+        user.id,
+        {"passkeyId": row.id, "twoFactor": bool(user.two_factor_enabled)},
+        request,
+    )
+    _finish_login(db, user, request, "passkey")
     _set_session(db, response, user, request)
     return {"user": user_payload(db, user)}
 

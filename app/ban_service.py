@@ -71,6 +71,30 @@ def clear_ban(db: Session, user: User) -> None:
     db.add(user)
 
 
+def review_appeal(
+    db: Session,
+    row: BanAppeal,
+    target: User,
+    *,
+    approve: bool,
+    reply: str = "",
+    actor_id: int | None = None,
+) -> str:
+    """把一条申诉置为通过/驳回；通过时顺手解封。
+
+    权限（普通管理员不能审管理员申诉）由调用方判断：后台路由和 AI 审核入口
+    共用这段写入逻辑，但审计动作不同。调用方负责 commit。
+    """
+    text = (reply or "").strip()[:200]
+    row.status = "approved" if approve else "rejected"
+    row.reply = text or None
+    row.handled_by = actor_id
+    row.handled_at = utcnow()
+    if approve:
+        clear_ban(db, target)
+    return row.status
+
+
 def info(user: User) -> dict[str, Any]:
     """给前端/接口用的封禁信息。"""
     until = user.ban_until

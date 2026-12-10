@@ -27,9 +27,7 @@ function actionText(label) {
 const TABS = [
   { id: "overview", label: "概览", icon: "i-chart" },
   { id: "users", label: "用户", icon: "i-user" },
-  { id: "reports", label: "举报审核", icon: "i-alert" },
-  { id: "chat", label: "聊天举报", icon: "i-chat" },
-  { id: "appeals", label: "申诉审核", icon: "i-shield" },
+  { id: "audit", label: "审核", icon: "i-shield" },
   { id: "feedback", label: "意见反馈", icon: "i-mail" },
   { id: "logs", label: "审计日志", icon: "i-clock" },
   { id: "storage", label: "存储", icon: "i-database" },
@@ -38,10 +36,33 @@ const TABS = [
   { id: "settings", label: "系统设置", icon: "i-settings" },
 ];
 
+/** 旧深链/通知仍指向 reports/chat/appeals；统一收口到「审核」+ 子页签。 */
+const TAB_ALIAS = {
+  reports: { tab: "audit", section: "reports" },
+  chat: { tab: "audit", section: "chat" },
+  appeals: { tab: "audit", section: "appeals" },
+  ai: { tab: "audit", section: "ai" },
+};
+
+/** 「审核」分组内部的子页签 */
+const AUDIT_TABS = [
+  { id: "reports", label: "举报审核", icon: "i-alert" },
+  { id: "chat", label: "聊天举报", icon: "i-chat" },
+  { id: "appeals", label: "申诉审核", icon: "i-shield" },
+  { id: "ai", label: "AI 审核", icon: "i-spark" },
+];
+
 const PAGE_SIZE = 20;
 const LOG_PAGE_SIZE = 30;
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
+
+/** 系统设置页的二级分组：顶部标签只显示当前组的卡片（CSS 按 data-card 显隐） */
+const SETTINGS_GROUPS = [
+  { id: "site", label: "站点", icon: "i-cloud" },
+  { id: "feature", label: "功能", icon: "i-bolt" },
+  { id: "system", label: "系统", icon: "i-settings" },
+];
 
 const loading = () => H`<div class="admin-loading"><span class="spinner"></span></div>`;
 
@@ -458,6 +479,52 @@ function lyricsCardMarkup(cfg) {
   </section>`;
 }
 
+function securityCardMarkup(info) {
+  const entry = info || {};
+  const path = entry.path || "";
+  const locked = Boolean(entry.locked);
+  const canEdit = Boolean(entry.canEdit) && !locked && Boolean(entry.split);
+  const url = `${location.origin}/${path ? `${path}/` : ""}`;
+  return H`
+    <section class="settings-card" data-card="security">
+      <div class="settings-card__head">
+        <svg class="icon icon--s"><use href="#i-shield"/></svg>${t("安全入口")}
+      </div>
+      <p class="admin-hint">${t(
+        "分离部署时，管理后台只在自定义路径开放；留空表示根路径。修改后旧地址立即失效，请保存后用新地址访问。"
+      )}</p>
+      <div class="admin-form-grid">
+        <label class="field">
+          <span class="field__label">${t("入口路径")}</span>
+          <span class="textbox"><input data-key="adminEntryPath" maxlength="32"
+            value="${escapeHtml(path)}" placeholder="manage-9f3k" ${canEdit ? "" : "disabled"}></span>
+        </label>
+        <label class="field">
+          <span class="field__label">${t("当前入口")}</span>
+          <span class="textbox"><input readonly value="${escapeHtml(url)}"></span>
+        </label>
+      </div>
+      <p class="admin-hint">${
+        locked
+          ? t("由 .env 的 ADMIN_ENTRY_PATH 固定，界面修改无效；要改请编辑 .env 并重启。")
+          : entry.canEdit
+            ? t("只有超级管理员能修改；忘记路径时可在 .env 设置 ADMIN_ENTRY_PATH 并重启恢复。")
+            : t("只有超级管理员能修改安全入口。")
+      }</p>
+      ${
+        entry.split
+          ? H`<div class="admin-card__foot">
+               <button class="btn" type="button" data-act="entry-random" ${canEdit ? "" : "disabled"}>${t("随机生成")}</button>
+               <button class="btn btn--accent" type="button" data-act="save-entry" ${canEdit ? "" : "disabled"}>${t("保存安全入口")}</button>
+               <span class="admin-count" data-entry-status></span>
+             </div>`
+          : H`<p class="admin-hint">${t(
+              "当前是单端口部署，安全入口只在分离部署（ADMIN_PORT）时生效；单端口仍使用 #/admin。"
+            )}</p>`
+      }
+    </section>`;
+}
+
 function aiCardMarkup(cfg) {
   const head = `<div class="settings-card__head"><svg class="icon icon--s"><use href="#i-chat"/></svg>${t("看板娘 AI 默认接口")}</div>`;
   if (!cfg) {
@@ -594,9 +661,16 @@ function aiCardMarkup(cfg) {
 }
 
 export function renderAdmin(root, { tab } = {}) {
+  // 旧深链 #/admin/reports|chat|appeals 继续可用：展开成 audit + 子页签
+  const alias = TAB_ALIAS[tab] || null;
+  const initialTab = alias ? alias.tab : tab;
   const state = {
     // 消息中心的通知可以直达某个页签（#/admin/reports），未知值退回概览
-    tab: TABS.some((x) => x.id === tab) ? tab : "overview",
+    tab: TABS.some((x) => x.id === initialTab) ? initialTab : "overview",
+    // 「审核」分组内部的当前子页签
+    auditSection: alias?.section || "reports",
+    // 系统设置页的二级分组：切走再回来保持上次的组
+    settingsSection: "site",
     actions: null,
     users: { page: 1, query: "", filter: "all", total: 0 },
     reports: { page: 1, filter: "pending", total: 0 },
@@ -1285,7 +1359,8 @@ export function renderAdmin(root, { tab } = {}) {
 
   const svgIcon = (name) => H`<svg class="icon"><use href="#${name}"/></svg>`;
 
-  async function showReports() {
+  async function showReports(host = panel) {
+    const panel = host;
     panel.innerHTML = H`
       <div class="admin-toolbar">
         <div class="admin-chips">
@@ -1324,10 +1399,14 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/reports?${params}`);
       } catch (err) {
-        tableEl.innerHTML = errorBlock(err.message);
-        pagerEl.innerHTML = "";
+        if (state.auditSection === "reports" && panel.isConnected) {
+          tableEl.innerHTML = errorBlock(err.message);
+          pagerEl.innerHTML = "";
+        }
         return;
       }
+      // 用户可能在请求返回前切走了子页签，别把新页面的节点覆盖掉
+      if (state.auditSection !== "reports" || !panel.isConnected) return;
       state.reports.total = data.total;
       countEl.textContent = t("{n} 条举报", { n: data.total });
       setSub(
@@ -1397,7 +1476,8 @@ export function renderAdmin(root, { tab } = {}) {
   /* ---------------------------------------------------------------- */
   /* 聊天举报                                                          */
   /* ---------------------------------------------------------------- */
-  async function showChatReports() {
+  async function showChatReports(host = panel) {
+    const panel = host;
     const FILTERS = [
       { id: "pending", label: "待处理" },
       { id: "approved", label: "已下架" },
@@ -1502,7 +1582,7 @@ export function renderAdmin(root, { tab } = {}) {
         pagerEl.innerHTML = "";
         return;
       }
-      if (state.tab !== "chat") return;
+      if (state.auditSection !== "chat" || !panel.isConnected) return;
       state.chatReports.total = data.total;
       countEl.textContent = t("{n} 条举报", { n: data.total });
       setSub(
@@ -1959,7 +2039,8 @@ export function renderAdmin(root, { tab } = {}) {
     rejected: { label: "未通过", tone: "banned" },
   };
 
-  async function showAppeals() {
+  async function showAppeals(host = panel) {
+    const panel = host;
     panel.innerHTML = H`
       <div class="admin-toolbar">
         <div class="admin-chips">
@@ -1998,13 +2079,13 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/appeals?${params}`);
       } catch (err) {
-        if (state.tab === "appeals") {
+        if (state.auditSection === "appeals" && panel.isConnected) {
           listEl.innerHTML = errorBlock(err.message);
           pagerEl.innerHTML = "";
         }
         return;
       }
-      if (state.tab !== "appeals") return;
+      if (state.auditSection !== "appeals" || !panel.isConnected) return;
       countEl.textContent = t("{n} 条申诉", { n: data.total });
       setSub(
         `${t("{n} 条申诉", { n: data.total })} · ${t(
@@ -2620,22 +2701,25 @@ export function renderAdmin(root, { tab } = {}) {
     let lyrCfg = null;
     let aiCfg = null;
     let quickInfo = null;
+    let secInfo = null;
     // 网易云状态可能要去网易云核对 Cookie（慢/不可达），先占位、拿到再涂，别拖住整页
     const ngAccount = { loading: true };
     try {
-      const [data, dbData, lyrData, aiData, quickData] = await Promise.all([
+      const [data, dbData, lyrData, aiData, quickData, secData] = await Promise.all([
         api.get("/api/admin/settings"),
         // 数据库卡片单独取：这一项失败不该让整个设置页白屏
         api.get("/api/admin/db").catch(() => null),
         api.get("/api/admin/lyrics").catch(() => null),
         api.get("/api/admin/ai").catch(() => null),
         api.get("/api/admin/quick").catch(() => null),
+        api.get("/api/admin/security").catch(() => null),
       ]);
       settings = data.settings;
       dbInfo = dbData?.db || null;
       lyrCfg = lyrData?.config || null;
       aiCfg = aiData?.config || null;
       quickInfo = quickData?.quick || null;
+      secInfo = secData?.entry || null;
     } catch (err) {
       panel.innerHTML = errorBlock(err.message);
       return;
@@ -2643,6 +2727,16 @@ export function renderAdmin(root, { tab } = {}) {
     setSub(t("站点信息、数据库与维护"));
 
     panel.innerHTML = H`
+      <div class="admin-subtabs" data-settings-tabs>
+        ${SETTINGS_GROUPS.map(
+          (group) =>
+            H`<button class="admin-subtab ${group.id === state.settingsSection ? "is-active" : ""}"
+                 type="button" data-settings-section="${group.id}">
+               <svg class="icon"><use href="#${group.icon}"/></svg>${t(group.label)}
+             </button>`
+        ).join("")}
+      </div>
+
       <section class="settings-card" data-card="site">
         <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-cloud"/></svg>站点</div>
         <div class="admin-form-grid">
@@ -3070,7 +3164,7 @@ export function renderAdmin(root, { tab } = {}) {
 
       ${aiCardMarkup(aiCfg)}
 
-      <section class="settings-card">
+      <section class="settings-card" data-card="maintenance">
         <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-database"/></svg>维护</div>
         <div class="setting-row">
           <div class="setting-row__main">
@@ -3095,7 +3189,59 @@ export function renderAdmin(root, { tab } = {}) {
       settings.runtime.version
     )}</span>
         </div>
-      </section>`;
+      </section>
+
+      ${securityCardMarkup(secInfo)}`;
+
+    /* --- 系统设置二级标签页：站点 / 功能 / 系统 ---
+       只切 panel 上的 data-settings-group，卡片显隐交给 CSS：
+       db/netease/lyrics/ai 卡片会 outerHTML 重绘，用属性选择器不会丢状态 */
+    const subtabs = panel.querySelector("[data-settings-tabs]");
+    function applySettingsGroup(id, { scroll = false } = {}) {
+      const next = SETTINGS_GROUPS.some((group) => group.id === id) ? id : "site";
+      state.settingsSection = next;
+      panel.dataset.settingsGroup = next;
+      subtabs.querySelectorAll("[data-settings-section]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.settingsSection === next);
+      });
+      if (scroll) panel.scrollTop = 0;
+    }
+    subtabs.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-settings-section]");
+      if (btn) applySettingsGroup(btn.dataset.settingsSection, { scroll: true });
+    });
+    applySettingsGroup(state.settingsSection);
+
+    (function bindSecurityCard() {
+      const card = panel.querySelector('[data-card="security"]');
+      if (!card) return;
+      const status = card.querySelector("[data-entry-status]");
+      card.querySelector('[data-act="entry-random"]')?.addEventListener("click", () => {
+        const input = card.querySelector('[data-key="adminEntryPath"]');
+        if (input) input.value = `manage-${Math.random().toString(36).slice(2, 10)}`;
+      });
+      card.querySelector('[data-act="save-entry"]')?.addEventListener("click", async (event) => {
+        const btn = event.currentTarget;
+        const input = card.querySelector('[data-key="adminEntryPath"]');
+        if (!input) return;
+        btn.disabled = true;
+        try {
+          const data = await api.put("/api/admin/security", { path: input.value.trim() });
+          const entry = data.entry || {};
+          Toast.success(t("安全入口已更新"));
+          if (entry.split) {
+            location.href = entry.path ? `/${entry.path}/#/admin` : "/#/admin";
+            return;
+          }
+          if (status) status.textContent = t("当前单端口部署，设置未生效");
+          await showSettings();
+        } catch (err) {
+          Toast.error(err.message || t("保存失败"));
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    })();
 
     api
       .get("/api/admin/netease")
@@ -4600,6 +4746,408 @@ export function renderAdmin(root, { tab } = {}) {
   /* ---------------------------------------------------------------- */
   /* 切换                                                              */
   /* ---------------------------------------------------------------- */
+  /* ---------------------------------------------------------------- */
+  /* 审核：举报 / 聊天 / 申诉 / AI 审核                                  */
+  /* ---------------------------------------------------------------- */
+  function showAudit(section = state.auditSection) {
+    const next = AUDIT_TABS.some((item) => item.id === section) ? section : "reports";
+    state.auditSection = next;
+    panel.innerHTML = H`
+      <div class="admin-subtabs admin-audit-tabs" data-audit-tabs>
+        ${AUDIT_TABS.map(
+          (item) =>
+            H`<button class="admin-subtab ${item.id === next ? "is-active" : ""}" type="button"
+                 data-audit-section="${item.id}">
+               <svg class="icon"><use href="#${item.icon}"/></svg>${t(item.label)}
+             </button>`
+        ).join("")}
+      </div>
+      <div class="admin-audit-body" data-audit-body></div>`;
+
+    const host = panel.querySelector("[data-audit-body]");
+    const tabsEl = panel.querySelector("[data-audit-tabs]");
+
+    const render = (name) => {
+      const target = AUDIT_TABS.some((item) => item.id === name) ? name : "reports";
+      state.auditSection = target;
+      tabsEl.querySelectorAll("[data-audit-section]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.auditSection === target);
+      });
+      host.innerHTML = "";
+      if (target === "reports") showReports(host);
+      else if (target === "chat") showChatReports(host);
+      else if (target === "appeals") showAppeals(host);
+      else showAiAudit(host, render);
+    };
+
+    tabsEl.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-audit-section]");
+      if (btn) render(btn.dataset.auditSection);
+    });
+    render(next);
+  }
+
+  const AI_VERDICT = {
+    approve: { label: "建议通过", cls: "is-ok" },
+    reject: { label: "建议驳回", cls: "is-danger" },
+    uncertain: { label: "不确定", cls: "is-warn" },
+  };
+
+  function aiVerdictChip(ai) {
+    const meta = AI_VERDICT[ai?.verdict] || AI_VERDICT.uncertain;
+    return H`<span class="admin-badge ${meta.cls}">${t(meta.label)} · ${Number(ai?.confidence || 0)}%</span>`;
+  }
+
+  function aiAuditConfigMarkup(cfg) {
+    return H`
+      <section class="settings-card" data-ai-audit-card>
+        <div class="settings-card__head">
+          <svg class="icon icon--s"><use href="#i-spark"/></svg>${t("AI 审核设置")}
+          <span class="admin-badge ${cfg.ready ? "is-ok" : "is-warn"}">${cfg.ready ? t("已配置") : t("未配置")}</span>
+          ${cfg.autoEnabled ? H`<span class="admin-badge is-warn">${t("自动处置已开启")}</span>` : ""}
+        </div>
+        <p class="admin-hint">${t(
+          "所有管理员都可以修改这套独立配置；审核材料会发送到这里的接口，请只填写可信的模型服务。"
+        )}</p>
+        <div class="setting-row">
+          <div class="setting-row__main">
+            <div class="setting-row__label">${t("启用 AI 审核")}</div>
+            <div class="setting-row__desc">${t("关闭后仍保留配置，但「AI 审核」按钮与自动处置都不可用。")}</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" data-ai-audit-flag="enabled" ${cfg.enabled ? "checked" : ""}>
+            <span class="switch__track"><span class="switch__knob"></span></span>
+          </label>
+        </div>
+        <div class="admin-form-grid">
+          <label class="field">
+            <span class="field__label">API 地址</span>
+            <span class="textbox"><input data-ai-audit="baseUrl" maxlength="500"
+              value="${escapeHtml(cfg.baseUrl || "")}" placeholder="https://api.openai.com/v1"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">API 密钥</span>
+            <span class="textbox"><input data-ai-audit="key" type="password" maxlength="500"
+              placeholder="${cfg.hasKey ? t("已保存 {key}，留空不改", { key: cfg.keyMask }) : t("填 API Key")}"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("模型")}</span>
+            <span class="textbox"><input data-ai-audit="model" maxlength="120"
+              value="${escapeHtml(cfg.model || "")}" placeholder="gpt-4o-mini"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("协议")}</span>
+            <span class="selectbox">
+              <select data-ai-audit="protocol">
+                ${["auto", "openai", "anthropic"].map(
+                  (p) =>
+                    H`<option value="${p}" ${cfg.protocol === p ? "selected" : ""}>${
+                      p === "auto" ? t("自动识别") : p
+                    }</option>`
+                ).join("")}
+              </select>
+              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("最大输出 token")}</span>
+            <span class="textbox"><input data-ai-audit="maxOutput" type="number" min="100" max="4000"
+              value="${Number(cfg.maxOutput || 600)}"></span>
+          </label>
+        </div>
+        <label class="field">
+          <span class="field__label">${t("系统提示词")}</span>
+          <span class="textarea"><textarea data-ai-audit="systemPrompt" rows="5" maxlength="8000"
+            placeholder="${t("留空使用内置审核规则（要求模型只输出 JSON）")}">${escapeHtml(cfg.systemPrompt || "")}</textarea></span>
+        </label>
+        <div class="setting-row">
+          <div class="setting-row__main">
+            <div class="setting-row__label">${t("自动处置")}</div>
+            <div class="setting-row__desc">${t(
+              "开启后后台会定时审核新的待处理项；只有结论明确且置信度达到阈值才直接通过/驳回。管理员账号的申诉不会自动处理。"
+            )}</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" data-ai-audit-flag="autoEnabled" ${cfg.autoEnabled ? "checked" : ""}>
+            <span class="switch__track"><span class="switch__knob"></span></span>
+          </label>
+        </div>
+        <div class="admin-form-grid">
+          <label class="field">
+            <span class="field__label">${t("最低置信度")}</span>
+            <span class="textbox"><input data-ai-audit="autoMinConfidence" type="number" min="0" max="100"
+              value="${Number(cfg.autoMinConfidence ?? 90)}"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("检查间隔（分钟）")}</span>
+            <span class="textbox"><input data-ai-audit="autoIntervalMinutes" type="number" min="1" max="1440"
+              value="${Number(cfg.autoIntervalMinutes ?? 5)}"></span>
+          </label>
+        </div>
+        <p class="admin-hint">${t(
+          "自动处置会直接修改举报/申诉状态，请先确认提示词与阈值。建议先只给建议，观察一段时间再开启。"
+        )}</p>
+        <div class="admin-card__foot">
+          <button class="btn" type="button" data-ai-audit-act="default-prompt">${t("填入默认提示词")}</button>
+          <button class="btn" type="button" data-ai-audit-act="test">${t("测试连接")}</button>
+          <button class="btn btn--accent" type="button" data-ai-audit-act="save">${t("保存设置")}</button>
+          <button class="btn btn--subtle" type="button" data-ai-audit-act="clear">${t("清除配置")}</button>
+          <span class="admin-count" data-ai-audit-status></span>
+        </div>
+      </section>`;
+  }
+
+  function aiAuditRowMarkup(item) {
+    const ai = item.ai;
+    const kindLabel = { report: "分享举报", chat: "聊天举报", appeal: "申诉" }[item.kind] || item.kind;
+    const canApply = Boolean(ai && ai.verdict !== "uncertain" && !item.applyBlocked && !ai.applied);
+    return H`
+      <div class="ai-audit-row" data-ai-kind="${item.kind}" data-ai-id="${item.id}">
+        <div class="ai-audit-row__main">
+          <div class="ai-audit-row__title">
+            <span class="chip">${t(kindLabel)}</span><span>${escapeHtml(item.title || "")}</span>
+          </div>
+          <div class="ai-audit-row__summary">${escapeHtml(item.summary || "")}</div>
+          <div class="ai-audit-row__meta">${escapeHtml(item.detail || "")} · ${formatTime(item.createdAt)}</div>
+        </div>
+        <div class="ai-audit-row__ai">
+          ${
+            ai
+              ? H`<div class="ai-audit-row__verdict">${aiVerdictChip(ai)}${
+                  ai.applied ? H`<span class="admin-badge is-ok">${t("已处置")}</span>` : ""
+                }</div>
+                 <div class="ai-audit-row__reason">${escapeHtml(ai.reason || "")}</div>`
+              : H`<span class="muted">${t("未审核")}</span>`
+          }
+          ${item.applyBlocked ? H`<div class="ai-audit-row__blocked">${escapeHtml(t(item.applyBlocked))}</div>` : ""}
+        </div>
+        <div class="ai-audit-row__ops">
+          <button class="btn btn--subtle btn--sm" type="button" data-ai-run>${
+            ai ? t("重新审核") : t("AI 审核")
+          }</button>
+          ${
+            canApply
+              ? H`<button class="btn btn--accent btn--sm" type="button" data-ai-apply>${t("采纳并处理")}</button>`
+              : ""
+          }
+          <button class="btn btn--subtle btn--sm" type="button" data-ai-goto>${t("去原列表")}</button>
+        </div>
+      </div>`;
+  }
+
+  function bindAiAuditConfig(host, cfg, reload) {
+    const card = host.querySelector("[data-ai-audit-card]");
+    if (!card) return;
+    const status = card.querySelector("[data-ai-audit-status]");
+    const collect = () => {
+      const field = (name) => card.querySelector(`[data-ai-audit="${name}"]`);
+      const value = (name) => (field(name)?.value || "").trim();
+      const payload = {
+        enabled: Boolean(card.querySelector('[data-ai-audit-flag="enabled"]')?.checked),
+        baseUrl: value("baseUrl"),
+        model: value("model"),
+        protocol: value("protocol"),
+        systemPrompt: value("systemPrompt"),
+        maxOutput: Number(value("maxOutput") || 600),
+        autoEnabled: Boolean(card.querySelector('[data-ai-audit-flag="autoEnabled"]')?.checked),
+        autoMinConfidence: Number(value("autoMinConfidence") || 90),
+        autoIntervalMinutes: Number(value("autoIntervalMinutes") || 5),
+      };
+      const key = value("key");
+      if (key) payload.key = key;
+      return payload;
+    };
+    card.querySelector('[data-ai-audit-act="default-prompt"]')?.addEventListener("click", () => {
+      const area = card.querySelector('[data-ai-audit="systemPrompt"]');
+      if (area) area.value = cfg.defaultPrompt || "";
+    });
+    card.querySelector('[data-ai-audit-act="save"]')?.addEventListener("click", async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      try {
+        await api.put("/api/admin/ai-audit/config", collect());
+        Toast.success(t("AI 审核设置已保存"));
+        await reload();
+      } catch (err) {
+        Toast.error(err.message || t("保存失败"));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    card.querySelector('[data-ai-audit-act="test"]')?.addEventListener("click", async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      if (status) status.textContent = t("正在测试…");
+      try {
+        const data = await api.post("/api/admin/ai-audit/test", collect());
+        if (status) {
+          status.textContent = t("连接正常 · {ms} ms · {model}", {
+            ms: data.latency,
+            model: data.model,
+          });
+        }
+      } catch (err) {
+        if (status) status.textContent = err.message || t("测试失败");
+        Toast.error(err.message || t("测试失败"));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    card.querySelector('[data-ai-audit-act="clear"]')?.addEventListener("click", async () => {
+      const ok = await Dialog.confirm({
+        title: t("清除 AI 审核配置"),
+        message: t("会删除地址、密钥、模型与提示词，之后 AI 审核不可用。"),
+        confirmText: t("清除"),
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.del("/api/admin/ai-audit/config", {});
+        Toast.success(t("已清除 AI 审核配置"));
+        await reload();
+      } catch (err) {
+        Toast.error(err.message || t("操作失败"));
+      }
+    });
+  }
+
+  function bindAiAuditQueue(host, data, reload, goTo) {
+    const listEl = host.querySelector("[data-ai-audit-list]");
+    if (!listEl) return;
+    const rows = [...(data.items || [])];
+    let filter = "all";
+    const filters = [...host.querySelectorAll("[data-ai-filter]")];
+
+    const paint = () => {
+      const visible = rows.filter((item) => filter === "all" || item.kind === filter);
+      listEl.innerHTML = visible.length
+        ? visible.map(aiAuditRowMarkup).join("")
+        : H`<div class="empty"><div class="empty__title">${t("没有待审核的内容")}</div>
+            <div class="empty__desc">${t("新举报 / 申诉提交后会出现在这里。")}</div></div>`;
+      filters.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.aiFilter === filter));
+    };
+
+    filters.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        filter = btn.dataset.aiFilter || "all";
+        paint();
+      });
+    });
+
+    const rowOf = (el) => {
+      const row = el.closest("[data-ai-kind]");
+      if (!row) return null;
+      return rows.find(
+        (item) => item.kind === row.dataset.aiKind && String(item.id) === row.dataset.aiId
+      );
+    };
+
+    listEl.addEventListener("click", async (event) => {
+      const item = rowOf(event.target);
+      if (!item) return;
+      if (event.target.closest("[data-ai-run]")) {
+        const btn = event.target.closest("[data-ai-run]");
+        btn.disabled = true;
+        btn.textContent = t("审核中…");
+        try {
+          item.ai = await api.post("/api/admin/ai-audit/run", {
+            kind: item.kind,
+            id: item.id,
+          });
+          Toast.success(t("AI 审核完成"));
+          paint();
+        } catch (err) {
+          Toast.error(err.message || t("AI 审核失败"));
+          btn.disabled = false;
+          btn.textContent = t("AI 审核");
+        }
+        return;
+      }
+      if (event.target.closest("[data-ai-apply]")) {
+        const meta = AI_VERDICT[item.ai?.verdict] || AI_VERDICT.uncertain;
+        const approve = item.ai?.verdict === "approve";
+        const ok = await Dialog.confirm({
+          title: t("采纳 AI 建议"),
+          message: `${t(meta.label)}（${Number(item.ai?.confidence || 0)}%）\n\n${item.ai?.reason || ""}\n\n${t(
+            "确认按这个结论处理？"
+          )}`,
+          confirmText: approve ? t("确认通过") : t("确认驳回"),
+          danger: approve && item.kind !== "appeal",
+        });
+        if (!ok) return;
+        try {
+          await api.post("/api/admin/ai-audit/apply", {
+            kind: item.kind,
+            id: item.id,
+            reply:
+              item.kind === "appeal" ? String(item.ai?.reason || "").slice(0, 200) : "",
+          });
+          Toast.success(t("已处理"));
+          const index = rows.indexOf(item);
+          if (index >= 0) rows.splice(index, 1);
+          paint();
+        } catch (err) {
+          Toast.error(err.message || t("处理失败"));
+        }
+        return;
+      }
+      if (event.target.closest("[data-ai-goto]")) {
+        goTo(item.kind === "report" ? "reports" : item.kind === "chat" ? "chat" : "appeals");
+      }
+    });
+    paint();
+  }
+
+  async function showAiAudit(host, goTo) {
+    host.innerHTML = loading();
+    let cfg;
+    let data;
+    try {
+      const [configRes, queueRes] = await Promise.all([
+        api.get("/api/admin/ai-audit/config"),
+        api.get("/api/admin/ai-audit/queue?limit=30"),
+      ]);
+      cfg = configRes.config;
+      data = queueRes;
+    } catch (err) {
+      if (state.auditSection === "ai" && host.isConnected) host.innerHTML = errorBlock(err.message);
+      return;
+    }
+    if (state.auditSection !== "ai" || !host.isConnected) return;
+    setSub(t("AI 辅助审核：建议 / 一键采纳 / 自动处置"));
+    const reload = async () => {
+      if (state.auditSection === "ai") await showAiAudit(host, goTo);
+    };
+    host.innerHTML = H`
+      ${aiAuditConfigMarkup(cfg)}
+      <section class="settings-card" data-ai-audit-queue>
+        <div class="settings-card__head">
+          <svg class="icon icon--s"><use href="#i-alert"/></svg>${t("待审核")}
+          <span class="admin-badge">${data.counts.all || 0}</span>
+        </div>
+        <div class="admin-toolbar">
+          <div class="admin-chips" data-ai-audit-filter>
+            ${[
+              ["all", "全部"],
+              ["report", "分享举报"],
+              ["chat", "聊天举报"],
+              ["appeal", "申诉"],
+            ].map(
+              ([id, label]) =>
+                H`<button class="admin-chip ${id === "all" ? "is-active" : ""}" type="button"
+                     data-ai-filter="${id}">${t(label)} <b>${data.counts[id] || 0}</b></button>`
+            ).join("")}
+          </div>
+          <div class="grow"></div>
+          <button class="btn btn--subtle btn--sm" type="button" data-ai-audit-act="refresh">${t("刷新")}</button>
+        </div>
+        <div class="ai-audit-list" data-ai-audit-list></div>
+      </section>`;
+    bindAiAuditConfig(host, cfg, reload);
+    bindAiAuditQueue(host, data, reload, goTo);
+    host.querySelector('[data-ai-audit-act="refresh"]')?.addEventListener("click", reload);
+  }
+
   function switchTab(name) {
     state.tab = name;
     // 给面板留个页签标记：设置页的卡片要按阅读宽度收窄（见 admin.css 的 [data-tab="settings"]），
@@ -4618,9 +5166,7 @@ export function renderAdmin(root, { tab } = {}) {
     }
     if (name === "overview") showOverview();
     else if (name === "users") showUsers();
-    else if (name === "reports") showReports();
-    else if (name === "chat") showChatReports();
-    else if (name === "appeals") showAppeals();
+    else if (name === "audit") showAudit(state.auditSection);
     else if (name === "feedback") showFeedback();
     else if (name === "logs") showLogs();
     else if (name === "storage") showStorage();

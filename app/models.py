@@ -87,8 +87,8 @@ class User(Base):
 class Passkey(Base):
     """WebAuthn 通行密钥。
 
-    `credential_id` 存 base64url 文本并全局唯一（登录断言时按它反查用户）；
-    `public_key` 存 COSE 原始字节。只做「第二因子」，不参与无密码登录。
+    `credential_id` 存 base64url 文本并全局唯一（免密登录时按它反查用户）；
+    `public_key` 存 COSE 原始字节。既可作为两步验证因子，也可作为免密登录凭据。
     """
 
     __tablename__ = "passkeys"
@@ -790,6 +790,41 @@ class ChatReport(Base):
     __table_args__ = (
         CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_creport_status"),
         Index("idx_creport_status", "status", "created_at"),
+    )
+
+
+class AiAudit(Base):
+    """AI 审核结果：每个审核对象只保留最新一次（target_type + target_id 唯一）。
+
+    不往 share_reports / chat_reports / ban_appeals 里塞 AI 字段：
+    - chat_reports.status 是 String(8) + CHECK，扩展状态会撞长度和约束；
+    - 审核结果可能重跑，单独一表覆盖更新更简单。
+    """
+
+    __tablename__ = "ai_audits"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    # report / chat / appeal
+    target_type: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    target_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    # approve / reject / uncertain
+    verdict: Mapped[str] = mapped_column(String(12), nullable=False, default="uncertain")
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    confidence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    model: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    # 模型原始输出，解析失败时排查用
+    raw: Mapped[str | None] = mapped_column(Text, nullable=True)
+    applied: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    applied_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    __table_args__ = (
+        UniqueConstraint("target_type", "target_id", name="uq_ai_audit_target"),
     )
 
 

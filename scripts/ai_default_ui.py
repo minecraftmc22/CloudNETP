@@ -248,6 +248,8 @@ def main() -> None:
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
             page.wait_for_selector('[data-tab="settings"]', timeout=20000)
             page.click('[data-tab="settings"]')
+            page.wait_for_selector('.admin-subtab[data-settings-section="system"]', timeout=20000)
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector('[data-card="ai"]', timeout=20000)
             card = page.locator('[data-card="ai"]')
             text = card.inner_text()

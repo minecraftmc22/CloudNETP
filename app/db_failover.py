@@ -55,6 +55,7 @@ _SYNC_TABLES = (
     "shares",
     "share_reports",
     "blocked_blobs",
+    "ai_audits",
     "system_settings",
     "audit_logs",
 )

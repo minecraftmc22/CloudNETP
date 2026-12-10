@@ -112,7 +112,7 @@ def _compose_database_url() -> str:
 class Settings:
     # ---- 应用 ----
     APP_NAME: str = _get("APP_NAME", "CloudNETP")
-    VERSION: str = "0.6.39"
+    VERSION: str = "0.6.43"
     DEBUG: bool = _get_bool("DEBUG", True)
 
     # ---- 监听与对外地址 ----
@@ -125,6 +125,8 @@ class Settings:
     # - 都没有 = 不分离，后台仍挂在主站上。这样老部署升级不会突然多开端口，
     #   回归脚本也不会因为「前台没有 #/admin」而集体失效。
     ADMIN_PORT: int = _get_int("ADMIN_PORT", PORT + (1 if "--split" in sys.argv else 0))
+    # 后台自定义入口路径（分离部署时生效）。.env 里填了就是硬覆盖，用于忘记路径时恢复。
+    ADMIN_ENTRY_PATH: str = _get("ADMIN_ENTRY_PATH", "")
     # 开发热重载（生产建议 false）
     RELOAD: bool = _get_bool("RELOAD", False)
     # 对外站点地址：给分享链接、WebDAV 地址、Cookie 域名用；反代/域名/HTTPS 时填，例如 https://pan.example.com

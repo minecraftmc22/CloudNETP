@@ -317,8 +317,10 @@ def main() -> int:
             print("\n[D3] 后台举报队列")
             ctx6, page6, errors6 = make_page(session_token, width=1440, height=1000)
             page6.goto(base + "/#/admin", wait_until="domcontentloaded")
-            page6.wait_for_selector('[data-tab="reports"]', timeout=20000)
-            page6.click('[data-tab="reports"]')
+            page6.wait_for_selector('[data-tab="audit"]', timeout=20000)
+            page6.click('[data-tab="audit"]')
+            page6.wait_for_selector('.admin-subtab[data-audit-section="reports"]', timeout=20000)
+            page6.click('.admin-subtab[data-audit-section="reports"]')
             page6.wait_for_selector(".admin-row--report", timeout=20000)
             cards = page6.locator(".admin-row--report[data-id]")
             card = cards.filter(has_text="取件样本.txt").first

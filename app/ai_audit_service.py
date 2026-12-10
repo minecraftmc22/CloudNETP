@@ -1,0 +1,657 @@
+"""AI 审核：把举报/申诉材料交给独立配置的模型，给出通过/驳回建议，并可执行处置。
+
+设计要点：
+- 判定结果单独存 ``ai_audits``，不往三类原表塞新状态（chat_reports 的
+  status 是 String(8) + CHECK，扩展状态会撞长度和约束）。
+- 模型调用走非流式；复用 ``ai_service`` 的地址/协议/请求封装。
+- 自动处置默认关闭；只有 verdict 明确且置信度达到阈值才执行，管理员申诉永不自动处理。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from . import admin_service, ai_audit_config, ai_service, ban_service, chat_service
+from . import db_failover, node_service, storage
+from .models import (
+    AiAudit,
+    BanAppeal,
+    ChatConversation,
+    ChatReport,
+    ShareReport,
+    User,
+    utcnow,
+)
+from .user_service import iso, log_action
+
+log = logging.getLogger("uvicorn.error").getChild("cloudnetp.ai_audit")
+
+KINDS = ("report", "chat", "appeal")
+KIND_LABEL = {"report": "分享举报", "chat": "聊天举报", "appeal": "封禁申诉"}
+VERDICTS = {"approve", "reject", "uncertain"}
+
+_TIMEOUT = 60
+_MAX_PROMPT_BYTES = 12_000
+
+_APPROVE_WORDS = {
+    "approve", "approved", "pass", "allow", "yes", "true", "block", "remove",
+    "通过", "下架", "拉黑", "封禁", "解封", "同意",
+}
+_REJECT_WORDS = {
+    "reject", "rejected", "deny", "no", "false", "keep",
+    "驳回", "保留", "不解封", "不同意",
+}
+_UNCERTAIN_WORDS = {"uncertain", "review", "manual", "unknown", "不确定", "存疑", "人工"}
+
+
+class AiAuditError(Exception):
+    """给前端看的错误：消息已经是人话。"""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+# --------------------------------------------------------------------------- #
+# 审核对象
+# --------------------------------------------------------------------------- #
+def _user_name(db: Session, user_id: int | None) -> str:
+    if not user_id:
+        return "匿名"
+    user = db.get(User, user_id)
+    return (user.display_name or user.username) if user else f"#{user_id}"
+
+
+def _append_text_excerpt(db: Session, report: ShareReport, lines: list[str]) -> None:
+    """文本类文件附前 4KB 正文；图片/二进制只给元数据。"""
+    try:
+        _, node, sha = admin_service.report_file_for_preview(db, report.id)
+        if not node or not sha or node.size > 256 * 1024:
+            return
+        if node_service.preview_kind(node, is_admin=True) not in ("text", "markdown"):
+            return
+        payload = storage.text_payload(storage.blob_path(sha), max_bytes=4096)
+        content = (payload.get("content") or "").strip()
+        if content:
+            lines.append("文件内容节选（可能被截断）：\n" + content[:4000])
+    except Exception:  # 预览不是审核的硬前提
+        return
+
+
+def build_subject(db: Session, kind: str, target_id: int) -> dict[str, Any]:
+    """把三类对象压成统一材料；不存在/已处理抛 AiAuditError。"""
+    if kind == "report":
+        row = db.get(ShareReport, int(target_id))
+        if row is None:
+            raise AiAuditError("举报不存在", 404)
+        if row.status != "pending":
+            raise AiAuditError("这条举报已经处理过了", 400)
+        lines = [
+            f"来源：{'快传取件码' if row.quick_id else '分享链接'}",
+            f"名称：{row.first_name}",
+            f"类型：{'文件夹 / 合集' if row.is_folder else '文件'}",
+            f"大小：{row.size} 字节",
+            f"举报理由：{row.reason or '（未填写）'}",
+            f"文件哈希：{row.blob_sha256 or '（无，文件夹/合集举报）'}",
+            f"举报人：{_user_name(db, row.reporter_id)}",
+            f"举报时间：{iso(row.created_at)}",
+        ]
+        _append_text_excerpt(db, row, lines)
+        return {
+            "kind": kind,
+            "id": row.id,
+            "title": row.first_name or f"举报 #{row.id}",
+            "summary": row.reason or "（未填写理由）",
+            "createdAt": iso(row.created_at),
+            "lines": lines,
+        }
+    if kind == "chat":
+        row = db.get(ChatReport, int(target_id))
+        if row is None:
+            raise AiAuditError("聊天举报不存在", 404)
+        if row.status != "pending":
+            raise AiAuditError("这条聊天举报已经处理过了", 400)
+        conv = db.get(ChatConversation, row.conversation_id)
+        title = (conv.title if conv and conv.kind == "group" else "单聊") or "单聊"
+        lines = [
+            f"会话：{title}",
+            f"举报人：{_user_name(db, row.reporter_id)}",
+            f"被举报发送者：{_user_name(db, row.target_id)}",
+            f"举报理由：{row.reason or '（未填写）'}",
+            f"消息快照：\n{(row.snapshot or '（无内容）')[:2000]}",
+            f"举报时间：{iso(row.created_at)}",
+        ]
+        return {
+            "kind": kind,
+            "id": row.id,
+            "title": title,
+            "summary": row.reason or (row.snapshot or "")[:160],
+            "createdAt": iso(row.created_at),
+            "lines": lines,
+        }
+    if kind == "appeal":
+        row = db.get(BanAppeal, int(target_id))
+        if row is None:
+            raise AiAuditError("申诉不存在", 404)
+        if row.status != "pending":
+            raise AiAuditError("这条申诉已经处理过了", 400)
+        user = db.get(User, row.user_id)
+        if user is None:
+            raise AiAuditError("申诉账号不存在", 404)
+        until_text = iso(row.ban_until) if row.ban_until else "永久封禁"
+        lines = [
+            f"用户：{user.display_name or user.username}（@{user.username}，#{user.id}）",
+            f"账号角色：{'管理员' if (user.role == 1 or user.is_super) else '普通用户'}",
+            f"封禁原因：{row.ban_reason or '（无记录）'}",
+            f"封禁到期：{until_text}",
+            f"申诉内容：\n{(row.message or '')[:1000]}",
+            f"申诉时间：{iso(row.created_at)}",
+        ]
+        return {
+            "kind": kind,
+            "id": row.id,
+            "title": user.display_name or user.username,
+            "summary": (row.message or "")[:200],
+            "createdAt": iso(row.created_at),
+            "lines": lines,
+            "isAdminTarget": bool(user.role == 1 or user.is_super),
+        }
+    raise AiAuditError("未知审核类型", 400)
+
+
+def _render_subject(subject: dict[str, Any]) -> str:
+    text = "\n".join(f"- {line}" for line in subject.get("lines") or [])
+    # 防止超长快照把上下文撑爆
+    return text.encode("utf-8")[:_MAX_PROMPT_BYTES].decode("utf-8", "ignore")
+
+
+# --------------------------------------------------------------------------- #
+# 模型调用
+# --------------------------------------------------------------------------- #
+def _system_prompt(cfg: dict) -> str:
+    text = (cfg.get("systemPrompt") or ai_audit_config.DEFAULT_PROMPT).strip()
+    if '"verdict"' not in text.lower():
+        text += (
+            '\n\n输出要求：只输出一个 JSON 对象，不要 Markdown：'
+            '{"verdict":"approve|reject|uncertain","confidence":0-100,"reason":"中文简述"}'
+        )
+    return text
+
+
+def call_model(cfg: dict, system: str, user: str) -> str:
+    protocol = ai_service.protocol_of(cfg)
+    _, chat_url, _ = ai_service.endpoints(cfg["baseUrl"], protocol)
+    headers = ai_service.headers_for(cfg, protocol)
+    max_tokens = int(cfg.get("maxOutput") or 600)
+    if protocol == "anthropic":
+        payload = {
+            "model": cfg["model"],
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }
+    else:
+        payload = {
+            "model": cfg["model"],
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+    try:
+        with ai_service._response(
+            chat_url, headers=headers, payload=payload, method="POST", timeout=_TIMEOUT
+        ) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except ai_service.AiError as exc:
+        raise AiAuditError(exc.message, exc.status or 502) from None
+    try:
+        obj = json.loads(raw)
+    except (TypeError, ValueError):
+        raise AiAuditError("接口返回的不是 JSON，确认填的是 API 根地址", 502) from None
+    if protocol == "anthropic":
+        parts = [
+            block.get("text", "")
+            for block in obj.get("content") or []
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        text = "\n".join(parts)
+    else:
+        choices = obj.get("choices") or []
+        message = (choices[0] or {}).get("message") if choices else {}
+        content = message.get("content") if isinstance(message, dict) else ""
+        if isinstance(content, list):
+            text = "".join(
+                part.get("text", "") for part in content if isinstance(part, dict)
+            )
+        else:
+            text = str(content or "")
+    text = text.strip()
+    if not text:
+        raise AiAuditError("模型没有返回内容", 502)
+    return text
+
+
+def _extract_json(text: str) -> dict | None:
+    clean = (text or "").strip()
+    if clean.startswith("```"):
+        clean = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", clean)
+        clean = re.sub(r"\s*```$", "", clean)
+    try:
+        data = json.loads(clean)
+        return data if isinstance(data, dict) else None
+    except (TypeError, ValueError):
+        pass
+    start, end = clean.find("{"), clean.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            data = json.loads(clean[start : end + 1])
+            return data if isinstance(data, dict) else None
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def parse_result(text: str) -> dict[str, Any]:
+    data = _extract_json(text)
+    if not data:
+        return {
+            "verdict": "uncertain",
+            "confidence": 0,
+            "reason": f"模型输出无法解析：{text[:500]}",
+            "raw": text,
+        }
+    raw_verdict = str(
+        data.get("verdict") or data.get("decision") or data.get("action") or ""
+    ).strip().lower()
+    if raw_verdict in _APPROVE_WORDS:
+        verdict = "approve"
+    elif raw_verdict in _REJECT_WORDS:
+        verdict = "reject"
+    elif raw_verdict in _UNCERTAIN_WORDS or not raw_verdict:
+        verdict = "uncertain"
+    else:
+        verdict = "uncertain"
+    try:
+        confidence = float(str(data.get("confidence", data.get("score", 0))).strip().rstrip("%"))
+        if 0 <= confidence <= 1:
+            confidence *= 100
+        confidence = int(round(max(0, min(100, confidence))))
+    except (TypeError, ValueError):
+        confidence = 0
+    reason = str(data.get("reason") or data.get("explanation") or "").strip()[:1000]
+    if not reason:
+        reason = "模型没有给出理由"
+    return {"verdict": verdict, "confidence": confidence, "reason": reason, "raw": text}
+
+
+# --------------------------------------------------------------------------- #
+# 执行 / 落库
+# --------------------------------------------------------------------------- #
+def _audit_row(db: Session, kind: str, target_id: int) -> AiAudit | None:
+    return db.scalar(
+        select(AiAudit).where(
+            AiAudit.target_type == kind, AiAudit.target_id == int(target_id)
+        )
+    )
+
+
+def run(
+    db: Session,
+    kind: str,
+    target_id: int,
+    *,
+    admin_id: int | None = None,
+    auto: bool = False,
+) -> dict[str, Any]:
+    if kind not in KINDS:
+        raise AiAuditError("未知审核类型", 400)
+    subject = build_subject(db, kind, target_id)
+    cfg = ai_audit_config.resolved(db)
+    if not ai_audit_config.ready(cfg):
+        raise AiAuditError("请先在「AI 审核」里配置接口地址、密钥和模型", 400)
+    raw = call_model(cfg, _system_prompt(cfg), _render_subject(subject))
+    result = parse_result(raw)
+    row = _audit_row(db, kind, target_id)
+    if row is None:
+        row = AiAudit(target_type=kind, target_id=int(target_id))
+        db.add(row)
+    row.verdict = result["verdict"]
+    row.reason = result["reason"]
+    row.confidence = result["confidence"]
+    row.model = cfg["model"]
+    row.raw = (result["raw"] or "")[:20000]
+    row.created_by = admin_id
+    row.applied = False
+    row.applied_at = None
+    row.applied_by = None
+    row.updated_at = utcnow()
+    log_action(
+        db,
+        "ai_audit_auto" if auto else "ai_audit_run",
+        admin_id,
+        {
+            "kind": kind,
+            "id": int(target_id),
+            "verdict": result["verdict"],
+            "confidence": result["confidence"],
+        },
+    )
+    db.commit()
+    return {
+        "kind": kind,
+        "id": int(target_id),
+        "title": subject["title"],
+        "verdict": result["verdict"],
+        "confidence": result["confidence"],
+        "reason": result["reason"],
+        "model": cfg["model"],
+    }
+
+
+def _apply_report(db: Session, target_id: int, approve: bool, admin) -> None:
+    try:
+        if approve:
+            result = admin_service.approve_report(db, target_id, admin)
+            log_action(
+                db, "admin_report_approve", getattr(admin, "id", None),
+                {"reportId": target_id, "via": "ai", **result},
+            )
+        else:
+            admin_service.reject_report(db, target_id, admin)
+            log_action(
+                db, "admin_report_reject", getattr(admin, "id", None),
+                {"reportId": target_id, "via": "ai"},
+            )
+    except ValueError as exc:
+        raise AiAuditError(str(exc), 400) from None
+
+
+def _apply_chat(db: Session, target_id: int, approve: bool, admin, reply: str) -> None:
+    chat_service.admin_handle_report(
+        db, admin, target_id, approve=approve, reason=reply or "AI 审核"
+    )
+    log_action(
+        db,
+        "admin_chat_report_approve" if approve else "admin_chat_report_reject",
+        getattr(admin, "id", None),
+        {"reportId": target_id, "via": "ai"},
+    )
+
+
+def _apply_appeal(db: Session, target_id: int, approve: bool, admin, reply: str, auto: bool) -> None:
+    row = db.get(BanAppeal, int(target_id))
+    if row is None:
+        raise AiAuditError("申诉不存在", 404)
+    if row.status != "pending":
+        raise AiAuditError("这条申诉已经处理过了", 400)
+    target = db.get(User, row.user_id)
+    if target is None:
+        raise AiAuditError("账号不存在", 404)
+    if target.role == 1 or target.is_super:
+        if auto:
+            raise AiAuditError("管理员申诉不自动处理", 400)
+        if not getattr(admin, "is_super", False):
+            raise AiAuditError("只有超级管理员能处理管理员的申诉", 403)
+    ban_service.review_appeal(
+        db,
+        row,
+        target,
+        approve=approve,
+        reply=reply or "根据 AI 审核建议处理",
+        actor_id=getattr(admin, "id", None),
+    )
+    log_action(
+        db,
+        "admin_appeal_approve" if approve else "admin_appeal_reject",
+        getattr(admin, "id", None),
+        {"target": target.username, "appealId": row.id, "via": "ai"},
+    )
+
+
+def apply(
+    db: Session,
+    kind: str,
+    target_id: int,
+    *,
+    admin,
+    reply: str = "",
+    auto: bool = False,
+) -> dict[str, Any]:
+    """按已存的 AI 判定执行处置；uncertain 不允许直接采纳。"""
+    review = _audit_row(db, kind, target_id)
+    if review is None:
+        raise AiAuditError("这条对象还没有 AI 审核结果", 400)
+    if review.verdict not in ("approve", "reject"):
+        raise AiAuditError("AI 给出的结论不确定，请人工判断", 400)
+    approve = review.verdict == "approve"
+    if kind == "report":
+        _apply_report(db, int(target_id), approve, admin)
+    elif kind == "chat":
+        _apply_chat(db, int(target_id), approve, admin, reply)
+    elif kind == "appeal":
+        _apply_appeal(db, int(target_id), approve, admin, reply, auto)
+    else:
+        raise AiAuditError("未知审核类型", 400)
+    review.applied = True
+    review.applied_at = utcnow()
+    review.applied_by = getattr(admin, "id", None)
+    log_action(
+        db,
+        "ai_audit_auto_apply" if auto else "ai_audit_apply",
+        getattr(admin, "id", None),
+        {"kind": kind, "id": int(target_id), "verdict": review.verdict},
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "kind": kind,
+        "id": int(target_id),
+        "verdict": review.verdict,
+        "applied": True,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 待审核队列
+# --------------------------------------------------------------------------- #
+def _queue_rows(db: Session, kind: str, limit: int) -> list:
+    model = {"report": ShareReport, "chat": ChatReport, "appeal": BanAppeal}[kind]
+    return list(
+        db.scalars(
+            select(model)
+            .where(model.status == "pending")
+            .order_by(model.created_at.desc(), model.id.desc())
+            .limit(limit)
+        ).all()
+    )
+
+
+def queue(db: Session, *, kind: str = "all", limit: int = 30, me: User | None = None) -> dict:
+    """三类 pending 合并队列 + 已有 AI 结果；给 AI 审核页用。"""
+    wanted = KINDS if kind == "all" else (kind,)
+    if any(item not in KINDS for item in wanted):
+        raise AiAuditError("未知审核类型", 400)
+    counts = {}
+    items: list[dict] = []
+    per_kind = max(1, min(50, int(limit)))
+    review_map: dict[tuple[str, int], AiAudit] = {}
+    rows_by_kind = {}
+    for name in wanted:
+        model = {"report": ShareReport, "chat": ChatReport, "appeal": BanAppeal}[name]
+        counts[name] = int(
+            db.scalar(
+                select(func.count()).select_from(model).where(model.status == "pending")
+            )
+            or 0
+        )
+        rows = _queue_rows(db, name, per_kind)
+        rows_by_kind[name] = rows
+        if rows:
+            ids = [row.id for row in rows]
+            for review in db.scalars(
+                select(AiAudit).where(
+                    AiAudit.target_type == name, AiAudit.target_id.in_(ids)
+                )
+            ).all():
+                review_map[(name, review.target_id)] = review
+    for name, rows in rows_by_kind.items():
+        for row in rows:
+            review = review_map.get((name, row.id))
+            ai = None
+            if review:
+                ai = {
+                    "verdict": review.verdict,
+                    "reason": review.reason,
+                    "confidence": review.confidence,
+                    "model": review.model,
+                    "applied": bool(review.applied),
+                    "updatedAt": iso(review.updated_at),
+                }
+            if name == "report":
+                title = row.first_name or f"举报 #{row.id}"
+                summary = row.reason or "（未填写理由）"
+                detail = (
+                    f"{'文件夹 / 合集' if row.is_folder else '文件'} · "
+                    f"{row.size} B · {'快传取件码' if row.quick_id else '分享链接'}"
+                )
+                created = iso(row.created_at)
+            elif name == "chat":
+                conv = db.get(ChatConversation, row.conversation_id)
+                title = (conv.title if conv and conv.kind == "group" else "单聊") or "单聊"
+                summary = row.reason or "（未填写理由）"
+                detail = (row.snapshot or "")[:300]
+                created = iso(row.created_at)
+            else:
+                user = db.get(User, row.user_id)
+                title = (user.display_name or user.username) if user else f"用户 #{row.user_id}"
+                summary = (row.message or "")[:200]
+                detail = f"封禁原因：{row.ban_reason or '（无记录）'}"
+                created = iso(row.created_at)
+            blocked = ""
+            if name == "appeal" and user and (user.role == 1 or user.is_super):
+                if not (me and me.is_super):
+                    blocked = "管理员申诉只有超级管理员能处理"
+            items.append(
+                {
+                    "kind": name,
+                    "id": row.id,
+                    "title": title,
+                    "summary": summary,
+                    "detail": detail,
+                    "createdAt": created,
+                    "status": row.status,
+                    "ai": ai,
+                    "applyBlocked": blocked,
+                }
+            )
+    items.sort(key=lambda item: item.get("createdAt") or "", reverse=True)
+    counts["all"] = sum(counts.values())
+    return {"items": items[: max(1, min(100, int(limit)))], "counts": counts, "kind": kind}
+
+
+# --------------------------------------------------------------------------- #
+# 连通性测试
+# --------------------------------------------------------------------------- #
+def test_config(db: Session, patch: dict) -> dict:
+    cfg = ai_audit_config.merge_preview(db, patch)
+    if not (cfg.get("baseUrl") and cfg.get("key") and cfg.get("model")):
+        raise AiAuditError("地址、密钥、模型都要填齐才能测试", 400)
+    started = time.perf_counter()
+    text = call_model(cfg, "你是连通性测试助手，只回复 ok。", "回复 ok")
+    latency = int((time.perf_counter() - started) * 1000)
+    return {
+        "ok": True,
+        "message": text[:200],
+        "latency": latency,
+        "protocol": ai_service.protocol_of(cfg),
+        "model": cfg["model"],
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 自动处置
+# --------------------------------------------------------------------------- #
+_started = False
+_last_run = 0.0
+
+
+def _pending_without_review(db: Session, kind: str, limit: int) -> list:
+    model = {"report": ShareReport, "chat": ChatReport, "appeal": BanAppeal}[kind]
+    stmt = (
+        select(model)
+        .outerjoin(
+            AiAudit,
+            (AiAudit.target_type == kind) & (AiAudit.target_id == model.id),
+        )
+        .where(model.status == "pending", AiAudit.id.is_(None))
+        .order_by(model.created_at.asc(), model.id.asc())
+        .limit(limit)
+    )
+    return list(db.scalars(stmt).all())
+
+
+def _auto_cycle(db: Session, cfg: dict) -> None:
+    threshold = int(cfg.get("autoMinConfidence") or 90)
+    for kind in KINDS:
+        rows = _pending_without_review(db, kind, 5)
+        for row in rows:
+            try:
+                if kind == "appeal":
+                    target = db.get(User, row.user_id)
+                    if target and (target.role == 1 or target.is_super):
+                        continue  # 管理员申诉永远人工
+                result = run(db, kind, row.id, admin_id=None, auto=True)
+                if result["verdict"] in ("approve", "reject") and result["confidence"] >= threshold:
+                    apply(
+                        db,
+                        kind,
+                        row.id,
+                        admin=SimpleNamespace(id=None, is_super=False),
+                        reply="",
+                        auto=True,
+                    )
+            except Exception:
+                db.rollback()
+                log.warning("AI 自动审核失败：%s #%s", kind, row.id, exc_info=True)
+
+
+def _loop() -> None:
+    while True:
+        time.sleep(30)
+        try:
+            with db_failover.current_sessionmaker()() as db:
+                cfg = ai_audit_config.resolved(db)
+                if not (cfg.get("enabled") and cfg.get("autoEnabled")):
+                    continue
+                if not ai_audit_config.ready(cfg):
+                    continue
+                interval = max(1, int(cfg.get("autoIntervalMinutes") or 5)) * 60
+                now = time.time()
+                if now - _last_run < interval:
+                    continue
+                _last_run = now
+                _auto_cycle(db, cfg)
+        except Exception:
+            log.exception("AI 审核自动处置循环失败")
+
+
+def start_auto_loop() -> None:
+    """幂等启动；分离部署的两个实例只会跑一个线程。"""
+    global _started
+    if _started:
+        return
+    _started = True
+    threading.Thread(target=_loop, name="ai-audit-auto", daemon=True).start()

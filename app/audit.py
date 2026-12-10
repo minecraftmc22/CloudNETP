@@ -41,6 +41,7 @@ ACTIONS: dict[str, dict[str, str]] = {
     "passkey_add": {"label": "添加通行密钥", "tone": "success", "group": "账号"},
     "passkey_remove": {"label": "移除通行密钥", "tone": "warn", "group": "账号"},
     "passkey_used": {"label": "通行密钥验证", "tone": "info", "group": "账号"},
+    "passkey_login": {"label": "通行密钥免密登录", "tone": "success", "group": "账号"},
     "passkey_clone_warn": {"label": "通行密钥计数异常", "tone": "danger", "group": "账号"},
     # ---- 第三方登录 ----
     "oauth_register": {"label": "第三方登录注册", "tone": "success", "group": "账号"},
@@ -107,6 +108,14 @@ ACTIONS: dict[str, dict[str, str]] = {
     "admin_appeal_reject": {"label": "申诉驳回", "tone": "info", "group": "管理"},
     "admin_ai_default_save": {"label": "修改默认 AI 接口", "tone": "warn", "group": "管理"},
     "admin_ai_default_clear": {"label": "清除默认 AI 接口", "tone": "warn", "group": "管理"},
+    "admin_security_entry": {"label": "修改后台安全入口", "tone": "danger", "group": "管理"},
+    # ---- 审核 ----
+    "ai_audit_config": {"label": "修改 AI 审核设置", "tone": "warn", "group": "审核"},
+    "ai_audit_test": {"label": "测试 AI 审核接口", "tone": "info", "group": "审核"},
+    "ai_audit_run": {"label": "AI 审核", "tone": "info", "group": "审核"},
+    "ai_audit_apply": {"label": "采纳 AI 审核建议", "tone": "warn", "group": "审核"},
+    "ai_audit_auto": {"label": "AI 自动审核", "tone": "info", "group": "审核"},
+    "ai_audit_auto_apply": {"label": "AI 自动处置", "tone": "danger", "group": "审核"},
     "admin_quick_cleanup": {"label": "清理过期快传", "tone": "warn", "group": "管理"},
     "admin_update_apply": {"label": "应用版本更新", "tone": "danger", "group": "管理"},
     # ---- 看板娘 ----

@@ -932,7 +932,7 @@ export function renderSettings(root, { tab } = {}) {
               <div class="setting-row__main">
                 <div class="setting-row__label">添加通行密钥</div>
                 <div class="setting-row__desc">
-                  用 Windows Hello、手机指纹或硬件密钥作为登录的第二因子
+                  用 Windows Hello、手机指纹或硬件密钥免密登录，也可作为两步验证因子
                 </div>
               </div>
               <button class="btn" type="button" data-act="passkey-add">添加</button>
@@ -1720,7 +1720,7 @@ export function renderSettings(root, { tab } = {}) {
       if (security) security.passkeys = res.passkeys;
       renderPasskeys(res.passkeys || []);
       passkeyPanel.hidden = true;
-      Toast.success("通行密钥已添加。要让它在登录时生效，请打开「两步验证」开关");
+      Toast.success("通行密钥已添加，可以直接在登录页免密登录");
     } catch (err) {
       const message = err instanceof ApiError ? err.message : describeWebauthnError(err);
       Toast.error(message);

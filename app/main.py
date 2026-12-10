@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import seo
+from . import admin_entry
 from .config import STATIC_DIR, settings
 from .db import get_db
 from .deps import require_admin
@@ -140,6 +141,10 @@ async def lifespan(app: FastAPI):
 
     update_service.start_auto_watcher()
     update_service.start_startup_check()
+    # AI 审核自动处置：默认关闭；管理员在后台打开后按配置轮询
+    from . import ai_audit_service
+
+    ai_audit_service.start_auto_loop()
     logger.info(
         "监听配置 %s://%s:%s（.env）| 若与 uvicorn 打印的地址不一致，说明启动方式没走 run.py / main.py",
         settings.scheme,
@@ -251,8 +256,7 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
         return {"version": settings.VERSION, "app": settings.APP_NAME}
 
 
-    @app.get("/", include_in_schema=False)
-    def index(db: Session = Depends(get_db)) -> Response:
+    def _index_html(db: Session) -> Response:
         """首页：返回前把 SEO 元信息（title / description / og:* / canonical）写进 <head>。
 
         爬虫和 IM 的链接预览不跑 JS，这些标签只能在服务端拼好。
@@ -280,9 +284,20 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
             )
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
+
+    @app.get("/", include_in_schema=False)
+    def index(db: Session = Depends(get_db)) -> Response:
+        # 后台端口设了自定义入口后，根路径不再暴露登录页
+        if admin_edition and admin_entry.resolve(db):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+        return _index_html(db)
+
     @app.get("/robots.txt", include_in_schema=False)
     def robots_txt(db: Session = Depends(get_db)) -> PlainTextResponse:
         """不收录时整站 Disallow；收录时挡掉接口、分享页、取件页这些不该被抓的路径。"""
+        # 后台端口不对外提供站点 SEO 文件，避免把隐藏入口暴露给爬虫
+        if admin_edition:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
         try:
             text = seo.robots_txt(db)
         except Exception:  # pragma: no cover - 读不到设置时按最保守的策略来
@@ -293,6 +308,8 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     @app.get("/sitemap.xml", include_in_schema=False)
     def sitemap(db: Session = Depends(get_db)) -> Response:
         """只在「允许收录 + 填了公开地址」时给出；否则 404，避免出现指向 localhost 的站点地图。"""
+        if admin_edition:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
         xml = seo.sitemap_xml(db)
         if not xml:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "站点地图未启用")
@@ -351,6 +368,7 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
 
     from .routers import admin as admin_router  # noqa: E402
     from .routers import ai as ai_router  # noqa: E402
+    from .routers import ai_audit as ai_audit_router  # noqa: E402
     from .routers import auth as auth_router  # noqa: E402
     from .routers import ban as ban_router  # noqa: E402
     from .routers import chat as chat_router  # noqa: E402
@@ -378,6 +396,7 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     # 后台主路由只挂在管理后台端口；前台连路由表里都不出现
     if allow_admin:
         app.include_router(admin_router.router)
+        app.include_router(ai_audit_router.router)
     app.include_router(dav_router.router)
     app.include_router(live2d_router.router)
     app.include_router(feedback_router.router)
@@ -436,10 +455,27 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
 
 
     @app.get("/{view}", include_in_schema=False)
-    def view_route_alias(view: str) -> RedirectResponse:
+    def view_route_alias(view: str, db: Session = Depends(get_db)) -> Response:
+        # 后台端口：只认自定义入口；设了入口后其它路径一律 404（旧 /admin 书签也失效）
+        if admin_edition:
+            entry = admin_entry.resolve(db)
+            if entry and view == entry:
+                return _index_html(db)
+            if entry:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
         if view not in VIEW_ROUTES:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
         return RedirectResponse(f"/#/{view}", status_code=status.HTTP_302_FOUND)
+
+
+    if admin_edition:
+        @app.get("/{path:path}", include_in_schema=False)
+        def admin_entry_tail(path: str, db: Session = Depends(get_db)) -> Response:
+            """兜住 /<entry>/ 这类带尾斜杠的入口；其它未匹配路径 404。"""
+            entry = admin_entry.resolve(db)
+            if entry and path.rstrip("/") == entry:
+                return _index_html(db)
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
 
     return app
 

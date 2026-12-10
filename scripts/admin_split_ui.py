@@ -214,7 +214,7 @@ def main() -> int:
             nav_display = apage.eval_on_selector("#nav", "el => getComputedStyle(el).display")
             check("后台全局导航已隐藏", nav_display == "none", nav_display)
             tab_count = apage.locator(".admin-nav [data-tab]").count()
-            check("后台分类栏齐全", tab_count >= 11, str(tab_count))
+            check("后台分类栏齐全", tab_count >= 9, str(tab_count))
             first = apage.locator(".admin-nav [data-tab]").nth(0).bounding_box()
             second = apage.locator(".admin-nav [data-tab]").nth(1).bounding_box()
             check(

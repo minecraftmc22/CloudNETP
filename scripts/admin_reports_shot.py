@@ -132,8 +132,10 @@ def main() -> None:
         )
 
         send("Page.navigate", url=f"{BASE}/#/admin")
-        assert wait_for("!!document.querySelector('[data-tab=\"reports\"]')", 25), "后台没渲染"
-        js("document.querySelector('[data-tab=\"reports\"]').click()")
+        assert wait_for("!!document.querySelector('[data-tab=\"audit\"]')", 25), "后台没渲染"
+        js("document.querySelector('[data-tab=\"audit\"]').click()")
+        assert wait_for("!!document.querySelector('[data-audit-section=\"reports\"]')", 20), "审核子页签没渲染"
+        js("document.querySelector('[data-audit-section=\"reports\"]').click()")
         assert wait_for("document.querySelectorAll('.admin-row[data-id]').length > 0", 20), "举报列表没加载"
         time.sleep(1.2)  # 等缩略图解码
         print("行数:", js("document.querySelectorAll('.admin-row[data-id]').length"))
@@ -175,8 +177,10 @@ def main() -> None:
         # 窄屏
         send("Emulation.setDeviceMetricsOverride", width=390, height=900, deviceScaleFactor=2, mobile=False)
         send("Page.navigate", url=f"{BASE}/#/admin")
-        wait_for("!!document.querySelector('[data-tab=\"reports\"]')", 25)
-        js("document.querySelector('[data-tab=\"reports\"]').click()")
+        wait_for("!!document.querySelector('[data-tab=\"audit\"]')", 25)
+        js("document.querySelector('[data-tab=\"audit\"]').click()")
+        wait_for("!!document.querySelector('[data-audit-section=\"reports\"]')", 20)
+        js("document.querySelector('[data-audit-section=\"reports\"]').click()")
         wait_for("document.querySelectorAll('.admin-row[data-id]').length > 0", 20)
         time.sleep(1.2)
         shot("admin_reports_mobile.png")

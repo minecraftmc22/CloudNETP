@@ -115,6 +115,177 @@
   max-width: 1000px;
 }
 
+/* 系统设置二级标签页：站点 / 功能 / 系统。
+   吸顶在设置页滚动容器顶部，切组只改 panel 的 data-settings-group。 */
+.admin-subtabs {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 1000px;
+  padding: 2px 0 10px;
+  background-color: var(--panel-surface);
+  border-bottom: 1px solid var(--stroke-hair);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.admin-subtabs::-webkit-scrollbar {
+  display: none;
+}
+.admin-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--stroke-hair);
+  border-radius: var(--radius-pill);
+  background-color: var(--layer-3);
+  color: var(--text-2);
+  font: inherit;
+  font-size: calc(12.5px * var(--font-scale));
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
+}
+.admin-subtab .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.admin-subtab:hover {
+  background-color: var(--fill-hover);
+  color: var(--text-1);
+}
+.admin-subtab.is-active {
+  background-color: color-mix(in srgb, var(--accent-user) 14%, var(--layer-3));
+  background-image: var(--accent-tint);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 分组显隐：按 data-card 匹配，卡片被 outerHTML 重绘后也不会丢分组；
+   带 [data-tab="settings"] 前缀，切到邮箱/第三方登录时不会误伤它们的卡片 */
+.admin-body[data-tab="settings"][data-settings-group="site"]
+  > .settings-card:not([data-card="site"]):not([data-card="appearance"]):not([data-card="seo"]):not([data-card="contact"]),
+.admin-body[data-tab="settings"][data-settings-group="feature"]
+  > .settings-card:not([data-card="limits"]):not([data-card="chat"]):not([data-card="quick"]),
+.admin-body[data-tab="settings"][data-settings-group="system"]
+  > .settings-card:not([data-card="update"]):not([data-card="db"]):not([data-card="netease"]):not([data-card="lyrics"]):not([data-card="ai"]):not([data-card="maintenance"]):not([data-card="security"]) {
+  display: none;
+}
+
+/* ---------------- 审核：四个子页签 + AI 审核 ---------------- */
+.admin-body[data-tab="audit"] > .admin-subtabs {
+  max-width: none;
+}
+.admin-audit-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.admin-badge.is-danger {
+  color: #fecaca;
+  background: color-mix(in srgb, #ef4444 24%, transparent);
+  border-color: color-mix(in srgb, #ef4444 42%, transparent);
+}
+
+.ai-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 var(--sp-4) var(--sp-4);
+}
+.ai-audit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.1fr) auto;
+  gap: 14px;
+  align-items: start;
+  padding: 12px 14px;
+  border-radius: var(--radius-m);
+  background-color: color-mix(
+    in srgb,
+    var(--layer-2) calc(var(--op-card, var(--card-a, 1)) * 100%),
+    transparent
+  );
+  background-image: var(--accent-tint, none);
+  border: 1px solid var(--stroke-hair);
+}
+.ai-audit-row__main {
+  min-width: 0;
+}
+.ai-audit-row__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: calc(13.5px * var(--font-scale));
+  min-width: 0;
+}
+.ai-audit-row__title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-audit-row__summary {
+  margin-top: 4px;
+  font-size: calc(12.5px * var(--font-scale));
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.ai-audit-row__meta {
+  margin-top: 4px;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.ai-audit-row__ai {
+  min-width: 0;
+}
+.ai-audit-row__verdict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ai-audit-row__reason {
+  margin-top: 6px;
+  font-size: calc(12px * var(--font-scale));
+  color: var(--text-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ai-audit-row__blocked {
+  margin-top: 6px;
+  font-size: calc(11.5px * var(--font-scale));
+  color: #f59e0b;
+}
+.ai-audit-row__ops {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
+}
+.ai-audit-row__ops .btn {
+  white-space: nowrap;
+}
+@media (max-width: 860px) {
+  .ai-audit-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ai-audit-row__ops {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+
 /* ---------------- 概览 ---------------- */
 .stat-grid {
   display: grid;

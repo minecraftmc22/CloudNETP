@@ -139,6 +139,17 @@ class PasskeyAssertIn(CamelModel):
     credential: dict
 
 
+class PasskeyLoginOptionsIn(CamelModel):
+    # 留空 = 无用户名模式，交给可发现凭据（resident key）自己挑账号
+    username: str = Field(default="", max_length=254)
+
+
+class PasskeyLoginVerifyIn(CamelModel):
+    nonce: str = Field(min_length=8, max_length=64)
+    credential: dict
+    username: str = Field(default="", max_length=254)
+
+
 class PasswordOnlyIn(CamelModel):
     password: str = Field(min_length=1, max_length=128)
 
@@ -545,6 +556,39 @@ class BanAppealIn(CamelModel):
 class AdminAppealReviewIn(CamelModel):
     approve: bool
     reply: str = Field(default="", max_length=200)
+
+
+class AiAuditConfigIn(CamelModel):
+    enabled: bool | None = None
+    base_url: str | None = Field(default=None, max_length=500)
+    # 密钥留空 = 不改；"__keep__" = 不改；要清空传空串
+    key: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=120)
+    protocol: Literal["auto", "openai", "anthropic"] | None = None
+    system_prompt: str | None = Field(default=None, max_length=8000)
+    max_output: int | None = Field(default=None, ge=100, le=4000)
+    auto_enabled: bool | None = None
+    auto_min_confidence: int | None = Field(default=None, ge=0, le=100)
+    auto_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
+
+
+class AiAuditTestIn(AiAuditConfigIn):
+    pass
+
+
+class AiAuditRunIn(CamelModel):
+    kind: Literal["report", "chat", "appeal"]
+    id: int = Field(ge=1)
+
+
+class AiAuditApplyIn(CamelModel):
+    kind: Literal["report", "chat", "appeal"]
+    id: int = Field(ge=1)
+    reply: str = Field(default="", max_length=200)
+
+
+class AdminSecurityIn(CamelModel):
+    path: str = Field(default="", max_length=64)
 
 
 class AdminLogPurgeIn(CamelModel):
