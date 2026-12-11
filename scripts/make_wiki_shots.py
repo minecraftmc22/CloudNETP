@@ -191,12 +191,26 @@ def main() -> None:
 
             # 9. 设置页 AI 配置卡（滚到卡片再截）
             page.goto(f"{base}/#/settings", wait_until="domcontentloaded")
+            page.click('[data-settings-tab="mascot"]')
             page.wait_for_selector(".ai-prompt", timeout=20000)
             page.locator(".ai-prompt").scroll_into_view_if_needed()
             page.wait_for_timeout(600)
             shot(page, "ai-config")
 
-            # 10. 管理后台：用户 / 审计日志 / 系统设置
+            # 9.1 账号安全：通行密钥卡（两步验证在同一个账号页签里）
+            page.click('[data-settings-tab="account"]')
+            page.wait_for_selector('[data-card="passkeys"]', timeout=20000)
+            page.wait_for_timeout(1000)
+            page.add_style_tag(content="#mascot{display:none!important}")
+            passkey_card = page.locator('[data-card="passkeys"]')
+            passkey_card.scroll_into_view_if_needed()
+            page.wait_for_timeout(500)
+            passkey_path = raw_dir / "account-passkeys.png"
+            passkey_card.screenshot(path=str(passkey_path))
+            shots.append(("account-passkeys", passkey_path))
+            print("  截到 account-passkeys.png")
+
+            # 10. 管理后台：用户 / 审计 / AI 审核 / 系统设置
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
             page.wait_for_selector(".admin-nav", timeout=20000)
             page.click('[data-tab="users"]')
@@ -205,9 +219,26 @@ def main() -> None:
             page.click('[data-tab="logs"]')
             page.wait_for_timeout(1400)
             shot(page, "admin-logs")
+
+            page.click('[data-tab="audit"]')
+            page.wait_for_selector('[data-audit-section="ai"]', timeout=20000)
+            page.wait_for_timeout(900)
+            shot(page, "admin-audit")
+            page.click('[data-audit-section="ai"]')
+            page.wait_for_selector("[data-ai-audit-card]", timeout=20000)
+            page.wait_for_timeout(900)
+            page.add_style_tag(content="#mascot{display:none!important}")
+            ai_path = raw_dir / "admin-ai.png"
+            page.locator("[data-ai-audit-card]").screenshot(path=str(ai_path))
+            shots.append(("admin-ai", ai_path))
+            print("  截到 admin-ai.png")
+
             page.click('[data-tab="settings"]')
-            page.wait_for_timeout(1400)
-            # 系统设置页很长，滚到「数据库」卡片单独截；看板娘会挡住右下按钮，先藏起来
+            page.wait_for_selector('.admin-subtab[data-settings-section="site"]', timeout=20000)
+            page.wait_for_timeout(900)
+            shot(page, "admin-settings")
+            # 系统设置页很长，切到「系统」组再滚到「数据库」卡片单独截
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector('[data-db-act="refresh"]', timeout=20000)
             page.add_style_tag(content="#mascot{display:none!important}")
             db_card = page.evaluate_handle(

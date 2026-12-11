@@ -37,6 +37,7 @@ python -c "import secrets;print(secrets.token_hex(32))"   # 生成一串随机�
 | --- | --- |
 | `SECRET_KEY` | 必填一串长随机值；留空则每次重启后所有登录会话失效 |
 | `PORT` | 对外端口，compose 的端口映射跟着它走（`.env.example` 里是 `8000`；删掉这行就用镜像默认的 `8123`） |
+| `ADMIN_PORT` | 管理后台独立端口，默认 `8124`；改了 `PORT` 记得一起改，否则 compose 映射会对不上 |
 | `SITE_URL` | 有域名 / 反向代理时填 `https://pan.example.com`，分享链接与 WebDAV 地址会用它 |
 
 ### 2. 起服务
@@ -56,6 +57,10 @@ PIP_INDEX_URL=https://pypi.org/simple docker compose build
 
 `http://<主机 IP>:<PORT>`，本机就是 <http://localhost:8000>。**第一个注册的账号自动成为超级管理员**。
 容器自带 healthcheck，`docker compose ps` 里状态显示 `healthy` 就表示接口已经能应答。
+
+镜像默认是分离部署：网盘在 `PORT`，管理后台在 `ADMIN_PORT`（默认 `8124`，本机
+<http://localhost:8124>）。两边共用同一个数据库，前台登录管理员后点「管理后台」会自动跳过去。
+不想分离就把 `ADMIN_PORT` 设成与 `PORT` 相同，后台仍走站内 `#/admin`。
 
 ::: warning Linux 上先给 ./data 改属主
 容器里进程是 uid `10001` 的非 root 用户。宿主机 `./data` 若是 root 建的，上传会报权限错误，
