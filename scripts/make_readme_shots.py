@@ -28,6 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "screenshots"
 VENV_PY = ROOT / ".venv" / "Scripts" / "python.exe"
 KEEP = "--keep" in sys.argv
+# 分离部署模式：前台/后台双端口起服务，截图反映「前台无后台入口、后台独立界面」的 0.6.46 形态。
+# 项目 0.6.46 起后台独立部署，这是默认形态；设 CLOUDNETP_SHOT_SINGLE=1 才退回单端口老形态。
+SPLIT = os.environ.get("CLOUDNETP_SHOT_SINGLE", "") != "1"
 
 # 截图宽度（CSS 像素）：桌面 1440、手机 390，抓 2 倍图后按宽度压回来
 DESK_W, DESK_H = 1440, 1000
@@ -495,6 +498,8 @@ def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="cloudnetp-readme-")).resolve()
     port = free_port()
     base = f"http://127.0.0.1:{port}"
+    admin_port = free_port()
+    back = f"http://127.0.0.1:{admin_port}"
     os.environ.update({
         "DATABASE_URL": f"sqlite:///{(tmp / 'demo.db').as_posix()}",
         "STORAGE_DIR": str(tmp / "storage"),
@@ -506,6 +511,10 @@ def main() -> None:
         "ALLOW_REGISTER": "0",
         "SECRET_KEY": secrets.token_hex(32),
     })
+    if SPLIT:
+        # 分离部署：ADMIN_PORT 与 PORT 不同即触发双端口；run.py 会拉起前后台两个实例
+        os.environ["ADMIN_PORT"] = str(admin_port)
+        os.environ["DB_MIRROR_INTERVAL"] = "0"
     sys.path.insert(0, str(ROOT))
 
     from app import security, settings_store
@@ -523,7 +532,7 @@ def main() -> None:
     log_path = tmp / "server.log"
     log_file = open(log_path, "w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
-        [str(VENV_PY), "main.py"], cwd=str(ROOT), env=os.environ.copy(),
+        [str(VENV_PY), "run.py" if SPLIT else "main.py"], cwd=str(ROOT), env=os.environ.copy(),
         stdout=log_file, stderr=subprocess.STDOUT,
     )
 
@@ -532,7 +541,9 @@ def main() -> None:
     shots: list[tuple[str, Path]] = []
     try:
         if not wait_up(base, proc, log_path):
-            raise SystemExit("服务没起来")
+            raise SystemExit("前台服务没起来")
+        if SPLIT and not wait_up(back, proc, log_path):
+            raise SystemExit("后台服务没起来")
         raw_dir = tmp / "raw"
         raw_dir.mkdir()
         OUT.mkdir(parents=True, exist_ok=True)
@@ -614,10 +625,30 @@ def main() -> None:
             shot(page, "settings")
 
             # 7. 管理后台
-            page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
-            page.wait_for_selector(".admin-nav", timeout=20000)
-            page.wait_for_timeout(1600)
-            shot(page, "admin")
+            # 分离模式下走独立后台端口：__CLOUDNETP_ADMIN__ 注入 → 前台导航隐藏，
+            # 只留后台分类栏；单端口仍走站内 #/admin（老形态）。
+            if SPLIT:
+                admin_ctx = browser.new_context(
+                    viewport={"width": DESK_W, "height": DESK_H}, device_scale_factor=2,
+                    locale="zh-CN", color_scheme="dark",
+                )
+                admin_ctx.add_cookies([{"name": settings.COOKIE_NAME, "value": cookie, "url": back}])
+                admin_page = admin_ctx.new_page()
+                admin_page.add_init_script("try { localStorage.setItem('cloudnetp.lang', 'zh-CN'); } catch (e) {}")
+                admin_page.goto(back, wait_until="domcontentloaded")
+                admin_page.wait_for_selector("[data-tab]", timeout=25000)
+                admin_page.wait_for_timeout(1800)
+                shot(admin_page, "admin")
+                # 系统设置页
+                admin_page.locator(".admin-nav [data-tab]", has_text="系统设置").first.click()
+                admin_page.wait_for_timeout(1800)
+                shot(admin_page, "admin-settings")
+                admin_ctx.close()
+            else:
+                page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
+                page.wait_for_selector(".admin-nav", timeout=20000)
+                page.wait_for_timeout(1600)
+                shot(page, "admin")
             ctx.close()
 
             # 8. 手机端
