@@ -180,6 +180,7 @@ def main() -> None:
             shot(page, "upload")
             page.wait_for_timeout(6000)
             page.unroute("**/api/uploads/**")
+            page.add_style_tag(content=".upload-panel{display:none!important}")
 
             # 8. 看板娘 AI 对话面板
             page.eval_on_selector('[data-mascot-act="chat"]', "el => el.click()")
@@ -228,8 +229,13 @@ def main() -> None:
             page.wait_for_selector("[data-ai-audit-card]", timeout=20000)
             page.wait_for_timeout(900)
             page.add_style_tag(content="#mascot{display:none!important}")
+            # 卡片比视口高，吸顶的二级标签会盖在截图顶部；截图时临时藏掉
+            hide_tabs = page.add_style_tag(
+                content=".admin-subtabs{display:none!important}"
+            )
             ai_path = raw_dir / "admin-ai.png"
             page.locator("[data-ai-audit-card]").screenshot(path=str(ai_path))
+            hide_tabs.evaluate("el => el.remove()")
             shots.append(("admin-ai", ai_path))
             print("  截到 admin-ai.png")
 

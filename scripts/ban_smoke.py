@@ -30,7 +30,7 @@ from fastapi import HTTPException  # noqa: E402
 from starlette.requests import Request  # noqa: E402
 from starlette.responses import Response  # noqa: E402
 
-from app import audit, ban_service  # noqa: E402
+from app import audit, ban_service, settings_store  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine, ensure_schema  # noqa: E402
 from app.deps import get_current_user  # noqa: E402
@@ -244,6 +244,30 @@ def main() -> int:
         check("驳回后仍然封禁", alice.banned is True and res["status"] == "rejected", str(res))
         out = ban_router.submit_appeal(BanAppealIn(message="补充了新的说明材料", ticket=ticket), req(), db)
         check("驳回后可以再申诉", out.get("ok") is True and out["appeal"]["status"] == "pending")
+
+        # 24 小时上限可配置：默认 3，提高后还能提交，调低后立即拦住
+        third_id = out["appeal"]["id"]
+        ban_router.review_appeal(
+            third_id, AdminAppealReviewIn(approve=False, reply="仍不通过"), req(), db, sup
+        )
+        settings_store.set_value(db, "appeal_per_day", "5")
+        db.commit()
+        out = ban_router.submit_appeal(BanAppealIn(message="第四次说明", ticket=ticket), req(), db)
+        check("提高申诉上限后可以继续提交", out.get("ok") is True, str(out)[:80])
+        ban_router.review_appeal(
+            out["appeal"]["id"], AdminAppealReviewIn(approve=False, reply=""), req(), db, sup
+        )
+        settings_store.set_value(db, "appeal_per_day", "1")
+        db.commit()
+        try:
+            ban_router.submit_appeal(BanAppealIn(message="第五次说明", ticket=ticket), req(), db)
+            check("调低申诉上限后按新值拦截", False)
+        except HTTPException as exc:
+            check(
+                "调低申诉上限后按新值拦截",
+                exc.status_code == 429 and "1 条" in str(exc.detail),
+                f"{exc.status_code} {exc.detail}",
+            )
 
         print("== 7. 管理员申诉归超管 ==")
         patch(db, sup, adm, banned=True, ban_reason="管理员违规", ban_days=3)

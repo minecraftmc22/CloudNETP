@@ -486,6 +486,8 @@ CREATE TABLE IF NOT EXISTS ai_audits (
   target_id    BIGINT       NOT NULL,
   verdict      VARCHAR(12)  NOT NULL DEFAULT 'uncertain',
   reason       TEXT         NOT NULL,
+  user_reply   VARCHAR(500) NOT NULL DEFAULT '',
+  ban_days     INT          NULL,
   confidence   INT          NOT NULL DEFAULT 0,
   model        VARCHAR(120) NOT NULL DEFAULT '',
   raw          TEXT         NULL,

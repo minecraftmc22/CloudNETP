@@ -190,7 +190,7 @@
 .admin-body[data-tab="settings"][data-settings-group="site"]
   > .settings-card:not([data-card="site"]):not([data-card="appearance"]):not([data-card="seo"]):not([data-card="contact"]),
 .admin-body[data-tab="settings"][data-settings-group="feature"]
-  > .settings-card:not([data-card="limits"]):not([data-card="chat"]):not([data-card="quick"]),
+  > .settings-card:not([data-card="limits"]):not([data-card="chat"]):not([data-card="appeal"]):not([data-card="quick"]),
 .admin-body[data-tab="settings"][data-settings-group="system"]
   > .settings-card:not([data-card="update"]):not([data-card="db"]):not([data-card="netease"]):not([data-card="lyrics"]):not([data-card="ai"]):not([data-card="maintenance"]):not([data-card="security"]) {
   display: none;
@@ -276,6 +276,20 @@
   color: var(--text-2);
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+.ai-audit-row__reply {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--stroke);
+  font-size: calc(12px * var(--font-scale));
+  color: var(--text-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ai-audit-row__reply b {
+  margin-right: 6px;
+  color: var(--text-1);
+  font-weight: 600;
 }
 .ai-audit-row__blocked {
   margin-top: 6px;

@@ -3049,6 +3049,26 @@ export function renderAdmin(root, { tab } = {}) {
         </div>
       </section>
 
+      <section class="settings-card" data-card="appeal">
+        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-shield"/></svg>${t("申诉")}</div>
+        <div class="admin-form-grid">
+          <label class="field">
+            <span class="field__label">${t("每人 24 小时最多申诉次数")}</span>
+            <span class="textbox admin-unit">
+              <input data-key="appealPerDay" data-kind="number" data-multiplier="1" type="number" min="1" max="50" step="1"
+                     value="${Number(settings.appealPerDay ?? 3)}">
+              <span class="admin-unit__suffix">${t("次")}</span>
+            </span>
+          </label>
+        </div>
+        <div class="admin-hint">${t(
+          "防止同一账号反复刷申诉；管理员账号的申诉也计入该账号的次数，但审核仍只有超管能处理。修改后立即生效。"
+        )}</div>
+        <div class="admin-card__foot">
+          <button class="btn btn--accent" type="button" data-save="appeal">${t("保存申诉设置")}</button>
+        </div>
+      </section>
+
       <section class="settings-card" data-card="quick">
         <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-bolt"/></svg>快传取件码</div>
         <div class="admin-form-grid">
@@ -4855,6 +4875,13 @@ export function renderAdmin(root, { tab } = {}) {
   }
 
   function aiAuditConfigMarkup(cfg) {
+    const total = Math.max(5, Number(cfg.autoIntervalSeconds || 300));
+    const unit = total >= 3600 && total % 3600 === 0
+      ? "hours"
+      : total >= 60 && total % 60 === 0
+        ? "minutes"
+        : "seconds";
+    const amount = unit === "hours" ? total / 3600 : unit === "minutes" ? total / 60 : total;
     return H`
       <section class="settings-card" data-ai-audit-card>
         <div class="settings-card__head">
@@ -4935,11 +4962,23 @@ export function renderAdmin(root, { tab } = {}) {
               value="${Number(cfg.autoMinConfidence ?? 90)}"></span>
           </label>
           <label class="field">
-            <span class="field__label">${t("检查间隔（分钟）")}</span>
-            <span class="textbox"><input data-ai-audit="autoIntervalMinutes" type="number" min="1" max="1440"
-              value="${Number(cfg.autoIntervalMinutes ?? 5)}"></span>
+            <span class="field__label">${t("检查间隔")}</span>
+            <span class="textbox"><input data-ai-audit="autoIntervalValue" type="number" min="1" max="604800"
+              value="${amount}"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("间隔单位")}</span>
+            <span class="selectbox">
+              <select data-ai-audit="autoIntervalUnit">
+                <option value="seconds" ${unit === "seconds" ? "selected" : ""}>${t("秒")}</option>
+                <option value="minutes" ${unit === "minutes" ? "selected" : ""}>${t("分钟")}</option>
+                <option value="hours" ${unit === "hours" ? "selected" : ""}>${t("小时")}</option>
+              </select>
+              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+            </span>
           </label>
         </div>
+        <p class="admin-hint">${t("自动处置按这个间隔执行，最短 5 秒；保存后热生效。")}</p>
         <p class="admin-hint">${t(
           "自动处置会直接修改举报/申诉状态，请先确认提示词与阈值。建议先只给建议，观察一段时间再开启。"
         )}</p>
@@ -4957,6 +4996,13 @@ export function renderAdmin(root, { tab } = {}) {
     const ai = item.ai;
     const kindLabel = { report: "分享举报", chat: "聊天举报", appeal: "申诉" }[item.kind] || item.kind;
     const canApply = Boolean(ai && ai.verdict !== "uncertain" && !item.applyBlocked && !ai.applied);
+    const banDays = item.kind === "appeal" ? ai?.banDays : null;
+    const banText =
+      banDays === 0
+        ? t("建议永久封禁")
+        : banDays != null
+          ? t("建议封禁 {n} 天", { n: banDays })
+          : "";
     return H`
       <div class="ai-audit-row" data-ai-kind="${item.kind}" data-ai-id="${item.id}">
         <div class="ai-audit-row__main">
@@ -4971,8 +5017,13 @@ export function renderAdmin(root, { tab } = {}) {
             ai
               ? H`<div class="ai-audit-row__verdict">${aiVerdictChip(ai)}${
                   ai.applied ? H`<span class="admin-badge is-ok">${t("已处置")}</span>` : ""
-                }</div>
-                 <div class="ai-audit-row__reason">${escapeHtml(ai.reason || "")}</div>`
+                }${banText ? H`<span class="admin-badge is-warn">${banText}</span>` : ""}</div>
+                 <div class="ai-audit-row__reason">${escapeHtml(ai.reason || "")}</div>
+                 ${
+                   ai.userReply
+                     ? H`<div class="ai-audit-row__reply"><b>${t("给用户")}</b>${escapeHtml(ai.userReply)}</div>`
+                     : ""
+                 }`
               : H`<span class="muted">${t("未审核")}</span>`
           }
           ${item.applyBlocked ? H`<div class="ai-audit-row__blocked">${escapeHtml(t(item.applyBlocked))}</div>` : ""}
@@ -5007,7 +5058,13 @@ export function renderAdmin(root, { tab } = {}) {
         maxOutput: Number(value("maxOutput") || 600),
         autoEnabled: Boolean(card.querySelector('[data-ai-audit-flag="autoEnabled"]')?.checked),
         autoMinConfidence: Number(value("autoMinConfidence") || 90),
-        autoIntervalMinutes: Number(value("autoIntervalMinutes") || 5),
+        autoIntervalSeconds: Math.max(
+          5,
+          Math.round(
+            Number(value("autoIntervalValue") || 5) *
+              ({ seconds: 1, minutes: 60, hours: 3600 }[value("autoIntervalUnit")] || 60)
+          )
+        ),
       };
       const key = value("key");
       if (key) payload.key = key;
@@ -5090,6 +5147,31 @@ export function renderAdmin(root, { tab } = {}) {
       });
     });
 
+    host.querySelector('[data-ai-audit-act="batch"]')?.addEventListener("click", async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      btn.textContent = t("正在批量审核…");
+      try {
+        const data = await api.post(
+          `/api/admin/ai-audit/batch?kind=${encodeURIComponent(filter)}&limit=10`,
+          {}
+        );
+        if (data.ran) {
+          Toast.success(
+            t("已审核 {n} 条", { n: data.ran }) +
+              (data.failed ? `，${t("失败 {n} 条", { n: data.failed })}` : "")
+          );
+        } else {
+          Toast.info(t("没有新的待审内容"));
+        }
+        await reload();
+      } catch (err) {
+        Toast.error(err.message || t("批量审核失败"));
+        btn.disabled = false;
+        btn.textContent = t("一键 AI 审核");
+      }
+    });
+
     const rowOf = (el) => {
       const row = el.closest("[data-ai-kind]");
       if (!row) return null;
@@ -5122,11 +5204,19 @@ export function renderAdmin(root, { tab } = {}) {
       if (event.target.closest("[data-ai-apply]")) {
         const meta = AI_VERDICT[item.ai?.verdict] || AI_VERDICT.uncertain;
         const approve = item.ai?.verdict === "approve";
+        const banText =
+          item.kind === "appeal" && item.ai?.banDays != null
+            ? item.ai.banDays === 0
+              ? t("建议永久封禁")
+              : t("建议封禁 {n} 天", { n: item.ai.banDays })
+            : "";
         const ok = await Dialog.confirm({
           title: t("采纳 AI 建议"),
-          message: `${t(meta.label)}（${Number(item.ai?.confidence || 0)}%）\n\n${item.ai?.reason || ""}\n\n${t(
-            "确认按这个结论处理？"
-          )}`,
+          message: `${t(meta.label)}（${Number(item.ai?.confidence || 0)}%）\n\n${t("管理员依据：{text}", {
+            text: item.ai?.reason || "",
+          })}\n\n${t("给用户的回复：{text}", {
+            text: item.ai?.userReply || "",
+          })}${banText ? `\n${banText}` : ""}\n\n${t("确认按这个结论处理？")}`,
           confirmText: approve ? t("确认通过") : t("确认驳回"),
           danger: approve && item.kind !== "appeal",
         });
@@ -5135,8 +5225,7 @@ export function renderAdmin(root, { tab } = {}) {
           await api.post("/api/admin/ai-audit/apply", {
             kind: item.kind,
             id: item.id,
-            reply:
-              item.kind === "appeal" ? String(item.ai?.reason || "").slice(0, 200) : "",
+            reply: String(item.ai?.userReply || "").slice(0, 200),
           });
           Toast.success(t("已处理"));
           const index = rows.indexOf(item);
@@ -5195,6 +5284,7 @@ export function renderAdmin(root, { tab } = {}) {
             ).join("")}
           </div>
           <div class="grow"></div>
+          <button class="btn btn--accent btn--sm" type="button" data-ai-audit-act="batch">${t("一键 AI 审核")}</button>
           <button class="btn btn--subtle btn--sm" type="button" data-ai-audit-act="refresh">${t("刷新")}</button>
         </div>
         <div class="ai-audit-list" data-ai-audit-list></div>

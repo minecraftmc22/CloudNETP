@@ -197,6 +197,8 @@ def main() -> int:
             page.fill('[data-ai-audit="key"]', "sk-ui-123456")
             page.fill('[data-ai-audit="model"]', "ui-model")
             page.select_option('[data-ai-audit="protocol"]', "openai")
+            page.fill('[data-ai-audit="autoIntervalValue"]', "30")
+            page.select_option('[data-ai-audit="autoIntervalUnit"]', "seconds")
             page.evaluate(
                 """() => {
                     const box = document.querySelector('[data-ai-audit-flag="enabled"]');
@@ -209,6 +211,10 @@ def main() -> int:
             placeholder = page.get_attribute('[data-ai-audit="key"]', "placeholder") or ""
             check("保存后密钥只回掩码", "3456" in placeholder and "sk-ui" not in placeholder, placeholder)
             check("地址回显", page.input_value('[data-ai-audit="baseUrl"]') == fake_base)
+            cfg_now = page.evaluate(
+                "async () => (await (await fetch('/api/admin/ai-audit/config', { credentials: 'include' })).json()).config"
+            )
+            check("间隔按秒回显", cfg_now.get("autoIntervalSeconds") == 30, str(cfg_now.get("autoIntervalSeconds")))
 
             print("\n[C] 测试连接")
             Handler.replies.put("ok")
@@ -217,11 +223,34 @@ def main() -> int:
             status = (page.text_content("[data-ai-audit-status]") or "").strip()
             check("测试连接成功", "连接正常" in status, status)
 
+            print("\n[C2] 一键 AI 审核")
+            Handler.replies.put(
+                json.dumps(
+                    {
+                        "verdict": "approve",
+                        "confidence": 91,
+                        "reason": "批量判定：明显广告",
+                        "user_reply": "给用户的批量回复",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            page.click('[data-ai-audit-act="batch"]')
+            page.wait_for_selector(".ai-audit-row [data-ai-apply]", timeout=30000)
+            row_text = page.text_content(".ai-audit-row") or ""
+            check("一键审核出建议", "建议通过" in row_text, row_text[:80])
+            check("行内显示给用户的回复", "给用户的批量回复" in row_text, row_text[:120])
+
             print("\n[D] 队列跑 AI + 一键采纳")
             page.wait_for_selector(".ai-audit-row", timeout=20000)
             Handler.replies.put(
                 json.dumps(
-                    {"verdict": "approve", "confidence": 93, "reason": "明显广告"},
+                    {
+                        "verdict": "approve",
+                        "confidence": 93,
+                        "reason": "明显广告",
+                        "user_reply": "举报已处理",
+                    },
                     ensure_ascii=False,
                 )
             )

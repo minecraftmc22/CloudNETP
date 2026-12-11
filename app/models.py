@@ -809,7 +809,12 @@ class AiAudit(Base):
     target_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     # approve / reject / uncertain
     verdict: Mapped[str] = mapped_column(String(12), nullable=False, default="uncertain")
+    # 给管理员看的判断依据
     reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # 给用户看的回复（申诉/聊天举报通知用；留空回落到 reason）
+    user_reply: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    # 仅申诉：AI 建议的封禁天数（0 = 永久，NULL = 保持现有封禁时间）
+    ban_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confidence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     model: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     # 模型原始输出，解析失败时排查用

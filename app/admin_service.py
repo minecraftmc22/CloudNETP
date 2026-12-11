@@ -390,6 +390,8 @@ def settings_payload(db: Session) -> dict:
         "chatGroupMaxMembers": num("chat_group_max_members") or 200,
         # 每个群的群文件配额（GB）
         "groupFileQuotaGb": num("group_file_quota_gb") or 10,
+        # 封禁申诉：24 小时内最多提交几条
+        "appealPerDay": num("appeal_per_day") or 3,
         # 站点默认外观：对没自己选过壁纸 / 主题色 / 主题风格的用户生效
         "defaultWallpaper": values.get("default_wallpaper", "sakura") or "sakura",
         "defaultAccentColor": values.get("default_accent_color", "#c084fc") or "#c084fc",

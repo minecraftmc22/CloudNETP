@@ -531,6 +531,8 @@ class AdminSettingsIn(CamelModel):
     chat_group_max_members: int | None = Field(default=None, ge=2, le=2000)
     # 每个群的群文件配额（GB）
     group_file_quota_gb: int | None = Field(default=None, ge=1, le=1024)
+    # 封禁申诉：同一账号 24 小时内最多提交几条
+    appeal_per_day: int | None = Field(default=None, ge=1, le=50)
     # 站点默认外观：壁纸限六档预设（不含 custom，那是用户自己上传的图）；主题色 #rrggbb
     default_wallpaper: str | None = Field(
         default=None, pattern="^(sakura|night|cream|plain|black|white)$"
@@ -569,7 +571,8 @@ class AiAuditConfigIn(CamelModel):
     max_output: int | None = Field(default=None, ge=100, le=4000)
     auto_enabled: bool | None = None
     auto_min_confidence: int | None = Field(default=None, ge=0, le=100)
-    auto_interval_minutes: int | None = Field(default=None, ge=1, le=1440)
+    # 自动处置间隔（秒）：最短 5 秒，最长 7 天；旧配置的分钟会在读取时换算
+    auto_interval_seconds: int | None = Field(default=None, ge=5, le=604800)
 
 
 class AiAuditTestIn(AiAuditConfigIn):

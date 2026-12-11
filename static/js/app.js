@@ -510,8 +510,10 @@ function enterApp(user) {
   // 只取第一段：#/admin/reports 这类带子段的地址要保留子段。
   const hashRoute = location.hash.replace(/^#\/?/, "").split("/")[0];
   if (ADMIN_EDITION) {
-    // 后台端口不问地址栏写的是什么，一律落到管理后台
-    if (!location.hash.startsWith("#/admin")) location.hash = "#/admin";
+    // 后台端口只放管理后台与消息中心；通知点进去要能看到待审队列
+    if (!location.hash.startsWith("#/admin") && !location.hash.startsWith("#/notices")) {
+      location.hash = "#/admin";
+    }
   } else if (!location.hash || !location.hash.startsWith("#/") || !TITLES[hashRoute]) {
     location.hash = "#/files";
   }
@@ -725,8 +727,8 @@ function route() {
   store.set({ route: name });
 
   if (ADMIN_EDITION) {
-    // 后台端口只有一个页面，其它路由一律拉回 #/admin
-    if (name !== "admin") {
+    // 后台端口只有管理后台和消息中心；其它路由一律拉回 #/admin
+    if (name !== "admin" && name !== "notices") {
       location.hash = "#/admin";
       return;
     }

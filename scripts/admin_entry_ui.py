@@ -221,6 +221,19 @@ def main() -> int:
             page.click('.admin-subtab[data-settings-section="feature"]')
             page.wait_for_timeout(300)
             check("切「功能」显示配额卡", page.locator('[data-card="limits"]').is_visible())
+            check("切「功能」显示申诉次数卡", page.locator('[data-card="appeal"]').is_visible())
+            appeal_card = page.locator('[data-card="appeal"]')
+            appeal_card.locator('[data-key="appealPerDay"]').fill("5")
+            appeal_card.locator('[data-save="appeal"]').click()
+            page.wait_for_timeout(1000)
+            saved = page.evaluate(
+                "async () => await (await fetch('/api/admin/settings', { credentials: 'include' })).json()"
+            )
+            check(
+                "申诉次数保存生效",
+                (saved.get("settings") or {}).get("appealPerDay") == 5,
+                str((saved.get("settings") or {}).get("appealPerDay")),
+            )
             check("切「功能」后站点卡隐藏", page.locator('[data-card="site"]').is_hidden())
             page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_timeout(300)

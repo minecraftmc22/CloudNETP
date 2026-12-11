@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import threading
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -36,6 +37,7 @@ from app.models import (  # noqa: E402
     AiAudit,
     BanAppeal,
     ChatReport,
+    Notice,
     ShareReport,
     User,
     utcnow,
@@ -81,10 +83,22 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def reply(verdict: str, confidence: int, reason: str = "") -> None:
+def reply(
+    verdict: str,
+    confidence: int,
+    reason: str = "",
+    user_reply: str = "",
+    ban_days: int | None = None,
+) -> None:
     Handler.replies.put(
         json.dumps(
-            {"verdict": verdict, "confidence": confidence, "reason": reason or "测试理由"},
+            {
+                "verdict": verdict,
+                "confidence": confidence,
+                "reason": reason or "测试理由",
+                "user_reply": user_reply or f"给用户：{reason or '测试理由'}",
+                "ban_days": ban_days,
+            },
             ensure_ascii=False,
         )
     )
@@ -180,10 +194,15 @@ def main() -> int:
                 "model": "audit-model",
                 "autoEnabled": False,
                 "autoMinConfidence": 90,
-                "autoIntervalMinutes": 1,
+                "autoIntervalSeconds": 30,
             },
         )
         check("配置已就绪", cfg["ready"] is True)
+        check("自动处置间隔回显", cfg.get("autoIntervalSeconds") == 30, str(cfg.get("autoIntervalSeconds")))
+        check(
+            "旧分钟配置换算成秒",
+            ai_audit_config._decrypt({"autoIntervalMinutes": 2}).get("autoIntervalSeconds") == 120,
+        )
         check("密钥只回掩码", cfg["hasKey"] and "sk-test" not in json.dumps(cfg))
         raw = db.execute(
             text("select v from system_settings where k='ai_audit_config'")
@@ -191,12 +210,19 @@ def main() -> int:
         check("密钥密文入库", "enc:" in raw and "sk-test" not in raw)
 
         print("\n[B] 三类对象 AI 审核")
-        reply("approve", 92, "广告内容明显")
+        reply("approve", 92, "广告内容明显", user_reply="举报已处理，相关分享已下架")
         result = ai_audit_service.run(db, "report", report.id, admin_id=admin.id)
         check("分享举报判定通过", result["verdict"] == "approve" and result["confidence"] == 92)
+        check(
+            "管理员理由与用户回复分开",
+            result["reason"] == "广告内容明显"
+            and result["userReply"] == "举报已处理，相关分享已下架",
+            str(result),
+        )
         q = ai_audit_service.queue(db, kind="all", limit=10, me=admin)
         item = next(x for x in q["items"] if x["kind"] == "report" and x["id"] == report.id)
         check("队列带出 AI 结果", item["ai"] and item["ai"]["verdict"] == "approve")
+        check("队列带出用户回复", item["ai"]["userReply"] == "举报已处理，相关分享已下架")
 
         reply("reject", 80, "没有证据")
         result = ai_audit_service.run(db, "chat", chat.id, admin_id=admin.id)
@@ -223,6 +249,79 @@ def main() -> int:
             )
         )
         check("结果标记为已处置", applied is not None and applied.applied is True)
+
+        print("\n[C2] 申诉驳回时 AI 改封禁时长")
+        target.banned = True
+        target.ban_reason = "spam"
+        target.banned_at = utcnow()
+        target.ban_until = None
+        db.add(target)
+        appeal3 = BanAppeal(
+            user_id=target.id,
+            message="再给我一次机会",
+            status="pending",
+            ban_reason="spam",
+            created_at=utcnow(),
+        )
+        db.add(appeal3)
+        db.commit()
+        db.refresh(appeal3)
+        reply(
+            "reject",
+            88,
+            "重复违规，维持封禁",
+            user_reply="维持封禁，请 7 天后再申诉",
+            ban_days=7,
+        )
+        result = ai_audit_service.run(db, "appeal", appeal3.id, admin_id=admin.id)
+        check("AI 给出封禁天数", result["banDays"] == 7, str(result.get("banDays")))
+        check("用户回复入库", result["userReply"] == "维持封禁，请 7 天后再申诉")
+        ai_audit_service.apply(db, "appeal", appeal3.id, admin=admin)
+        db.expire_all()
+        row3 = db.get(BanAppeal, appeal3.id)
+        target = db.get(User, target.id)
+        check("申诉已驳回", row3.status == "rejected", row3.status)
+        check("用户看到 AI 回复", row3.reply == "维持封禁，请 7 天后再申诉", str(row3.reply))
+        check("账号仍在封禁", target.banned is True)
+        check(
+            "封禁到期时间改为 7 天后",
+            target.ban_until is not None
+            and timedelta(days=6, hours=23) < target.ban_until - utcnow() <= timedelta(days=7, minutes=1),
+            str(target.ban_until),
+        )
+
+        print("\n[C3] AI 无法决定 -> 通知管理员")
+        target3 = User(
+            username="audituncertain",
+            password_hash=hash_password("Passw0rd!2024"),
+            banned=True,
+            ban_reason="spam",
+            banned_at=utcnow(),
+            created_at=utcnow(),
+        )
+        db.add(target3)
+        db.commit()
+        db.refresh(target3)
+        appeal4 = BanAppeal(
+            user_id=target3.id,
+            message="证据不足的申诉",
+            status="pending",
+            ban_reason="spam",
+            created_at=utcnow(),
+        )
+        db.add(appeal4)
+        db.commit()
+        db.refresh(appeal4)
+        notice_title = "AI 无法判断是否解封，请人工审核"
+        before = db.query(Notice).filter(Notice.title == notice_title).count()
+        reply("uncertain", 20, "材料不足，无法判断")
+        ai_audit_service.run(db, "appeal", appeal4.id, admin_id=admin.id)
+        after = db.query(Notice).filter(Notice.title == notice_title).count()
+        check("AI 不确定时通知管理员", after > before, f"{before} -> {after}")
+        reply("uncertain", 20, "材料仍然不足")
+        ai_audit_service.run(db, "appeal", appeal4.id, admin_id=admin.id)
+        again = db.query(Notice).filter(Notice.title == notice_title).count()
+        check("同一结论重跑不重复通知", again == after, f"{after} -> {again}")
 
         print("\n[D] uncertain 不允许采纳")
         extra = ShareReport(
@@ -313,6 +412,33 @@ def main() -> int:
         check("Anthropic 也能解析", result["verdict"] == "reject")
         paths = [path for path, _ in Handler.requests]
         check("确实走了 /messages", any(p.endswith("/messages") for p in paths), str(paths[-1:]))
+
+        print("\n[G2] 一键批量审核")
+        batch1 = ShareReport(
+            share_id=0, token="d" * 20, first_name="batch-1.txt", size=1,
+            reason="批量 1", status="pending", created_at=utcnow(),
+        )
+        batch2 = ShareReport(
+            share_id=0, token="e" * 20, first_name="batch-2.txt", size=1,
+            reason="批量 2", status="pending", created_at=utcnow(),
+        )
+        db.add_all([batch1, batch2])
+        db.commit()
+        db.refresh(batch1)
+        db.refresh(batch2)
+        reply("approve", 90, "批量通过", user_reply="已处理 1")
+        reply("reject", 85, "批量驳回", user_reply="已处理 2")
+        batch = ai_audit_service.batch_run(db, kind="report", limit=5, admin_id=admin.id)
+        check("一键审核跑了 2 条", batch["ran"] == 2 and batch["failed"] == 0, str(batch)[:100])
+        check(
+            "批量结果已入库",
+            db.scalar(
+                select(AiAudit).where(
+                    AiAudit.target_type == "report", AiAudit.target_id == batch1.id
+                )
+            )
+            is not None,
+        )
 
         print("\n[H] 审计动作")
         check("AI 审核动作有中文名", audit.describe("ai_audit_run")["label"] == "AI 审核")

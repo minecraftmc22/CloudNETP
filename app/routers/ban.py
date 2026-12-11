@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from .. import ban_service
 from .. import notice_service
+from .. import settings_store
 from ..config import settings
 from ..db import get_db
 from ..deps import require_admin
@@ -29,7 +30,7 @@ router = APIRouter(prefix="/api", tags=["ban"])
 
 BAN_COOKIE = ban_service.BAN_COOKIE
 MAX_MESSAGE = 1000
-# 同一账号 24 小时内最多提交几条，防止刷后台
+# 24 小时内最多提交几条，默认 3；管理员可在后台「系统设置 → 功能 → 申诉」里改
 APPEAL_PER_DAY = 3
 
 
@@ -119,8 +120,12 @@ def submit_appeal(
         )
         or 0
     )
-    if recent >= APPEAL_PER_DAY:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "今天提交的申诉太多了，明天再来吧")
+    limit = max(1, min(50, settings_store.get_int(db, "appeal_per_day") or APPEAL_PER_DAY))
+    if recent >= limit:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"24 小时内最多提交 {limit} 条申诉，请稍后再试",
+        )
 
     row = BanAppeal(
         user_id=user.id,

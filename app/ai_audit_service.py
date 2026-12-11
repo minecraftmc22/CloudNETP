@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import admin_service, ai_audit_config, ai_service, ban_service, chat_service
-from . import db_failover, node_service, storage
+from . import db_failover, node_service, notice_service, storage
 from .models import (
     AiAudit,
     BanAppeal,
@@ -41,6 +42,8 @@ VERDICTS = {"approve", "reject", "uncertain"}
 
 _TIMEOUT = 60
 _MAX_PROMPT_BYTES = 12_000
+# 模型没给 user_reply 时的兜底：不要拿管理员理由直接回给用户
+_DEFAULT_USER_REPLY = "处理结果已记录，如有疑问请联系管理员。"
 
 _RE_FENCE_START = re.compile(r"^```[A-Za-z0-9_-]*\s*")
 _RE_FENCE_END = re.compile(r"\s*```$")
@@ -183,10 +186,13 @@ def _render_subject(subject: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- #
 def _system_prompt(cfg: dict) -> str:
     text = (cfg.get("systemPrompt") or ai_audit_config.DEFAULT_PROMPT).strip()
-    if '"verdict"' not in text.lower():
+    if '"verdict"' not in text.lower() or '"user_reply"' not in text.lower():
         text += (
             '\n\n输出要求：只输出一个 JSON 对象，不要 Markdown：'
-            '{"verdict":"approve|reject|uncertain","confidence":0-100,"reason":"中文简述"}'
+            '{"verdict":"approve|reject|uncertain","confidence":0-100,'
+            '"reason":"给管理员看的中文依据","user_reply":"给用户看的中文回复",'
+            '"ban_days":null}。reason 与 user_reply 必须分开写；申诉驳回时 ban_days '
+            '可为 0（永久）/ N（从今天起 N 天）/ null（保持原封禁时间）。'
         )
     return text
 
@@ -273,10 +279,13 @@ def _extract_json(text: str) -> dict | None:
 def parse_result(text: str) -> dict[str, Any]:
     data = _extract_json(text)
     if not data:
+        reason = f"模型输出无法解析：{text[:500]}"
         return {
             "verdict": "uncertain",
             "confidence": 0,
-            "reason": f"模型输出无法解析：{text[:500]}",
+            "reason": reason,
+            "userReply": _DEFAULT_USER_REPLY,
+            "banDays": None,
             "raw": text,
         }
     raw_verdict = str(
@@ -300,7 +309,30 @@ def parse_result(text: str) -> dict[str, Any]:
     reason = str(data.get("reason") or data.get("explanation") or "").strip()[:1000]
     if not reason:
         reason = "模型没有给出理由"
-    return {"verdict": verdict, "confidence": confidence, "reason": reason, "raw": text}
+    user_reply = str(
+        data.get("user_reply") or data.get("userReply") or data.get("reply") or ""
+    ).strip()[:500]
+    if not user_reply:
+        user_reply = _DEFAULT_USER_REPLY
+    raw_days = data.get("ban_days", data.get("banDays"))
+    ban_days: int | None = None
+    if raw_days is not None:
+        text_days = str(raw_days).strip().lower()
+        if text_days in {"permanent", "forever", "永久", "永封"}:
+            ban_days = 0
+        else:
+            try:
+                ban_days = max(0, min(3650, int(float(text_days))))
+            except (TypeError, ValueError):
+                ban_days = None
+    return {
+        "verdict": verdict,
+        "confidence": confidence,
+        "reason": reason,
+        "userReply": user_reply,
+        "banDays": ban_days,
+        "raw": text,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -333,12 +365,19 @@ def run(
     result = parse_result(raw)
     row = _audit_row(db, kind, target_id)
     is_new = row is None
+    previous_verdict = None if is_new else row.verdict
     verdict_changed = not is_new and row.verdict != result["verdict"]
     if is_new:
         row = AiAudit(target_type=kind, target_id=int(target_id))
         db.add(row)
+    # 封禁天数只在「申诉被驳回」时有意义；其他情况一律不落
+    ban_days = result.get("banDays")
+    if kind != "appeal" or result["verdict"] != "reject":
+        ban_days = None
     row.verdict = result["verdict"]
     row.reason = result["reason"]
+    row.user_reply = result.get("userReply", "")[:500]
+    row.ban_days = ban_days
     row.confidence = result["confidence"]
     row.model = cfg["model"]
     row.raw = (result["raw"] or "")[:20000]
@@ -349,6 +388,19 @@ def run(
         row.applied_at = None
         row.applied_by = None
     row.updated_at = utcnow()
+    # 申诉 AI 判不了：通知管理员人工审核（同一个结论只提醒一次，避免重跑刷屏）
+    if (
+        kind == "appeal"
+        and result["verdict"] == "uncertain"
+        and previous_verdict != "uncertain"
+    ):
+        notice_service.notify_admins(
+            db,
+            "appeal",
+            "AI 无法判断是否解封，请人工审核",
+            f"{subject.get('title') or '申诉'}：{result['reason'][:120]}",
+            "#/admin/appeals",
+        )
     log_action(
         db,
         "ai_audit_auto" if auto else "ai_audit_run",
@@ -358,6 +410,7 @@ def run(
             "id": int(target_id),
             "verdict": result["verdict"],
             "confidence": result["confidence"],
+            "banDays": ban_days,
         },
     )
     db.commit()
@@ -368,6 +421,8 @@ def run(
         "verdict": result["verdict"],
         "confidence": result["confidence"],
         "reason": result["reason"],
+        "userReply": result.get("userReply", ""),
+        "banDays": ban_days,
         "model": cfg["model"],
     }
 
@@ -402,7 +457,15 @@ def _apply_chat(db: Session, target_id: int, approve: bool, admin, reply: str) -
     )
 
 
-def _apply_appeal(db: Session, target_id: int, approve: bool, admin, reply: str, auto: bool) -> None:
+def _apply_appeal(
+    db: Session,
+    target_id: int,
+    approve: bool,
+    admin,
+    reply: str,
+    auto: bool,
+    ban_days: int | None = None,
+) -> None:
     row = db.get(BanAppeal, int(target_id))
     if row is None:
         raise AiAuditError("申诉不存在", 404)
@@ -424,11 +487,23 @@ def _apply_appeal(db: Session, target_id: int, approve: bool, admin, reply: str,
         reply=reply or "根据 AI 审核建议处理",
         actor_id=getattr(admin, "id", None),
     )
+    # 驳回时 AI 可以改封禁时间：0 = 永久；N = 从今天起 N 天；None = 保持原样
+    if not approve and ban_days is not None:
+        days = max(0, min(3650, int(ban_days)))
+        target.banned = True
+        target.banned_at = utcnow()
+        target.ban_until = None if days == 0 else utcnow() + timedelta(days=days)
+        db.add(target)
     log_action(
         db,
         "admin_appeal_approve" if approve else "admin_appeal_reject",
         getattr(admin, "id", None),
-        {"target": target.username, "appealId": row.id, "via": "ai"},
+        {
+            "target": target.username,
+            "appealId": row.id,
+            "via": "ai",
+            "banDays": ban_days if not approve else None,
+        },
     )
 
 
@@ -448,12 +523,22 @@ def apply(
     if review.verdict not in ("approve", "reject"):
         raise AiAuditError("AI 给出的结论不确定，请人工判断", 400)
     approve = review.verdict == "approve"
+    # 给用户的回复优先用 AI 的 user_reply；旧记录没有时给中性兜底，别把管理员理由发出去
+    user_reply = (reply or review.user_reply or "").strip()[:200] or _DEFAULT_USER_REPLY
     if kind == "report":
         _apply_report(db, int(target_id), approve, admin)
     elif kind == "chat":
-        _apply_chat(db, int(target_id), approve, admin, reply)
+        _apply_chat(db, int(target_id), approve, admin, user_reply)
     elif kind == "appeal":
-        _apply_appeal(db, int(target_id), approve, admin, reply, auto)
+        _apply_appeal(
+            db,
+            int(target_id),
+            approve,
+            admin,
+            user_reply,
+            auto,
+            review.ban_days,
+        )
     else:
         raise AiAuditError("未知审核类型", 400)
     review.applied = True
@@ -463,7 +548,12 @@ def apply(
         db,
         "ai_audit_auto_apply" if auto else "ai_audit_apply",
         getattr(admin, "id", None),
-        {"kind": kind, "id": int(target_id), "verdict": review.verdict},
+        {
+            "kind": kind,
+            "id": int(target_id),
+            "verdict": review.verdict,
+            "banDays": review.ban_days,
+        },
     )
     db.commit()
     return {
@@ -472,6 +562,44 @@ def apply(
         "id": int(target_id),
         "verdict": review.verdict,
         "applied": True,
+    }
+
+
+def batch_run(
+    db: Session,
+    *,
+    kind: str = "all",
+    limit: int = 10,
+    admin_id: int | None = None,
+) -> dict[str, Any]:
+    """一键审核：把还没有 AI 结果的待审项逐条跑一遍。
+
+    每类最多 ``limit`` 条（1–20），单条失败不打断后面的；每条 run 自带提交。
+    """
+    if kind not in KINDS and kind != "all":
+        raise AiAuditError("未知审核类型", 400)
+    wanted = KINDS if kind == "all" else (kind,)
+    per_kind = max(1, min(20, int(limit)))
+    items: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for name in wanted:
+        for row in _pending_without_review(db, name, per_kind):
+            try:
+                items.append(run(db, name, row.id, admin_id=admin_id))
+            except AiAuditError as exc:
+                db.rollback()
+                failed.append({"kind": name, "id": row.id, "error": exc.message})
+            except Exception:
+                db.rollback()
+                log.exception("AI 批量审核失败：%s #%s", name, row.id)
+                failed.append({"kind": name, "id": row.id, "error": "审核失败"})
+    return {
+        "ok": True,
+        "kind": kind,
+        "ran": len(items),
+        "failed": len(failed),
+        "items": items,
+        "errors": failed,
     }
 
 
@@ -548,6 +676,8 @@ def queue(db: Session, *, kind: str = "all", limit: int = 30, me: User | None = 
                 ai = {
                     "verdict": review.verdict,
                     "reason": review.reason,
+                    "userReply": review.user_reply or "",
+                    "banDays": review.ban_days,
                     "confidence": review.confidence,
                     "model": review.model,
                     "applied": bool(review.applied),
@@ -669,8 +799,10 @@ def _auto_cycle(db: Session, cfg: dict) -> None:
 
 
 def _loop() -> None:
+    global _last_run
     while True:
-        time.sleep(30)
+        # 5 秒一轮：支持「秒」级间隔；配置读取很轻，不需要更密的轮询
+        time.sleep(5)
         try:
             with db_failover.current_sessionmaker()() as db:
                 cfg = ai_audit_config.resolved(db)
@@ -678,7 +810,7 @@ def _loop() -> None:
                     continue
                 if not ai_audit_config.ready(cfg):
                     continue
-                interval = max(1, int(cfg.get("autoIntervalMinutes") or 5)) * 60
+                interval = max(5, int(cfg.get("autoIntervalSeconds") or 300))
                 now = time.time()
                 if now - _last_run < interval:
                     continue

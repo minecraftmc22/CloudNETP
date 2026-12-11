@@ -222,6 +222,15 @@ def main() -> int:
                 bool(first and second and second["y"] >= first["y"] + first["height"] - 1),
                 f"{first} / {second}",
             )
+            apage.click("#notice-btn")
+            apage.wait_for_selector(".notice-body", timeout=15000)
+            check(
+                "后台点通知能打开消息中心",
+                apage.url.endswith("#/notices"),
+                apage.url,
+            )
+            apage.evaluate("location.hash = '#/admin'")
+            apage.wait_for_selector("[data-tab]", timeout=20000)
             apage.screenshot(path=str(OUT / "split_admin_site.png"))
             actx.close()
 

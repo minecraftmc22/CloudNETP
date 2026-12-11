@@ -42,7 +42,10 @@ def put_config(
     patch = payload.model_dump(exclude_none=True, by_alias=True)
     if not patch:
         return {"config": ai_audit_config.snapshot(db)}
-    config = ai_audit_config.save(db, patch)
+    try:
+        config = ai_audit_config.save(db, patch)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     log_action(
         db,
         "ai_audit_config",
@@ -99,6 +102,22 @@ def get_queue(
 ) -> dict:
     try:
         return ai_audit_service.queue(db, kind=kind, limit=limit, me=me)
+    except ai_audit_service.AiAuditError as exc:
+        _raise(exc)
+
+
+@router.post("/batch")
+def batch_audit(
+    request: Request,
+    db: DbSession,
+    me: AdminUser,
+    kind: str = Query(default="all", pattern="^(all|report|chat|appeal)$"),
+    limit: int = Query(default=10, ge=1, le=20),
+) -> dict:
+    """一键审核：只处理还没有 AI 结果的待审项，每类最多 limit 条。"""
+    check_origin(request)
+    try:
+        return ai_audit_service.batch_run(db, kind=kind, limit=limit, admin_id=me.id)
     except ai_audit_service.AiAuditError as exc:
         _raise(exc)
 

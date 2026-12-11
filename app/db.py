@@ -180,6 +180,11 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "decided_at": "DATETIME NULL",
         "result_seen": "BOOLEAN NOT NULL DEFAULT 1",
     },
+    "ai_audits": {
+        # 给用户看的回复，以及 AI 建议的封禁天数（NULL = 不改，0 = 永久）
+        "user_reply": "VARCHAR(500) NOT NULL DEFAULT ''",
+        "ban_days": "INTEGER NULL",
+    },
     "share_reports": {
         # 来自快传取件码的举报：记 quick_transfers.id（此时 share_id 为 0）
         "quick_id": "BIGINT NULL",
