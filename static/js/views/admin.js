@@ -4992,7 +4992,7 @@ export function renderAdmin(root, { tab } = {}) {
       </section>`;
   }
 
-  function aiAuditRowMarkup(item) {
+  function aiAuditRowMarkup(item, cfg) {
     const ai = item.ai;
     const kindLabel = { report: "分享举报", chat: "聊天举报", appeal: "申诉" }[item.kind] || item.kind;
     const canApply = Boolean(ai && ai.verdict !== "uncertain" && !item.applyBlocked && !ai.applied);
@@ -5003,6 +5003,14 @@ export function renderAdmin(root, { tab } = {}) {
         : banDays != null
           ? t("建议封禁 {n} 天", { n: banDays })
           : "";
+    const autoThreshold = Number(cfg?.autoMinConfidence ?? 90);
+    const belowAuto = Boolean(
+      cfg?.autoEnabled &&
+        ai &&
+        ai.verdict !== "uncertain" &&
+        !ai.applied &&
+        Number(ai.confidence || 0) < autoThreshold
+    );
     return H`
       <div class="ai-audit-row" data-ai-kind="${item.kind}" data-ai-id="${item.id}">
         <div class="ai-audit-row__main">
@@ -5027,6 +5035,14 @@ export function renderAdmin(root, { tab } = {}) {
               : H`<span class="muted">${t("未审核")}</span>`
           }
           ${item.applyBlocked ? H`<div class="ai-audit-row__blocked">${escapeHtml(t(item.applyBlocked))}</div>` : ""}
+          ${
+            belowAuto
+              ? H`<div class="ai-audit-row__hint">${t(
+                  "未自动处理：置信度 {n}% 低于自动处置阈值 {min}%",
+                  { n: Number(ai.confidence || 0), min: autoThreshold }
+                )}</div>`
+              : ""
+          }
         </div>
         <div class="ai-audit-row__ops">
           <button class="btn btn--subtle btn--sm" type="button" data-ai-run>${
@@ -5124,7 +5140,7 @@ export function renderAdmin(root, { tab } = {}) {
     });
   }
 
-  function bindAiAuditQueue(host, data, reload, goTo) {
+  function bindAiAuditQueue(host, data, reload, goTo, cfg) {
     const listEl = host.querySelector("[data-ai-audit-list]");
     if (!listEl) return;
     const rows = [...(data.items || [])];
@@ -5134,7 +5150,7 @@ export function renderAdmin(root, { tab } = {}) {
     const paint = () => {
       const visible = rows.filter((item) => filter === "all" || item.kind === filter);
       listEl.innerHTML = visible.length
-        ? visible.map(aiAuditRowMarkup).join("")
+        ? visible.map((item) => aiAuditRowMarkup(item, cfg)).join("")
         : H`<div class="empty"><div class="empty__title">${t("没有待审核的内容")}</div>
             <div class="empty__desc">${t("新举报 / 申诉提交后会出现在这里。")}</div></div>`;
       filters.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.aiFilter === filter));
@@ -5319,7 +5335,7 @@ export function renderAdmin(root, { tab } = {}) {
         <div class="ai-audit-list" data-ai-audit-list></div>
       </section>`;
     bindAiAuditConfig(host, cfg, reload);
-    bindAiAuditQueue(host, data, reload, goTo);
+    bindAiAuditQueue(host, data, reload, goTo, cfg);
     host.querySelector('[data-ai-audit-act="refresh"]')?.addEventListener("click", reload);
   }
 
