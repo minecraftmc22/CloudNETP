@@ -46,6 +46,7 @@ import { renderShares } from "./views/shares.js";
 import { renderTrash } from "./views/trash.js";
 import {
   initNoticeBell,
+  openNotices,
   refreshNoticeBadge,
   startNoticeWatch,
   stopNoticeWatch,
@@ -848,7 +849,7 @@ function setupUserMenu() {
       items: [
         ...installMenuItems(),
         { label: t("个人主页"), icon: "i-user", onClick: () => (location.hash = `#/profile/${user.id}`) },
-        { label: t("消息中心"), icon: "i-bell", onClick: () => (location.hash = "#/notices") },
+        { label: t("消息中心"), icon: "i-bell", onClick: openNotices },
         { label: t("设置"), icon: "i-settings", onClick: () => (location.hash = "#/settings") },
         ...(isAdminUser(user)
           ? [{ label: t("管理后台"), icon: "i-shield", onClick: openAdminFromMenu }]

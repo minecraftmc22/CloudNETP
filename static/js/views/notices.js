@@ -11,7 +11,7 @@
 import { api, escapeHtml, formatTime } from "../api.js";
 import { H, t } from "../i18n.js";
 import { Toast } from "../ui/toast.js";
-import { refreshNoticeBadge } from "../ui/notice.js";
+import { closeNotices, refreshNoticeBadge } from "../ui/notice.js";
 
 const KIND = {
   report: { icon: "i-alert", label: "举报审核" },
@@ -49,6 +49,9 @@ export function renderNotices(root, { user } = {}) {
       <button class="btn btn--subtle" type="button" data-act="read-all" hidden>全部已读</button>
       <button class="icon-btn" type="button" data-act="refresh" title="刷新">
         <svg class="icon"><use href="#i-refresh"/></svg>
+      </button>
+      <button class="icon-btn" type="button" data-act="close" title="${t("关闭消息中心")}" aria-label="${t("关闭消息中心")}">
+        <svg class="icon"><use href="#i-close"/></svg>
       </button>
     </div>
     <div class="view-body">
@@ -207,6 +210,7 @@ export function renderNotices(root, { user } = {}) {
   });
 
   root.querySelector('[data-act="refresh"]').addEventListener("click", () => void load());
+  root.querySelector('[data-act="close"]').addEventListener("click", closeNotices);
   root.querySelector('[data-act="clear-read"]').addEventListener("click", async () => {
     try {
       await api.del("/api/notices/read");

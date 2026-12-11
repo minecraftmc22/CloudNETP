@@ -103,7 +103,7 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from app.config import settings
     from app.db import SessionLocal, engine, ensure_schema
-    from app.models import User, utcnow
+    from app.models import Notice, User, utcnow
     from app.security import create_token, hash_password
 
     ensure_schema(engine)
@@ -115,6 +115,16 @@ def main() -> int:
         s.commit()
         s.refresh(boss)
         s.refresh(bobby)
+        s.add(
+            Notice(
+                user_id=boss.id,
+                kind="system",
+                title="未读预览测试",
+                body="悬停铃铛时应该看到这条通知",
+                created_at=utcnow(),
+            )
+        )
+        s.commit()
         admin_cookie = f"{settings.COOKIE_NAME}={create_token(boss.id, boss.token_version)}"
         user_cookie = f"{settings.COOKIE_NAME}={create_token(bobby.id, bobby.token_version)}"
 
@@ -222,6 +232,15 @@ def main() -> int:
                 bool(first and second and second["y"] >= first["y"] + first["height"] - 1),
                 f"{first} / {second}",
             )
+            apage.hover("#notice-btn")
+            apage.wait_for_selector(".notice-peek:not([hidden])", timeout=15000)
+            apage.wait_for_selector(".notice-peek__item", timeout=15000)
+            check("悬停铃铛出现未读速览", apage.locator(".notice-peek").is_visible())
+            check(
+                "速览带出未读标题",
+                "未读预览测试" in (apage.text_content(".notice-peek") or ""),
+                (apage.text_content(".notice-peek") or "")[:80],
+            )
             apage.click("#notice-btn")
             apage.wait_for_selector(".notice-body", timeout=15000)
             check(
@@ -229,7 +248,14 @@ def main() -> int:
                 apage.url.endswith("#/notices"),
                 apage.url,
             )
-            apage.evaluate("location.hash = '#/admin'")
+            apage.click("#notice-btn")
+            apage.wait_for_url(lambda url: url.endswith("#/admin"), timeout=15000)
+            check("再点消息图标关闭消息中心", apage.url.endswith("#/admin"), apage.url)
+            apage.click("#notice-btn")
+            apage.wait_for_selector(".notice-body", timeout=15000)
+            apage.click('[data-act="close"]')
+            apage.wait_for_url(lambda url: url.endswith("#/admin"), timeout=15000)
+            check("消息中心关闭按钮回到后台", apage.url.endswith("#/admin"), apage.url)
             apage.wait_for_selector("[data-tab]", timeout=20000)
             apage.screenshot(path=str(OUT / "split_admin_site.png"))
             actx.close()

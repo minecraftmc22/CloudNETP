@@ -7,12 +7,17 @@
  *
  * 轮询很轻（两个 count），所以没必要做 SSE。
  */
-import { api } from "../api.js";
-import { t } from "../i18n.js";
+import { api, escapeHtml, formatTime } from "../api.js";
+import { H, t } from "../i18n.js";
 import { store } from "../store.js";
 
 const POLL_MS = 45_000;
 const state = { unread: 0, pending: {}, chat: 0, timer: 0 };
+const PEEK_TTL = 5000;
+let peekEl = null;
+let peekData = null;
+let peekAt = 0;
+let peekHideTimer = 0;
 
 function paint() {
   const btn = document.getElementById("notice-btn");
@@ -73,7 +78,38 @@ export async function markAllNoticesRead() {
   } catch {
     /* 失败也照常刷新，让用户看到真实状态 */
   }
+  peekData = null;
   await refreshNoticeBadge();
+}
+
+/** 打开消息中心；记下来路，页面里的关闭按钮可以回到原页。 */
+export function openNotices() {
+  peekData = null;
+  const current = location.hash;
+  if (current && !current.startsWith("#/notices")) {
+    try {
+      sessionStorage.setItem("cn:notices-back", current);
+    } catch {
+      /* 隐私模式下没有 storage，关闭时退回默认页 */
+    }
+  }
+  location.hash = "#/notices";
+}
+
+/** 关闭消息中心：优先回打开前的页面，否则后台回管理页、前台回文件页。 */
+export function closeNotices() {
+  let back = "";
+  try {
+    back = sessionStorage.getItem("cn:notices-back") || "";
+    sessionStorage.removeItem("cn:notices-back");
+  } catch {
+    back = "";
+  }
+  if (back.startsWith("#/") && !back.startsWith("#/notices")) {
+    location.hash = back;
+    return;
+  }
+  location.hash = document.documentElement.dataset.adminEdition === "1" ? "#/admin" : "#/files";
 }
 
 export function startNoticeWatch() {
@@ -92,19 +128,155 @@ export function stopNoticeWatch() {
   }
   state.unread = 0;
   state.pending = {};
+  peekData = null;
+  peekAt = 0;
+  if (peekEl) {
+    peekEl.hidden = true;
+    peekEl.innerHTML = "";
+  }
   paint();
+}
+
+/* ---------------- 铃铛悬停快速预览 ---------------- */
+function placePeek(btn) {
+  if (!peekEl) return;
+  const width = Math.min(340, window.innerWidth - 24);
+  const rect = btn.getBoundingClientRect();
+  const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.right - width));
+  peekEl.style.width = `${width}px`;
+  peekEl.style.left = `${Math.round(left)}px`;
+  peekEl.style.top = `${Math.round(rect.bottom + 6)}px`;
+}
+
+function paintPeek() {
+  if (!peekEl) return;
+  const items = peekData?.items || [];
+  const unread = Number(peekData?.unread || items.length || 0);
+  peekEl.innerHTML = H`
+    <div class="notice-peek__head">
+      <span class="notice-peek__title"><svg class="icon icon--s"><use href="#i-bell"/></svg>${t("消息中心")}</span>
+      <span class="notice-peek__count">${unread ? t("{n} 条未读", { n: unread }) : t("全部已读")}</span>
+    </div>
+    ${
+      items.length
+        ? H`<div class="notice-peek__list">${items
+            .map(
+              (item) => H`<button class="notice-peek__item" type="button" data-peek-id="${item.id}">
+                <span class="notice-peek__item-title">${escapeHtml(item.title || "")}</span>
+                ${
+                  item.body
+                    ? H`<span class="notice-peek__item-body">${escapeHtml(item.body)}</span>`
+                    : ""
+                }
+                <span class="notice-peek__item-time">${formatTime(item.createdAt)}</span>
+              </button>`
+            )
+            .join("")}</div>`
+        : H`<div class="notice-peek__empty">${t("没有未读消息")}</div>`
+    }
+    <button class="notice-peek__foot" type="button" data-peek-all>
+      <span>${t("打开消息中心")}</span>
+      <svg class="icon icon--s"><use href="#i-chevron"/></svg>
+    </button>`;
+}
+
+async function loadPeek() {
+  if (!peekEl) return;
+  peekEl.innerHTML = H`<div class="notice-peek__empty">${t("读取中…")}</div>`;
+  try {
+    const data = await api.get("/api/notices?unreadOnly=true&limit=5");
+    peekData = data;
+    peekAt = Date.now();
+    if (peekEl && !peekEl.hidden) paintPeek();
+  } catch {
+    if (!peekEl) return;
+    peekEl.innerHTML = H`<div class="notice-peek__empty">${t("加载失败")}</div>`;
+  }
+}
+
+function hidePeekNow() {
+  window.clearTimeout(peekHideTimer);
+  peekHideTimer = 0;
+  if (peekEl) peekEl.hidden = true;
+  document.getElementById("notice-btn")?.setAttribute("aria-expanded", "false");
+}
+
+function hidePeekSoon() {
+  window.clearTimeout(peekHideTimer);
+  peekHideTimer = window.setTimeout(hidePeekNow, 220);
+}
+
+async function openPeekItem(item) {
+  hidePeekNow();
+  if (!item) return;
+  try {
+    await api.post("/api/notices/read", { ids: [Number(item.id)] });
+  } catch {
+    /* 标记失败也照常跳转 */
+  }
+  peekData = null;
+  void refreshNoticeBadge();
+  if (item.link) location.hash = item.link;
+  else openNotices();
+}
+
+function ensurePeek(btn) {
+  if (!peekEl) {
+    peekEl = document.createElement("div");
+    peekEl.className = "notice-peek";
+    peekEl.hidden = true;
+    peekEl.setAttribute("role", "dialog");
+    peekEl.setAttribute("aria-label", t("消息中心"));
+    peekEl.addEventListener("mouseenter", () => window.clearTimeout(peekHideTimer));
+    peekEl.addEventListener("mouseleave", hidePeekSoon);
+    peekEl.addEventListener("click", (event) => {
+      if (event.target.closest("[data-peek-all]")) {
+        hidePeekNow();
+        openNotices();
+        return;
+      }
+      const row = event.target.closest("[data-peek-id]");
+      if (!row) return;
+      const item = (peekData?.items || []).find(
+        (entry) => String(entry.id) === row.dataset.peekId
+      );
+      void openPeekItem(item);
+    });
+    document.body.appendChild(peekEl);
+  }
+  placePeek(btn);
+  return peekEl;
+}
+
+function showPeek(btn) {
+  if (location.hash === "#/notices" || !store.get().user) return;
+  if (window.matchMedia && !window.matchMedia("(hover: hover)").matches) return;
+  window.clearTimeout(peekHideTimer);
+  const panel = ensurePeek(btn);
+  panel.hidden = false;
+  btn.setAttribute("aria-expanded", "true");
+  if (peekData && Date.now() - peekAt < PEEK_TTL) paintPeek();
+  else void loadPeek();
 }
 
 export function initNoticeBell() {
   const btn = document.getElementById("notice-btn");
   if (!btn) return;
+  btn.setAttribute("aria-expanded", "false");
+  btn.addEventListener("mouseenter", () => showPeek(btn));
+  btn.addEventListener("mouseleave", hidePeekSoon);
+  btn.addEventListener("focus", () => showPeek(btn));
+  btn.addEventListener("blur", hidePeekSoon);
   btn.addEventListener("click", () => {
+    hidePeekNow();
     if (location.hash === "#/notices") {
-      void refreshNoticeBadge();
+      closeNotices();
       return;
     }
-    location.hash = "#/notices";
+    openNotices();
   });
+  window.addEventListener("hashchange", hidePeekNow);
+  window.addEventListener("resize", hidePeekNow);
   // 从后台切回前台立刻补一次，别让人等满一个轮询周期
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && state.timer) void refreshNoticeBadge();

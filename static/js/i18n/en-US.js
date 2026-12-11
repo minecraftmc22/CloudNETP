@@ -2553,4 +2553,7 @@ export default {
   "一键 AI 审核": "Audit all with AI",
   "管理员依据：{text}": "Admin rationale: {text}",
   "给用户的回复：{text}": "Reply to user: {text}",
+  "打开消息中心": "Open message center",
+  "读取中…": "Loading…",
+  "关闭消息中心": "Close message center",
 };
