@@ -378,6 +378,16 @@ def main() -> int:
 
         print("\n[F] 自动处置与阈值")
         ai_audit_config.save(db, {"autoEnabled": True, "autoMinConfidence": 90})
+        # 已经有 AI 结论、但还没点采纳的：自动处置也应该直接处理
+        auto_ready = ShareReport(
+            share_id=0, token="f" * 20, first_name="auto-ready.txt", size=1,
+            reason="已有结论", status="pending", created_at=utcnow(),
+        )
+        db.add(auto_ready)
+        db.commit()
+        db.refresh(auto_ready)
+        reply("reject", 97, "已有明确结论", user_reply="已自动驳回")
+        ai_audit_service.run(db, "report", auto_ready.id, admin_id=admin.id)
         auto_ok = ShareReport(
             share_id=0, token="a" * 20, first_name="auto-ok.txt", size=1,
             reason="明显违规", status="pending", created_at=utcnow(),
@@ -394,6 +404,13 @@ def main() -> int:
         reply("approve", 20, "低置信度")
         ai_audit_service._auto_cycle(db, ai_audit_config.resolved(db))
         db.expire_all()
+        check("已有结论的待审项被自动采纳", db.get(ShareReport, auto_ready.id).status == "rejected")
+        ready_review = db.scalar(
+            select(AiAudit).where(
+                AiAudit.target_type == "report", AiAudit.target_id == auto_ready.id
+            )
+        )
+        check("自动采纳会标记 applied", ready_review is not None and ready_review.applied is True)
         check("高置信度自动通过", db.get(ShareReport, auto_ok.id).status == "approved")
         check("低置信度留在人工", db.get(ShareReport, auto_low.id).status == "pending")
         ai_audit_config.save(db, {"autoEnabled": False})

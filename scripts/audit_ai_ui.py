@@ -262,6 +262,11 @@ def main() -> int:
             page.click('[data-act="ok"]')
             page.wait_for_timeout(1200)
             check("处置后行从待审核消失", page.locator(".ai-audit-row").count() == 0)
+            count_text = (
+                page.text_content("[data-ai-audit-queue] .settings-card__head .admin-badge")
+                or ""
+            ).strip()
+            check("处置后待审计数立即刷新", count_text == "0", count_text)
             with SessionLocal() as s:
                 row = s.get(ShareReport, report_id)
                 check("举报已通过", row is not None and row.status == "approved", str(getattr(row, "status", "")))

@@ -4947,7 +4947,7 @@ export function renderAdmin(root, { tab } = {}) {
           <div class="setting-row__main">
             <div class="setting-row__label">${t("自动处置")}</div>
             <div class="setting-row__desc">${t(
-              "开启后后台会定时审核新的待处理项；只有结论明确且置信度达到阈值才直接通过/驳回。管理员账号的申诉不会自动处理。"
+              "开启后后台会定时审核新的待处理项；已有明确结论且达到阈值的也会直接处置，不需要再点采纳。只有结论明确且置信度达到阈值才直接通过/驳回。管理员账号的申诉不会自动处理。"
             )}</div>
           </div>
           <label class="switch">
@@ -5140,6 +5140,32 @@ export function renderAdmin(root, { tab } = {}) {
       filters.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.aiFilter === filter));
     };
 
+    const syncQueue = (next) => {
+      rows.splice(0, rows.length, ...(next.items || []));
+      const counts = next.counts || {};
+      const total = host.querySelector("[data-ai-audit-count]");
+      if (total) total.textContent = String(counts.all || 0);
+      filters.forEach((btn) => {
+        const badge = btn.querySelector("[data-ai-count]");
+        if (badge) badge.textContent = String(counts[btn.dataset.aiFilter] || 0);
+      });
+      paint();
+    };
+
+    // 自动处置在后台跑，队列自己轮询刷新，不用管理员手动点刷新
+    host._aiQueueTimer = window.setInterval(async () => {
+      if (!host.isConnected || state.auditSection !== "ai") {
+        window.clearInterval(host._aiQueueTimer);
+        host._aiQueueTimer = 0;
+        return;
+      }
+      try {
+        syncQueue(await api.get("/api/admin/ai-audit/queue?limit=30"));
+      } catch {
+        /* 轮询失败保持当前列表 */
+      }
+    }, 8000);
+
     filters.forEach((btn) => {
       btn.addEventListener("click", () => {
         filter = btn.dataset.aiFilter || "all";
@@ -5228,9 +5254,8 @@ export function renderAdmin(root, { tab } = {}) {
             reply: String(item.ai?.userReply || "").slice(0, 200),
           });
           Toast.success(t("已处理"));
-          const index = rows.indexOf(item);
-          if (index >= 0) rows.splice(index, 1);
-          paint();
+          // 重新拉队列：列表、待审总数与各类型计数一起刷新
+          await reload();
         } catch (err) {
           Toast.error(err.message || t("处理失败"));
         }
@@ -5244,6 +5269,10 @@ export function renderAdmin(root, { tab } = {}) {
   }
 
   async function showAiAudit(host, goTo) {
+    if (host._aiQueueTimer) {
+      window.clearInterval(host._aiQueueTimer);
+      host._aiQueueTimer = 0;
+    }
     host.innerHTML = loading();
     let cfg;
     let data;
@@ -5268,7 +5297,7 @@ export function renderAdmin(root, { tab } = {}) {
       <section class="settings-card" data-ai-audit-queue>
         <div class="settings-card__head">
           <svg class="icon icon--s"><use href="#i-alert"/></svg>${t("待审核")}
-          <span class="admin-badge">${data.counts.all || 0}</span>
+          <span class="admin-badge" data-ai-audit-count>${data.counts.all || 0}</span>
         </div>
         <div class="admin-toolbar">
           <div class="admin-chips" data-ai-audit-filter>
@@ -5280,7 +5309,7 @@ export function renderAdmin(root, { tab } = {}) {
             ].map(
               ([id, label]) =>
                 H`<button class="admin-chip ${id === "all" ? "is-active" : ""}" type="button"
-                     data-ai-filter="${id}">${t(label)} <b>${data.counts[id] || 0}</b></button>`
+                     data-ai-filter="${id}">${t(label)} <b data-ai-count="${id}">${data.counts[id] || 0}</b></button>`
             ).join("")}
           </div>
           <div class="grow"></div>

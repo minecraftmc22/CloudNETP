@@ -766,7 +766,54 @@ def _pending_without_review(db: Session, kind: str, limit: int) -> list:
     return list(db.scalars(stmt).all())
 
 
-def _auto_cycle(db: Session, cfg: dict) -> None:
+def _pending_with_review(
+    db: Session, kind: str, limit: int, min_confidence: int
+) -> list:
+    """已经有明确 AI 结论、但还没处置的待审项（供自动处置直接采纳）。"""
+    model = {"report": ShareReport, "chat": ChatReport, "appeal": BanAppeal}[kind]
+    stmt = (
+        select(model, AiAudit)
+        .join(
+            AiAudit,
+            (AiAudit.target_type == kind) & (AiAudit.target_id == model.id),
+        )
+        .where(
+            model.status == "pending",
+            AiAudit.applied.is_(False),
+            AiAudit.verdict.in_(("approve", "reject")),
+            AiAudit.confidence >= min_confidence,
+        )
+        .order_by(model.created_at.asc(), model.id.asc())
+        .limit(limit)
+    )
+    return list(db.execute(stmt).all())
+
+
+def _auto_adopt(db: Session, cfg: dict) -> None:
+    """已经有明确 AI 结论、但还没按按钮的：自动处置直接采纳，不再等管理员。"""
+    threshold = int(cfg.get("autoMinConfidence") or 90)
+    for kind in KINDS:
+        for row, review in _pending_with_review(db, kind, 5, threshold):
+            try:
+                if kind == "appeal":
+                    target = db.get(User, row.user_id)
+                    if target and (target.role == 1 or target.is_super):
+                        continue  # 管理员申诉永远人工
+                apply(
+                    db,
+                    kind,
+                    row.id,
+                    admin=SimpleNamespace(id=None, is_super=False),
+                    reply="",
+                    auto=True,
+                )
+            except Exception:
+                db.rollback()
+                log.warning("AI 自动处置失败：%s #%s", kind, row.id, exc_info=True)
+
+
+def _auto_audit_new(db: Session, cfg: dict) -> None:
+    """新的待审项：先跑 AI，结论明确且达到阈值就直接处置。"""
     threshold = int(cfg.get("autoMinConfidence") or 90)
     for kind in KINDS:
         rows = _pending_without_review(db, kind, 5)
@@ -798,6 +845,12 @@ def _auto_cycle(db: Session, cfg: dict) -> None:
                 log.warning("AI 自动审核失败：%s #%s", kind, row.id, exc_info=True)
 
 
+def _auto_cycle(db: Session, cfg: dict) -> None:
+    """完整跑一轮：先采纳已有结论，再审核新条目（测试和手动触发用）。"""
+    _auto_adopt(db, cfg)
+    _auto_audit_new(db, cfg)
+
+
 def _loop() -> None:
     global _last_run
     while True:
@@ -812,10 +865,11 @@ def _loop() -> None:
                     continue
                 interval = max(5, int(cfg.get("autoIntervalSeconds") or 300))
                 now = time.time()
-                if now - _last_run < interval:
-                    continue
-                _last_run = now
-                _auto_cycle(db, cfg)
+                # 已有结论的待审项每 5 秒检查一次，打开自动处置后不用等间隔
+                _auto_adopt(db, cfg)
+                if now - _last_run >= interval:
+                    _last_run = now
+                    _auto_audit_new(db, cfg)
         except Exception:
             log.exception("AI 审核自动处置循环失败")
 

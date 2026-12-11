@@ -2556,4 +2556,5 @@ export default {
   "打开消息中心": "Open message center",
   "读取中…": "Loading…",
   "关闭消息中心": "Close message center",
+  "开启后后台会定时审核新的待处理项；已有明确结论且达到阈值的也会直接处置，不需要再点采纳。只有结论明确且置信度达到阈值才直接通过/驳回。管理员账号的申诉不会自动处理。": "With auto handling on, new pending items are audited on schedule, and items that already have a clear verdict at or above the threshold are also handled automatically — no need to click Apply. Only clear approve/reject verdicts that meet the threshold are applied; appeals from admin accounts are never auto-handled.",
 };
