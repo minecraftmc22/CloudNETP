@@ -111,20 +111,68 @@ def icon_for(node: Node) -> str:
     return "i-file"
 
 
-def preview_mime(kind: str, mime: str | None) -> str | None:
-    """预览下发的 Content-Type。
+# 预览下发的 Content-Type 以扩展名为准，不用上传时客户端填的 MIME。
+# 客户端把 invoice.pdf 的 X-File-Mime 写成 text/html，再打开预览，响应就会
+# 在站点同源下被当成 HTML 执行（存储型 XSS）；PDF 预览还会为了内置查看器
+# 去掉 CSP，等于把沙箱也一起关了。
+_PREVIEW_MIME = {
+    # 图片
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+    # 视频
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".mov": "video/quicktime",
+    ".avi": "video/x-msvideo",
+    ".m4v": "video/x-m4v",
+    ".m3u8": "application/vnd.apple.mpegurl",
+    ".mpd": "application/dash+xml",
+    # 音频
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".opus": "audio/opus",
+    ".wma": "audio/x-ms-wma",
+    ".ape": "audio/x-ape",
+    ".aiff": "audio/aiff",
+    ".aif": "audio/aiff",
+    ".dsf": "audio/dsf",
+    ".wv": "audio/x-wavpack",
+}
 
-    Office 文档统一给 application/octet-stream：前端只读字节自己解析，
-    而且 Chrome 遇到 application/vnd.ms-powerpoint 这类插件 MIME 时，
-    会把 fetch 的响应直接换成 204 空响应（实测），文件就读不到了。
+
+def preview_mime(kind: str, mime: str | None = None, name: str = "") -> str | None:
+    """预览下发的 Content-Type：按预览类型 + 扩展名给安全值。
+
+    - Office 统一 application/octet-stream：前端只读字节自己解析，Chrome 遇到
+      application/vnd.ms-powerpoint 这类插件 MIME 会把 fetch 响应吞成 204（实测）；
+    - PDF 强制 application/pdf：浏览器内置查看器需要，但绝不能沿用客户端 MIME；
+    - 图片/音视频按扩展名映射，认不出的扩展名一律按二进制流下发。
     """
+    ext = extension(name)
     if kind in {
         "docx", "doc", "odoc", "rtf",
         "sheet", "osheet",
         "slide", "ppt", "oslide",
     }:
         return "application/octet-stream"
-    return mime
+    if kind == "pdf":
+        return "application/pdf"
+    if kind in ("text", "markdown"):
+        return "text/plain; charset=utf-8"
+    return _PREVIEW_MIME.get(ext, "application/octet-stream")
 
 
 # 文档类的在线预览上限：这些格式要把整个文件读进内存再解析，体积一大浏览器就卡死，

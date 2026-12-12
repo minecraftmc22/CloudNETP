@@ -33,7 +33,7 @@ from ..schemas import (
     ChatSendIn,
     StickerIn,
 )
-from ..security import check_origin
+from ..security import check_origin, read_body_limited
 from ..user_service import log_action
 from .. import storage
 
@@ -101,7 +101,7 @@ async def upload_group_avatar(
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > gs.AVATAR_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "群头像不能超过 4 MB")
-    raw = await request.body()
+    raw = await read_body_limited(request, gs.AVATAR_MAX_BYTES)
     gs.save_avatar(db, user, conversation_id, raw)
     db.commit()
     return conversation_detail(conversation_id, db, user)
@@ -538,18 +538,17 @@ def message_file(
 # 图片 / 表情包
 # --------------------------------------------------------------------------- #
 async def _raw_body(request: Request, max_bytes: int, label: str) -> bytes:
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > max_bytes:
-        raise HTTPException(
-            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"{label}不能超过 {max_bytes // 1024 // 1024} MB"
-        )
-    raw = await request.body()
+    try:
+        raw = await read_body_limited(request, max_bytes)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                f"{label}不能超过 {max_bytes // 1024 // 1024} MB",
+            ) from None
+        raise
     if not raw:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有收到图片数据")
-    if len(raw) > max_bytes:
-        raise HTTPException(
-            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"{label}不能超过 {max_bytes // 1024 // 1024} MB"
-        )
     return raw
 
 

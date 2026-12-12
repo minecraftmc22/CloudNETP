@@ -32,7 +32,7 @@ from .. import storage
 from ..config import settings
 from ..models import Node, User, utcnow
 from ..db import get_db
-from ..security import client_ip, verify_password
+from ..security import client_ip, read_body_limited, verify_password
 from ..settings_store import get_flag, get_int
 from ..user_service import ensure_settings, log_action
 
@@ -308,7 +308,7 @@ async def _proppatch(request: Request, db: Session, user: User, segments: list[s
     if segments and node is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "资源不存在")
 
-    body = (await request.body()).decode("utf-8", "replace")
+    body = (await read_body_limited(request, 1024 * 1024)).decode("utf-8", "replace")
     block = body
     start = body.find("<prop")
     if start >= 0:
@@ -505,8 +505,9 @@ def _prepare_destination(
     if parent is not None and parent.type != "folder":
         raise HTTPException(status.HTTP_409_CONFLICT, "目标上级不是文件夹")
     # 不能把文件夹搬/拷进自己内部（必须在覆盖之前判断，否则先删后报错）
+    # 判据：目标是源自身或源的子孙，即源出现在目标父级的祖先链里。
     if source.type == "folder" and parent is not None:
-        if parent.id == source.id or parent.id in ns.ancestor_ids(db, user.id, source.id):
+        if source.id in ns.ancestor_ids(db, user.id, parent.id):
             raise HTTPException(status.HTTP_409_CONFLICT, "不能把文件夹放进它自己里面")
     _, target, _ = ds.resolve(db, user.id, dest)
     if target is not None:
@@ -552,6 +553,23 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
     dest = _destination(request, user, db)
     if dest == segments:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "源和目标是同一个资源")
+    # 复制前先按子树大小做配额预检：copy_subtree 只建节点、不再查配额
+    if source.type == "folder":
+        ids = ns.subtree_ids(db, user.id, source.id)
+        add = int(
+            db.scalar(
+                select(func.coalesce(func.sum(Node.size), 0)).where(
+                    Node.user_id == user.id,
+                    Node.id.in_(ids),
+                    Node.type == "file",
+                )
+            )
+            or 0
+        )
+    else:
+        add = int(source.size or 0)
+    if user.used_bytes + add > user.quota_bytes:
+        raise HTTPException(status.HTTP_507_INSUFFICIENT_STORAGE, "存储空间不足，请清理或联系管理员扩容")
     dest_parent_id, target = _prepare_destination(request, db, user, source, segments, dest)
     code = status.HTTP_204_NO_CONTENT if target is not None else status.HTTP_201_CREATED
 
@@ -566,7 +584,7 @@ async def _lock(request: Request, db: Session, user: User, segments: list[str]) 
     parent, node, _ = ds.resolve(db, user.id, segments)
     if node is None and parent is None and segments:
         raise HTTPException(status.HTTP_409_CONFLICT, "上级目录不存在")
-    await request.body()  # 可能是空的（锁刷新），读完避免连接挂住
+    await read_body_limited(request, 64 * 1024)  # 可能是空的（锁刷新），读完避免连接挂住
 
     depth = (request.headers.get("depth") or "infinity").strip().lower()
     token = ds.acquire_lock(user.id, segments)

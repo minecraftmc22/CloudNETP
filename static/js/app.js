@@ -4,7 +4,7 @@
 import { api, ApiError, formatBytes } from "./api.js";
 import { H } from "./i18n.js";
 import { applyStatic, initI18n, setLang, t, watchI18n } from "./i18n.js";
-import { store } from "./store.js";
+import { appVersion, store } from "./store.js";
 import {
   applyAppearance,
   applyCachedAppearance,
@@ -54,16 +54,18 @@ import {
 import { startNotifier, stopNotifier } from "./ui/notify.js";
 
 /**
- * 管理后台独立端口的注入标记（服务端写进 <head>）：
+ * 管理后台独立端口的标记（服务端写进 <head> 与 <html>）：
  * - __CLOUDNETP_ADMIN__：当前就是后台端口 → 只留管理后台、强制进 #/admin
  * - __CLOUDNETP_NO_ADMIN__：前台已把后台分出去 → 导航不显示入口、#/admin 直接弹回
- * - __CLOUDNETP_ADMIN_PORT__：前台分离部署时的后台端口，供「进入管理后台」跳转
- * 前两个都没有 = 单端口老部署，后台仍挂在主站上，行为完全不变。
+ * 两个都没有 = 单端口老部署，后台仍挂在主站上，行为完全不变。
+ *
+ * 后台端口不写进首页（匿名访客也能抓到，等于把端口告诉扫描器），
+ * 只随管理员登录后的 user 载荷下发（见 user_service.user_payload 的 adminPort）。
+ * <html> 上的 data 属性让 CSS 在内联脚本被拦掉时也能收起导航。
  */
-const ADMIN_EDITION = Boolean(window.__CLOUDNETP_ADMIN__);
-const NO_ADMIN = Boolean(window.__CLOUDNETP_NO_ADMIN__);
-// 分离部署时服务端注入的后台端口号：前端据此把「进管理后台」跳到同名主机的另一个端口
-const ADMIN_PORT = Number(window.__CLOUDNETP_ADMIN_PORT__) || 0;
+const ROOT_DATA = document.documentElement.dataset;
+const ADMIN_EDITION = Boolean(window.__CLOUDNETP_ADMIN__) || ROOT_DATA.adminEdition === "1";
+const NO_ADMIN = Boolean(window.__CLOUDNETP_NO_ADMIN__) || ROOT_DATA.noAdmin === "1";
 // 后台端口隐藏全局导航：只剩「管理后台」一项，和后台自己的分类栏重复（见 admin.css）
 if (ADMIN_EDITION) document.documentElement.dataset.adminEdition = "1";
 
@@ -72,16 +74,22 @@ function isAdminUser(user) {
   return Boolean(user && (user.role === 1 || user.isSuper));
 }
 
+/** 分离部署时的后台端口：只有管理员登录后的 user 载荷里才有 */
+function adminPort() {
+  return Number(store.get().user?.adminPort) || 0;
+}
+
 /**
  * 打开管理后台：
- * - 分离部署（注入 ADMIN_PORT）→ 跳到同协议同名主机的后台端口；
+ * - 分离部署（管理员载荷里有 adminPort）→ 跳到同协议同名主机的后台端口；
  * - 单端口 / 未分离 → 站内 #/admin。
  * 返回是否真的能去：分离了但没拿到端口号时返回 false，调用方好回退。
  */
 function goAdminPanel() {
   if (ADMIN_EDITION) return true;
-  if (ADMIN_PORT && String(ADMIN_PORT) !== location.port) {
-    // 后台绑定了自定义域名时优先用它；否则用当前主机 + ADMIN_PORT + 入口路径
+  const port = adminPort();
+  if (port && String(port) !== location.port) {
+    // 后台绑定了自定义域名时优先用它；否则用当前主机 + 后台端口 + 入口路径
     const full = String(store.get().user?.adminEntryUrl || "").trim();
     if (full) {
       const base = full.endsWith("/") ? full : `${full}/`;
@@ -90,7 +98,7 @@ function goAdminPanel() {
     }
     const entry = String(store.get().user?.adminEntry || "").replace(/^\/+|\/+$/g, "");
     const path = entry ? `/${entry}` : "";
-    location.href = `${location.protocol}//${location.hostname}:${ADMIN_PORT}${path}/#/admin`;
+    location.href = `${location.protocol}//${location.hostname}:${port}${path}/#/admin`;
     return true;
   }
   if (!NO_ADMIN) {
@@ -170,11 +178,11 @@ const el = (id) => document.getElementById(id);
 
 /**
  * 登录后要回到哪里：分享页右上角的「登录 / 注册」会带 ?next=<分享页地址>。
- * 只接受站内相对路径（挡掉 //evil.com 这类跳转），并且只取一次，之后把参数从地址栏抹掉。
+ * 只接受站内相对路径（挡掉 //evil.com、/\evil.com 这类跳转），并且只取一次，之后把参数从地址栏抹掉。
  */
 function takeNextPath() {
   const raw = new URLSearchParams(location.search).get("next") || "";
-  if (!raw.startsWith("/") || raw.startsWith("//")) return null;
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return null;
   try {
     const url = new URL(location.href);
     url.searchParams.delete("next");
@@ -266,6 +274,8 @@ async function boot() {
   registerPwa();
   applyCachedAppearance();
   watchSystemTheme();
+  // 先把版本填上：断网时 /api/meta 拿不到，页面 meta 里的版本就是缓存外壳的版本
+  el("brand-version").textContent = `v${appVersion()}`;
   // 后台改完站点设置（公告 / 站名）会广播一次，这里跟着刷新，不用刷新页面
   window.addEventListener("meta:change", (event) => {
     renderAnnounce(el("announce"), event.detail?.meta?.announcement);
@@ -276,7 +286,7 @@ async function boot() {
     meta = await api.get("/api/meta");
     store.set({ meta });
     el("brand-name").textContent = meta.appName || "CloudNETP";
-    el("brand-version").textContent = `v${meta.version || "0.1.0"}`;
+    el("brand-version").textContent = `v${appVersion()}`;
     document.title = meta.seoTitle || `${meta.appName || "CloudNETP"} · ${t("樱色云盘")}`;
     renderAnnounce(el("announce"), meta.announcement);
   } catch {

@@ -51,7 +51,7 @@ def _uvicorn_config(target: str, port: int) -> uvicorn.Config:
         host=settings.HOST,
         port=port,
         proxy_headers=settings.TRUST_PROXY,
-        forwarded_allow_ips="*" if settings.TRUST_PROXY else None,
+        forwarded_allow_ips=settings.TRUSTED_PROXIES if settings.TRUST_PROXY else None,
         ssl_certfile=settings.SSL_CERTFILE or None,
         ssl_keyfile=settings.SSL_KEYFILE or None,
         ssl_keyfile_password=settings.SSL_KEYFILE_PASSWORD or None,
@@ -67,7 +67,7 @@ def _serve_single(reload: bool) -> int:
         reload=reload,
         reload_dirs=["app", "static"] if reload else None,
         proxy_headers=settings.TRUST_PROXY,
-        forwarded_allow_ips="*" if settings.TRUST_PROXY else None,
+        forwarded_allow_ips=settings.TRUSTED_PROXIES if settings.TRUST_PROXY else None,
         ssl_certfile=settings.SSL_CERTFILE or None,
         ssl_keyfile=settings.SSL_KEYFILE or None,
         ssl_keyfile_password=settings.SSL_KEYFILE_PASSWORD or None,
@@ -111,7 +111,7 @@ def _reload_argv(target: str, port: int) -> list[str]:
     if settings.TRUST_PROXY:
         # 用等号形式：`--forwarded-allow-ips *` 里的星号在部分 shell 下会被
         # 展开成当前目录的文件名，uvicorn 会报「unexpected extra arguments」
-        argv += ["--proxy-headers", "--forwarded-allow-ips=*"]
+        argv += ["--proxy-headers", f"--forwarded-allow-ips={settings.TRUSTED_PROXIES}"]
     if settings.SSL_CERTFILE:
         argv += ["--ssl-certfile", settings.SSL_CERTFILE]
     if settings.SSL_KEYFILE:

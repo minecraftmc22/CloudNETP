@@ -12,6 +12,12 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* 前台分离部署：服务端直接在 <html> 上标了 data-no-admin，
+   JS 还没起来或脚本被拦时也先把「管理后台」入口收起来。 */
+:root[data-no-admin="1"] .nav-item[data-route="admin"] {
+  display: none;
+}
+
 /* 分类栏：左侧竖排（窄屏在 mobile.css 里改成横向滚动条）。
    放在 view-head 下面、和内容区并排，滚动各自独立。 */
 .admin-layout {

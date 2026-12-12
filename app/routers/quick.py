@@ -30,7 +30,7 @@ from ..schemas import (
     QuickSendIn,
     QuickTermsIn,
 )
-from ..security import check_origin, client_ip, normalize_name
+from ..security import check_origin, client_ip, normalize_name, read_body_limited
 from ..user_service import log_action
 
 router = APIRouter(prefix="/api", tags=["quick"])
@@ -347,9 +347,16 @@ def list_pickups(
 
 
 @router.get("/quick/pickups/code/{code}")
-def pickup_info(code: str, db: DbSession, user: CurrentUser) -> dict:
-    """登录用户输入取件码：不占匿名限流，也不会因为反复查看把次数用掉。"""
-    qt = qs.find_pickup(db, code)
+def pickup_info(code: str, request: Request, db: DbSession, user: CurrentUser) -> dict:
+    """登录用户输入取件码：不按 IP 占匿名限流，但按账号计试错次数。"""
+    key = f"user:{user.id}"
+    qs.pickup_guard(key)
+    try:
+        qt = qs.find_pickup(db, code)
+    except HTTPException:
+        qs.pickup_miss(key)
+        raise
+    qs.pickup_hit(key)
     return {"pickup": qs.pickup_public(db, qt), "own": qt.owner_id == user.id}
 
 
@@ -358,7 +365,14 @@ def pickup_save(
     code: str, body: QuickPickupSaveIn, request: Request, db: DbSession, user: CurrentUser
 ) -> dict:
     check_origin(request)
-    qt = qs.find_pickup(db, code)
+    key = f"user:{user.id}"
+    qs.pickup_guard(key)
+    try:
+        qt = qs.find_pickup(db, code)
+    except HTTPException:
+        qs.pickup_miss(key)
+        raise
+    qs.pickup_hit(key)
     nodes = qs.pickup_save(db, user, qt, body.parent_id)
     log_action(
         db,
@@ -445,12 +459,9 @@ async def drop_chunk(
 ) -> dict:
     check_origin(request)
     qt = qs.load_drop_for(db, token, user)
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_BODY:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "分片过大")
     if index < 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "分片序号不合法")
-    body = await request.body()
+    body = await read_body_limited(request, MAX_BODY)
     if not body:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "分片内容为空")
     result = us.save_chunk(db, qt.owner_id, session_id, index, body)

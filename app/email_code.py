@@ -33,12 +33,17 @@ RESEND_COOLDOWN = 60
 DEVICE_SEND_LIMIT = 10         # 设备累计发满这个数就开始长冷却
 DEVICE_COOLDOWN = 3600         # 长冷却时长
 DEVICE_WINDOW = 24 * 3600      # 统计窗口
+IP_SEND_LIMIT = 30             # 同一来源 IP 24 小时最多发多少封（防换 device 刷）
 
 MAX_ENTRIES = 2000
 
 _lock = threading.Lock()
 _codes: dict[str, "Challenge"] = {}
 _device_log: dict[str, list[float]] = {}
+_ip_log: dict[str, list[float]] = {}
+# 每个「场景 + 目标」最后一次发码时间。和 _codes 分开存：
+# 验证码输错 5 次会被销毁，但冷却不能跟着消失，否则可以无限重发。
+_last_sent: dict[str, float] = {}
 
 log = logging.getLogger("uvicorn.error")
 
@@ -73,6 +78,23 @@ def _purge(now: float) -> None:
         ordered = sorted(_codes.items(), key=lambda kv: kv[1].expires_at)
         for key, _ in ordered[: len(_codes) - MAX_ENTRIES]:
             _codes.pop(key, None)
+    # 发码时间、设备与 IP 计数也要清：客户端可以一直换 device 字符串，
+    # 不裁剪的话这几个字典会随进程存活无限增长。
+    for key, sent in list(_last_sent.items()):
+        if now - sent > DEVICE_WINDOW:
+            _last_sent.pop(key, None)
+    for bucket in (_device_log, _ip_log):
+        for key, stamps in list(bucket.items()):
+            alive = [t for t in stamps if now - t < DEVICE_WINDOW]
+            if alive:
+                bucket[key] = alive
+            else:
+                bucket.pop(key, None)
+        if len(bucket) > MAX_ENTRIES:
+            # 按最近一次发送时间丢掉最旧的键
+            ordered = sorted(bucket.items(), key=lambda kv: kv[1][-1] if kv[1] else 0)
+            for key, _ in ordered[: len(bucket) - MAX_ENTRIES]:
+                bucket.pop(key, None)
 
 
 _SCENE_SUBJECT = {
@@ -178,7 +200,7 @@ def _cooldown() -> int:
         return RESEND_COOLDOWN
 
 
-def issue(scene: str, target: str, device: str) -> int:
+def issue(scene: str, target: str, device: str, ip: str = "") -> int:
     """签发新验证码，返回本次冷却秒数（用于前端倒计时）。
 
     失败抛 SendError，带 retry_after。
@@ -186,22 +208,24 @@ def issue(scene: str, target: str, device: str) -> int:
     now = time.time()
     key = _key(scene, target)
     dev = (device or "unknown")[:64]
+    ip_key = (ip or "")[:45]
     cooldown = _cooldown()
 
     with _lock:
         _purge(now)
 
-        # 规则 3：新码直接覆盖旧的，旧的立即失效
-        old = _codes.get(key)
-        if old is not None and now - old.sent_at < cooldown:
-            wait = int(cooldown - (now - old.sent_at)) + 1
+        # 规则 0：按「场景 + 目标」限速，和验证码是否还存在无关。
+        # 输错 5 次会销毁验证码，但冷却时间必须继续算，否则可以无限重发。
+        last = _last_sent.get(key)
+        if last is not None and now - last < cooldown:
+            wait = int(cooldown - (now - last)) + 1
             raise SendError(f"请等待 {wait} 秒后再发送", wait)
 
         # 规则 2：同一设备发太多了，冷却 1 小时
         sends = [t for t in _device_log.get(dev, []) if now - t < DEVICE_WINDOW]
         if len(sends) >= DEVICE_SEND_LIMIT:
-            last = sends[-1]
-            remain = int(DEVICE_COOLDOWN - (now - last))
+            last_send = sends[-1]
+            remain = int(DEVICE_COOLDOWN - (now - last_send))
             if remain > 0:
                 raise SendError(
                     f"该设备发送过于频繁，请 {max(1, remain // 60)} 小时后再试", remain
@@ -209,22 +233,32 @@ def issue(scene: str, target: str, device: str) -> int:
             # 冷却结束后重新计数
             sends = []
 
+        # 规则 2b：同一来源 IP 的总量上限。device 是客户端自己传的，
+        # 换个字符串就能绕过设备限制，必须还有一个服务端算出来的维度。
+        ip_sends = [t for t in _ip_log.get(ip_key, []) if now - t < DEVICE_WINDOW] if ip_key else []
+        if ip_key and len(ip_sends) >= IP_SEND_LIMIT:
+            raise SendError("当前网络发送验证码太频繁，请明天再试", DEVICE_COOLDOWN)
+
         code = "".join(secrets.choice("0123456789") for _ in range(CODE_LENGTH))
         _codes[key] = Challenge(code=code, expires_at=now + CODE_TTL_SECONDS, sent_at=now)
+        _last_sent[key] = now
         sends.append(now)
         _device_log[dev] = sends
+        if ip_key:
+            ip_sends.append(now)
+            _ip_log[ip_key] = ip_sends
 
     # 网络调用放在锁外：SMTP/HTTP 最长 15 秒，不能把别的发码请求堵在门外
     try:
         deliver(target, scene, code)
     except mail_service.MailError as exc:
         log.warning("[mail] 发信失败，已撤销本次验证码：%s", exc.message)
-        _rollback(key, dev, code, now)
+        _rollback(key, dev, code, now, ip_key)
         raise SendError(f"验证码邮件发送失败：{exc.message}", 0, status=502) from None
     return cooldown
 
 
-def _rollback(key: str, dev: str, code: str, sent_at: float) -> None:
+def _rollback(key: str, dev: str, code: str, sent_at: float, ip_key: str = "") -> None:
     """发信失败：把刚写入的验证码与设备计数撤掉，让用户可以立刻重试。
 
     网络调用在锁外，这期间同一设备可能已经给别的目标签发了新码，
@@ -243,6 +277,17 @@ def _rollback(key: str, dev: str, code: str, sent_at: float) -> None:
                 pass
             if not stamps:
                 _device_log.pop(dev, None)
+        if _last_sent.get(key) == sent_at:
+            _last_sent.pop(key, None)
+        if ip_key:
+            ip_stamps = _ip_log.get(ip_key)
+            if ip_stamps:
+                try:
+                    ip_stamps.remove(sent_at)
+                except ValueError:
+                    pass
+                if not ip_stamps:
+                    _ip_log.pop(ip_key, None)
 
 
 def verify(scene: str, target: str, code: str) -> tuple[bool, str]:

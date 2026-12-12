@@ -3,7 +3,7 @@
  */
 import { escapeHtml } from "../api.js";
 import { H, getLang, t } from "../i18n.js";
-import { store, siteOrigin } from "../store.js";
+import { appVersion, store, siteOrigin } from "../store.js";
 import { Toast } from "../ui/toast.js";
 import { copyText } from "../ui/share.js";
 import { checkForUpdates, updateResultHtml } from "../ui/update.js";
@@ -116,6 +116,24 @@ const AUTHOR = {
 };
 
 const CHANGELOG = [
+  {
+    version: "0.6.51",
+    title: "安全加固 + 分离部署标记",
+    items: [
+      "忘记密码不再只凭「用户名 + 绑定邮箱」发重置令牌：必须收到绑定邮箱的验证码；邮箱未验证或邮件服务未配置时提示联系管理员",
+      "预览按扩展名下发给浏览器的类型：把 .pdf 的上传 MIME 写成 text/html 再打开时，不再在站点同源执行脚本（存储型 XSS）",
+      "分享转存同样要提取码；整夹转存前检查子树里有没有被举报拉黑的文件；WebDAV 不再允许把文件夹搬进自己内部，COPY 前先查配额",
+      "后台的邮件 / AI / AI 审核 / 歌词 / OAuth / 网易云凭据、自动更新与审计日志清理改为只有超级管理员能改；普通管理员仍能看掩码，但不能改地址把密钥带走",
+      "用户自填的 AI 接口地址禁止本机、内网与链路本地地址，上游重定向到内网也会被拒；单轮与整次对话的工具调用数量有上限",
+      "快传暂存不再无限：按账号配额限制总量；取件码转存也消耗次数，登录态查码同样按账号限速",
+      "超大请求体在 JSON 解析前就被拦下；头像 / 背景 / 群头像 / 聊天图片 / WebDAV 请求体都改流式限长；图片超过 4000 万像素直接拒绝（解压炸弹）",
+      "关闭两步验证必须邮箱验证码；换绑邮箱必须重新输入账户密码；免密通行密钥要求 PIN / 生物识别；开了 2FA 却没有可用因子时不再静默放行",
+      "OAuth 回调与发起登录的浏览器绑定（state nonce Cookie），已撤销的会话不能再绑定第三方账号；后台关闭「第三方自动建号」现在真的生效",
+      "来源 IP 只信 TRUSTED_PROXIES 里的代理，客户端自带的 X-Forwarded-For 不能再绕过登录 / 取件码限流；补 X-Frame-Options、nosniff、Referrer-Policy",
+      "管理后台端口改由服务端直接给首页的 html 标签打标记，后台页面收起网盘导航不再只靠内联脚本；匿名首页也不再下发后台端口",
+      "离线打开 PWA 时的版本号改为读页面 meta，不再显示几个月前写死的 v0.3.x；Service Worker 注册加 updateViaCache: none 并自动刷新，长期开着的标签页不会一直跑旧外壳",
+    ],
+  },
   {
     version: "0.6.50",
     title: "自动处置提示 + 徽章可读性",
@@ -1983,7 +2001,7 @@ export function renderAbout(root) {
   const meta = store.get().meta || {};
   const { user } = store.get();
   const appName = meta.appName || "CloudNETP";
-  const version = meta.version || "0.1.0";
+  const version = appVersion();
   const origin = siteOrigin();
   const host = origin.replace(/^https?:\/\//, "");
   const fallback = meta.dbMode === "fallback";

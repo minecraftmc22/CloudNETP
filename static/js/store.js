@@ -35,6 +35,18 @@ export const store = createStore({
   navCollapsed: false,
 });
 
+/**
+ * 当前界面版本：在线取 /api/meta（服务端真实版本），离线退回页面里的
+ * <meta name="version">。后者随发版同步，是缓存外壳自己的版本号，不能写死。
+ */
+export function appVersion() {
+  return (
+    store.get().meta?.version ||
+    document.querySelector('meta[name="version"]')?.content ||
+    "0.1.0"
+  );
+}
+
 /** 对外站点根地址：优先用 .env 的 SITE_URL，未配置时退回当前浏览器地址。 */
 export function siteOrigin() {
   const configured = store.get().meta?.siteUrl;

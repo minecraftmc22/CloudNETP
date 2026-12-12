@@ -13,7 +13,7 @@ from ..db import get_db
 from ..deps import get_current_user
 from ..models import User
 from ..schemas import UploadInitIn
-from ..security import check_origin, normalize_name
+from ..security import check_origin, normalize_name, read_body_limited
 from ..user_service import log_action
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
@@ -61,10 +61,7 @@ async def put_chunk(
     session_id: str, index: int, request: Request, db: DbSession, user: CurrentUser
 ) -> dict:
     check_origin(request)
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_BODY:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "分片过大")
-    body = await request.body()
+    body = await read_body_limited(request, MAX_BODY)
     if not body:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "分片内容为空")
     result = us.save_chunk(db, user.id, session_id, index, body)

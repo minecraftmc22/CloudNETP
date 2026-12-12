@@ -4,7 +4,7 @@
 import { api, ApiError, escapeHtml, formatBytes, formatTime } from "../api.js";
 import { H, LANGS, getLang, langTag, setLang, t } from "../i18n.js";
 import { passwordProblem } from "../password.js";
-import { store, siteOrigin } from "../store.js";
+import { appVersion, store, siteOrigin } from "../store.js";
 import { Toast } from "../ui/toast.js";
 import { Dialog } from "../ui/dialog.js";
 import { avatarMarkup } from "../ui/avatar.js";
@@ -1059,7 +1059,7 @@ export function renderSettings(root, { tab } = {}) {
   `;
 
   root.querySelector("[data-version]").textContent =
-    `${store.get().meta?.appName || "CloudNETP"} v${store.get().meta?.version || "0.1.0"}`;
+    `${store.get().meta?.appName || "CloudNETP"} v${appVersion()}`;
 
   /* --- WebDAV 挂载（管理员关掉总开关时整块换成提示，不往下绑定） --- */
   const davUrlEl = root.querySelector("[data-dav-url]");
@@ -1246,7 +1246,11 @@ export function renderSettings(root, { tab } = {}) {
     }
     btn.disabled = true;
     try {
-      const res = await api.patch("/api/me/email", { email: address, code });
+      const res = await api.patch("/api/me/email", {
+        email: address,
+        code,
+        password: q("[data-email-password]").value,
+      });
       applyUser(res.user);
       updateEmailDesc(res.user);
       emailPanel.hidden = true;

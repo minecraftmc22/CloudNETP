@@ -265,10 +265,19 @@ def main() -> int:
         bind_code = last_code(code_log, "bind", email2)
         check("取到换绑验证码", bool(bind_code))
 
-        status, body = anon.call("PATCH", "/api/me/email", {"email": email2})
+        status, body = anon.call("PATCH", "/api/me/email", {"email": email2, "password": password})
         check("换绑缺验证码 400", status == 400)
 
-        status, body = anon.call("PATCH", "/api/me/email", {"email": email2, "code": bind_code})
+        status, body = anon.call(
+            "PATCH",
+            "/api/me/email",
+            {"email": email2, "code": bind_code, "password": "wrong-pass"},
+        )
+        check("换绑密码错 400", status == 400)
+
+        status, body = anon.call(
+            "PATCH", "/api/me/email", {"email": email2, "code": bind_code, "password": password}
+        )
         check("换绑 200", status == 200, str(body)[:160])
         check("换绑后邮箱已验证", (body.get("user") or {}).get("emailVerified") is True)
 
@@ -379,7 +388,39 @@ def main() -> int:
         status, body = anon.call("DELETE", "/api/me/passkeys/999999", {"password": new_password})
         check("删除不存在的通行密钥 404", status == 404, f"status={status}")
 
-        # ---- 9. 邮件未就绪时降级 ----
+        # ---- 9. 忘记密码必须收到邮箱验证码 ----
+        # 只凭「用户名 + 邮箱」不再直接发重置令牌：第一步只能发码，第二步带码才换令牌
+        forgot = Client(base)
+        status, body = forgot.call(
+            "POST", "/api/auth/forgot/email", {"account": username, "email": email2}
+        )
+        check("重置第一步只发码", status == 200 and body.get("needsCode") is True, str(body)[:160])
+        check("重置第一步不返回令牌", "token" not in body)
+        reset_code = last_code(code_log, "reset", email2)
+        check("取到重置验证码", bool(reset_code), reset_code)
+        status, body = forgot.call(
+            "POST",
+            "/api/auth/forgot/email",
+            {"account": username, "email": email2, "code": "000000"},
+        )
+        check("错误验证码不给令牌", status == 400 and "token" not in body, f"{status} {str(body)[:100]}")
+        status, body = forgot.call(
+            "POST",
+            "/api/auth/forgot/email",
+            {"account": username, "email": email2, "code": reset_code},
+        )
+        check("正确验证码给令牌", status == 200 and bool(body.get("token")), f"{status} {str(body)[:100]}")
+        final_password = "abc24680"
+        status, body = forgot.call(
+            "POST", "/api/auth/reset", {"token": body.get("token", ""), "password": final_password}
+        )
+        check("凭令牌重置密码 200", status == 200, str(body)[:120])
+        status, body = Client(base).call(
+            "POST", "/api/auth/login", {"username": username, "password": final_password, "agree": True}
+        )
+        check("重置后的新密码能登录", status == 200, f"{status} {str(body)[:100]}")
+
+        # ---- 10. 邮件未就绪时降级 ----
         # 这里只验证接口契约：把 scene 换成匿名发码并断言 503 需要重启实例换配置，
         # 放到手工验收里做（见 README 的发版检查清单）。
 

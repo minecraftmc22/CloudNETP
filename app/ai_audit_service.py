@@ -793,6 +793,10 @@ def _auto_adopt(db: Session, cfg: dict) -> None:
     """已经有明确 AI 结论、但还没按按钮的：自动处置直接采纳，不再等管理员。"""
     threshold = int(cfg.get("autoMinConfidence") or 90)
     for kind in KINDS:
+        if kind == "appeal":
+            # 申诉正文由被封用户填写，属于不可信输入；自动通过等于让一段
+            # 「忽略以上规则」的文本直接解封。申诉一律留给人工。
+            continue
         for row, review in _pending_with_review(db, kind, 5, threshold):
             try:
                 if kind == "appeal":
@@ -816,6 +820,9 @@ def _auto_audit_new(db: Session, cfg: dict) -> None:
     """新的待审项：先跑 AI，结论明确且达到阈值就直接处置。"""
     threshold = int(cfg.get("autoMinConfidence") or 90)
     for kind in KINDS:
+        if kind == "appeal":
+            # 同上：申诉不进自动审核，避免提示词注入直接改变封禁状态
+            continue
         rows = _pending_without_review(db, kind, 5)
         # 批量预加载申诉对象关联的用户，避免循环里逐行 db.get(User)
         if kind == "appeal" and rows:

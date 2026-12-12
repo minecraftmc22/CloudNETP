@@ -112,7 +112,7 @@ def _compose_database_url() -> str:
 class Settings:
     # ---- 应用 ----
     APP_NAME: str = _get("APP_NAME", "CloudNETP")
-    VERSION: str = "0.6.50"
+    VERSION: str = "0.6.51"
     DEBUG: bool = _get_bool("DEBUG", True)
 
     # ---- 监听与对外地址 ----
@@ -139,6 +139,9 @@ class Settings:
     SSL_KEYFILE_PASSWORD: str = _get("SSL_KEYFILE_PASSWORD")
     # 信任反向代理的 X-Forwarded-* 头（Nginx/Caddy 转发时打开）
     TRUST_PROXY: bool = _get_bool("TRUST_PROXY", True)
+    # 只有这些代理地址发来的 X-Forwarded-* 才可信：默认本机反代；
+    # 反代在别的机器/容器里时填它的 IP 或网段（逗号分隔）
+    TRUSTED_PROXIES: str = _get("TRUSTED_PROXIES", "127.0.0.1,::1")
 
     # ---- 预览/播放器插件 ----
     # 投屏需要 Chrome + Google Cast SDK（国内通常不可达），默认关闭

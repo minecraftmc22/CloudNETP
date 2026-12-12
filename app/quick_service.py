@@ -1135,6 +1135,9 @@ def pickup_save(
         created.append(
             ns.create_file(db, user, parent_id, node.name, node.blob_sha256, int(node.size or 0), node.mime)
         )
+    if created:
+        # 转存也算一次取件：max_uses=1 的码不能通过「保存到网盘」无限复用
+        consume_pickup(db, qt, entries[0]["node"])
     ns.recalc_usage(db, user)
     return created
 

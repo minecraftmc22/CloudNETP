@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .. import ai_audit_config, ai_audit_service
 from ..db import get_db
-from ..deps import require_admin
+from ..deps import require_admin, require_super
 from ..models import User
 from ..schemas import AiAuditApplyIn, AiAuditConfigIn, AiAuditRunIn, AiAuditTestIn
 from ..security import check_origin
@@ -23,6 +23,8 @@ router = APIRouter(prefix="/api/admin/ai-audit", tags=["admin"])
 
 DbSession = Annotated[Session, Depends(get_db)]
 AdminUser = Annotated[User, Depends(require_admin)]
+# 配置里的 baseUrl + 已存密钥可以把密钥带到任意主机；改配置/测试连接只给超管
+SuperUser = Annotated[User, Depends(require_super)]
 
 
 def _raise(exc: ai_audit_service.AiAuditError) -> None:
@@ -36,7 +38,7 @@ def get_config(db: DbSession, _: AdminUser) -> dict:
 
 @router.put("/config")
 def put_config(
-    payload: AiAuditConfigIn, request: Request, db: DbSession, me: AdminUser
+    payload: AiAuditConfigIn, request: Request, db: DbSession, me: SuperUser
 ) -> dict:
     check_origin(request)
     patch = payload.model_dump(exclude_none=True, by_alias=True)
@@ -64,7 +66,7 @@ def put_config(
 
 
 @router.delete("/config")
-def clear_config(request: Request, db: DbSession, me: AdminUser) -> dict:
+def clear_config(request: Request, db: DbSession, me: SuperUser) -> dict:
     check_origin(request)
     ai_audit_config.clear(db)
     log_action(db, "ai_audit_config", me.id, {"cleared": True}, request)
@@ -74,7 +76,7 @@ def clear_config(request: Request, db: DbSession, me: AdminUser) -> dict:
 
 @router.post("/test")
 def test_config(
-    payload: AiAuditTestIn, request: Request, db: DbSession, me: AdminUser
+    payload: AiAuditTestIn, request: Request, db: DbSession, me: SuperUser
 ) -> dict:
     check_origin(request)
     patch = payload.model_dump(exclude_none=True, by_alias=True)

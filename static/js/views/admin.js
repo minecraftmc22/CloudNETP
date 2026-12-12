@@ -4890,7 +4890,7 @@ export function renderAdmin(root, { tab } = {}) {
           ${cfg.autoEnabled ? H`<span class="admin-badge is-warn">${t("自动处置已开启")}</span>` : ""}
         </div>
         <p class="admin-hint">${t(
-          "所有管理员都可以修改这套独立配置；审核材料会发送到这里的接口，请只填写可信的模型服务。"
+          "只有超级管理员可以修改这套独立配置；审核材料会发送到这里的接口，请只填写可信的模型服务。"
         )}</p>
         <div class="setting-row">
           <div class="setting-row__main">

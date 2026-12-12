@@ -20,7 +20,7 @@ from ..db import get_db
 from ..deps import get_current_user
 from ..models import User
 from ..schemas import ProfileDetailIn
-from ..security import check_origin
+from ..security import check_origin, read_body_limited
 from ..user_service import log_action
 
 router = APIRouter(prefix="/api", tags=["profile"])
@@ -84,7 +84,7 @@ async def upload_cover(
     if declared and declared.isdigit() and int(declared) > ps.COVER_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "背景图片不能超过 16 MB")
 
-    raw = await request.body()
+    raw = await read_body_limited(request, ps.COVER_MAX_BYTES)
     if not raw:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有收到图片数据")
 

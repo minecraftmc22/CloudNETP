@@ -74,6 +74,13 @@ def update_config(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "管理员已关闭 AI 功能")
     # 服务层用前端那套 camelCase 键名，这里必须按别名导出
     patch = payload.model_dump(exclude_none=True, by_alias=True)
+    base = ai.normalize_base(str(patch.get("baseUrl") or ""))
+    if base:
+        # 用户自己的接口地址必须是公网：否则等于给任意登录用户一个内网扫描器
+        try:
+            ai.ensure_safe_base(base)
+        except ai.AiError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from None
     cfg = ai.save_config(db, user.id, patch)
     log_action(db, "ai_config_update", user.id, {"model": cfg.get("model")}, request)
     db.commit()
@@ -96,6 +103,10 @@ def probe(payload: AiProbeIn, request: Request, db: DbSession, user: CurrentUser
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请先填写 API 地址")
     if not cfg["key"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请先填写 API 密钥")
+    try:
+        ai.ensure_safe_base(cfg["baseUrl"])
+    except ai.AiError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from None
     try:
         result = ai.list_models(cfg)
     except ai.AiError as exc:
@@ -143,6 +154,12 @@ def chat(
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "还没配置 AI 接口，去「设置 → 看板娘 → 对话设置」填一下地址和密钥",
+        )
+    if source == "user" and not ai.base_url_allowed(cfg["baseUrl"]):
+        # 兼容修复前存下的内网地址：不拦保存也要在这里拦住，不能继续当 SSRF 跳板
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "接口地址不能是本机、内网或无法解析的主机，请在对话设置里换一个公网地址",
         )
     if not cfg["model"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "还没选择模型，先在对话设置里选一个")

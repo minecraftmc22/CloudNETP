@@ -72,10 +72,14 @@ class ForgotStartIn(CamelModel):
 
 
 class ForgotCheckIn(CamelModel):
-    """用用户名重置密码时，需要填对绑定的邮箱。"""
+    """用用户名重置密码：邮箱必须验证过，且要邮箱验证码。
+
+    第一次不带 code：服务端往绑定邮箱发码；第二次带 code 才换重置令牌。
+    """
 
     account: str = Field(min_length=1, max_length=254)
     email: str = Field(min_length=1, max_length=254)
+    code: str | None = Field(default=None, max_length=16)
 
 
 class ResetPasswordIn(CamelModel):
@@ -87,6 +91,8 @@ class EmailBindIn(CamelModel):
     email: str = Field(min_length=3, max_length=254)
     # 邮件服务就绪时必填：发给这个新邮箱的验证码
     code: str = Field(default="", max_length=16)
+    # 绑定/换绑邮箱必须重新证明知道账户密码（会话被盗时不能直接换邮箱）
+    password: str = Field(default="", max_length=128)
 
 
 class PasswordIn(CamelModel):
@@ -405,6 +411,8 @@ class ShareSaveIn(CamelModel):
     node_ids: list[int] | None = Field(default=None, max_length=100)
     # 转存目标文件夹，缺省存到自己根目录
     parent_id: int | None = None
+    # 有提取码的分享：没解锁过时在这里带上；已解锁的用 Cookie 即可
+    code: str | None = Field(default=None, max_length=16)
 
 
 # --------------------------------------------------------------------------- #

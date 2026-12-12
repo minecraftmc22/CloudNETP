@@ -420,6 +420,28 @@ def filter_blocked(db: Session, items: list[dict]) -> list[dict]:
     return [i for i in items if int(i["id"]) not in blocked_nodes]
 
 
+def blocked_in_subtree(db: Session, user_id: int, root_id: int) -> bool:
+    """整夹转存前的拦截：子树里只要有一个被拉黑的文件就拒绝。
+
+    公开列表会剔除被拉黑的文件，但整夹转存直接走 copy_subtree，
+    不查一层就等于绕过了举报审核。
+    """
+    ids = ns.subtree_ids(db, user_id, root_id)
+    if not ids:
+        return False
+    hit = db.scalar(
+        select(Node.id)
+        .join(BlockedBlob, BlockedBlob.sha256 == Node.blob_sha256)
+        .where(
+            Node.user_id == user_id,
+            Node.id.in_(ids),
+            Node.type == "file",
+        )
+        .limit(1)
+    )
+    return hit is not None
+
+
 # --------------------------------------------------------------------------- #
 # 举报限流
 # --------------------------------------------------------------------------- #

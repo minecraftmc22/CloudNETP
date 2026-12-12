@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from .models import AuditLog, User, UserSetting, utcnow
 from . import admin_entry
+from .config import settings
 from .security import client_ip
 from .settings_store import get_flag, get_value
 
@@ -107,6 +108,12 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         # 绑定了后台域名时的完整入口；前端优先用它跳转
         "adminEntryUrl": (
             admin_entry.entry_url(db) if (user.role == 1 or user.is_super) else None
+        ),
+        # 分离部署时的后台端口：只在管理员登录后下发，首页不向匿名访客暴露
+        "adminPort": (
+            settings.ADMIN_PORT
+            if settings.admin_split and (user.role == 1 or user.is_super)
+            else None
         ),
         "quotaBytes": user.quota_bytes,
         "usedBytes": user.used_bytes,

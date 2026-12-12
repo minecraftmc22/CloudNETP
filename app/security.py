@@ -278,7 +278,8 @@ def safe_next(path: str | None) -> str:
     text = (path or "").strip()
     if not text.startswith("/") or text.startswith("//"):
         return "/"
-    if len(text) > _SAFE_NEXT_MAX or "\n" in text or "\r" in text:
+    # 反斜杠在 WHATWG URL 里等同于斜杠：/\evil.com 会被解析成 //evil.com
+    if len(text) > _SAFE_NEXT_MAX or "\\" in text or "\n" in text or "\r" in text:
         return "/"
     return text
 
@@ -332,11 +333,36 @@ def verify_oauth_state(state: str) -> dict | None:
 # --------------------------------------------------------------------------- #
 # 请求来源 / IP
 # --------------------------------------------------------------------------- #
+async def read_body_limited(request: Request, limit: int) -> bytes:
+    """读请求体并限制上限。
+
+    直接 `await request.body()` 会先把整个流读进内存再判断大小；chunked 请求
+    没有 Content-Length，发个几 GB 的体就能把进程打爆。这里逐块累加，超了立刻 413。
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "请求体过大")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "请求体过大")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()[:45]
-    return (request.client.host if request.client else "")[:45]
+    """真实来源 IP：交给 uvicorn 的 ProxyHeadersMiddleware 解析。
+
+    只有 `TRUSTED_PROXIES` 里的代理发来的 X-Forwarded-For 才会改写
+    `request.client`；这里再自己读请求头的话，任何直连客户端都能伪造，
+    登录限流、验证码限流、审计日志全会失真。
+    """
+    host = request.client.host if request.client else ""
+    return (host or "")[:45]
 
 
 def check_origin(request: Request) -> None:
@@ -345,10 +371,14 @@ def check_origin(request: Request) -> None:
     if not origin:
         # 部分原生客户端（WebDAV/RaiDrive）不发 Origin，交给其它机制兜底
         return
+    # 沙箱 iframe / 某些重定向会发 Origin: null；它的 netloc 为空，
+    # 不能当「解析不出来就放行」处理。
+    if origin.strip().lower() == "null":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "来源校验失败")
     host = request.headers.get("host", "")
     origin_host = urlsplit(origin).netloc
     if not origin_host:
-        return
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "来源校验失败")
     # 反向代理会改写 Host，SITE_URL 里配置的域名同样算合法来源
     allowed = {h for h in (host, settings.site_netloc, urlsplit(settings.public_base).netloc) if h}
     if origin_host not in allowed:

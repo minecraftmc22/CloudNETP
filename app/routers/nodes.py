@@ -253,7 +253,7 @@ def preview(node_id: int, request: Request, db: DbSession, user: CurrentUser):
     # 预览端只关心字节，不需要浏览器去识别类型。
     # 顺带对这批类型禁用缓存：万一把旧版本带插件 MIME 的响应留在缓存里，
     # 重新校验拿到 304 后会继续沿用旧头，预览依旧打不开。
-    media = ns.preview_mime(kind, node.mime)
+    media = ns.preview_mime(kind, node.mime, node.name)
     return storage.file_response(
         path,
         node.name,

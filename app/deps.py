@@ -65,7 +65,7 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
 
 
 def require_super(user: User = Depends(require_admin)) -> User:
-    """超级管理员：能调整成员角色。普通管理员走到这里一律 403。"""
+    """超级管理员：服务凭据、更新、审计清理这类高危操作只给他。"""
     if not user.is_super:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能调整成员角色")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能执行这项操作")
     return user

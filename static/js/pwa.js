@@ -84,13 +84,31 @@ export function registerPwa() {
 
   if (!("serviceWorker" in navigator)) return;
 
+  // 首次安装时 clients.claim() 也会触发 controllerchange，那时没有旧控制器，不刷新
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // 新 Service Worker 接管后，页面里跑的还是旧 JS；刷新一次把界面换到新版本。
+    // 不刷新的话，长期开着的 PWA 会一直停在旧外壳上。
+    if (!hadController || reloading) return;
+    reloading = true;
+    location.reload();
+  });
+
   const register = async () => {
     try {
-      const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      // updateViaCache: none → sw.js 本身也不吃 HTTP 缓存，避免一直拿到旧脚本
+      const reg = await navigator.serviceWorker.register("/sw.js", {
+        scope: "/",
+        updateViaCache: "none",
+      });
+      const refresh = () => reg.update().catch(() => {});
       // 回到页面时顺手检查更新，避免长时间开着标签页吃旧版本
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") reg.update().catch(() => {});
+        if (document.visibilityState === "visible") refresh();
       });
+      // 一直开着、从不切走的 PWA 标签页也要定期检查（浏览器自己不会主动查）
+      window.setInterval(refresh, 30 * 60 * 1000);
     } catch (err) {
       console.warn("[pwa] Service Worker 注册失败", err);
     }

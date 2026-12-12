@@ -210,6 +210,15 @@ const template = () => H`
           </span>
         </label>
 
+        <label class="field" data-f-fcode hidden>
+          <span class="field__label">邮箱验证码</span>
+          <span class="textbox">
+            <svg class="icon"><use href="#i-mail"/></svg>
+            <input name="fcode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码" maxlength="16">
+          </span>
+        </label>
+        <button class="link-btn" type="button" data-fresend hidden>重新发送</button>
+
         <label class="field" data-f-fnew hidden>
           <span class="field__label">新密码</span>
           <span class="textbox">
@@ -446,6 +455,8 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   const forgotBtn = el('[data-act="forgot"]');
   const forgotSub = el("[data-fsub]");
   const forgotEmailField = el("[data-f-femail]");
+  const forgotCodeField = el("[data-f-fcode]");
+  const forgotResend = el("[data-fresend]");
   const forgotNewField = el("[data-f-fnew]");
   const forgotStrength = el("[data-fstrength]");
   const forgotConfirmField = el("[data-f-fconfirm]");
@@ -1148,6 +1159,35 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   let forgotStep = 1;
   let resetToken = "";
   let forgotAccount = "";
+  let forgotCodeSent = false;
+  let resendTimer = 0;
+  let resendLeft = 0;
+
+  function stopResend() {
+    window.clearInterval(resendTimer);
+    resendTimer = 0;
+    resendLeft = 0;
+    if (forgotResend) {
+      forgotResend.disabled = false;
+      forgotResend.textContent = t("重新发送");
+    }
+  }
+
+  function startResend(seconds) {
+    stopResend();
+    resendLeft = Math.max(1, Number(seconds) || 60);
+    const tick = () => {
+      if (resendLeft <= 0) {
+        stopResend();
+        return;
+      }
+      forgotResend.disabled = true;
+      forgotResend.textContent = t("重新发送（{s} 秒）", { s: resendLeft });
+      resendLeft -= 1;
+    };
+    tick();
+    resendTimer = window.setInterval(tick, 1000);
+  }
 
   function setForgotStep(step) {
     forgotStep = step;
@@ -1156,6 +1196,9 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     forgotStrength.hidden = !onNew;
     forgotConfirmField.hidden = !onNew;
     forgotEmailField.hidden = step !== 2;
+    const showCode = step === 2 && forgotCodeSent;
+    forgotCodeField.hidden = !showCode;
+    forgotResend.hidden = !showCode;
     const labels = ["下一步", "验证并继续", "重置密码"];
     forgotSubmit.querySelector("span").textContent = labels[step - 1];
   }
@@ -1171,9 +1214,11 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     fmsg.textContent = "";
     fmsg.classList.remove("is-ok");
     forgotHelp.hidden = true;
+    forgotCodeSent = false;
+    stopResend();
     forgotForm.querySelector('[name="faccount"]').value = accountInput.value.trim();
-    // 重置密码的三个输入不留上一次的残留
-    ["femail", "fnew", "fconfirm"].forEach((name) => {
+    // 重置密码的输入不留上一次的残留
+    ["femail", "fcode", "fnew", "fconfirm"].forEach((name) => {
       const input = forgotForm.querySelector(`[name="${name}"]`);
       if (input) input.value = "";
     });
@@ -1189,7 +1234,9 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     links.hidden = false;
     setMode(mode);
     resetToken = "";
-    ["femail", "fnew", "fconfirm"].forEach((name) => {
+    forgotCodeSent = false;
+    stopResend();
+    ["femail", "fcode", "fnew", "fconfirm"].forEach((name) => {
       const input = forgotForm.querySelector(`[name="${name}"]`);
       if (input) input.value = "";
     });
@@ -1205,12 +1252,33 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     forgotHelp.innerHTML = H`<p>${t(text)}</p>${contactHtml}`;
   }
 
+  forgotResend.addEventListener("click", async () => {
+    if (!forgotCodeSent) return;
+    const email = forgotForm.querySelector('[name="femail"]').value.trim();
+    if (!email) {
+      showError("请输入绑定的邮箱", fmsg);
+      return;
+    }
+    forgotResend.disabled = true;
+    try {
+      const data = await api.post("/api/auth/forgot/email", { account: forgotAccount, email });
+      showOk(t("验证码已重新发送"), fmsg);
+      startResend(data.retryAfter || 60);
+    } catch (err) {
+      showError(err instanceof ApiError ? err.message : "发送失败，请稍后再试", fmsg);
+      const wait = err?.payload?.detail?.retryAfter;
+      if (wait) startResend(wait);
+      else forgotResend.disabled = false;
+    }
+  });
+
   forgotForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (forgotSubmit.dataset.busy === "1") return;
 
     const account = forgotForm.querySelector('[name="faccount"]').value.trim();
     const email = forgotForm.querySelector('[name="femail"]').value.trim();
+    const code = forgotForm.querySelector('[name="fcode"]').value.trim();
     const newPassword = forgotForm.querySelector('[name="fnew"]').value;
     const confirmNew = forgotForm.querySelector('[name="fconfirm"]').value;
 
@@ -1257,9 +1325,24 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         forgotForm.querySelector('[name="femail"]').focus();
       } else if (forgotStep === 2) {
         if (!email) throw new ApiError("请输入绑定的邮箱", 0);
-        const data = await api.post("/api/auth/forgot/email", { account: forgotAccount, email });
+        if (!forgotCodeSent) {
+          // 第一次提交只发码：邮箱对上不等于本人，得收到验证码才能换令牌
+          const sent = await api.post("/api/auth/forgot/email", { account: forgotAccount, email });
+          forgotCodeSent = true;
+          forgotSub.textContent = t("验证码已发送到 {email}，请查收", {
+            email: sent.maskedEmail || "",
+          });
+          setForgotStep(2);
+          showOk(t("验证码已发送"), fmsg);
+          forgotHelpBox("没收到邮件的话，注意看一下垃圾箱；也可以稍后点「重新发送」。");
+          startResend(sent.retryAfter || 60);
+          forgotForm.querySelector('[name="fcode"]').focus();
+          return;
+        }
+        if (!code) throw new ApiError("请输入邮箱验证码", 0);
+        const data = await api.post("/api/auth/forgot/email", { account: forgotAccount, email, code });
         resetToken = data.token;
-        forgotSub.textContent = t("邮箱对上了，设置一个新密码即可");
+        forgotSub.textContent = t("邮箱验证通过，设置一个新密码即可");
         setForgotStep(3);
         fmsg.textContent = "";
         forgotHelp.hidden = true;

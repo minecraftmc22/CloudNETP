@@ -166,15 +166,25 @@ def verify_registration(
     }
 
 
-def authentication_options(rp_id: str, allow_ids: list[str], challenge: bytes) -> dict:
-    """生成 navigator.credentials.get 的 publicKey 选项。"""
+def authentication_options(
+    rp_id: str, allow_ids: list[str], challenge: bytes, *, require_uv: bool = False
+) -> dict:
+    """生成 navigator.credentials.get 的 publicKey 选项。
+
+    ``require_uv``：免密登录时要求用户验证（PIN / 生物识别），
+    普通密码 + 通行密钥的第二步只把密钥当「持有的东西」，不强制。
+    """
     require()
     options = generate_authentication_options(
         rp_id=rp_id,
         timeout=TIMEOUT_MS,
         challenge=challenge,
         allow_credentials=_descriptors(allow_ids),
-        user_verification=UserVerificationRequirement.PREFERRED,
+        user_verification=(
+            UserVerificationRequirement.REQUIRED
+            if require_uv
+            else UserVerificationRequirement.PREFERRED
+        ),
     )
     return json.loads(options_to_json(options))
 
@@ -186,6 +196,8 @@ def verify_authentication(
     credential: dict,
     public_key: bytes,
     sign_count: int,
+    *,
+    require_uv: bool = False,
 ) -> dict:
     """校验登录断言。
 
@@ -200,7 +212,7 @@ def verify_authentication(
         expected_origin=origin,
         credential_public_key=public_key,
         credential_current_sign_count=int(sign_count or 0),
-        require_user_verification=False,
+        require_user_verification=require_uv,
     )
     new_count = int(verified.new_sign_count or 0)
     clone = bool(sign_count) and bool(new_count) and new_count <= int(sign_count)

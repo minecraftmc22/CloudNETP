@@ -306,7 +306,7 @@ def public_preview(
 
     # 与登录态预览保持一致：Office 类降级成 application/octet-stream 并禁用缓存，
     # 避免浏览器把旧版本带插件 MIME 的响应继续从缓存里复用。
-    media = ns.preview_mime(kind, node.mime)
+    media = ns.preview_mime(kind, node.mime, node.name)
     resp = storage.file_response(
         storage.blob_path(node.blob_sha256),
         node.name,
@@ -413,7 +413,12 @@ def report_share(
 
 @router.post("/public/shares/{token}/save")
 def save_share(
-    token: str, body: ShareSaveIn, request: Request, db: DbSession, user: CurrentUser
+    token: str,
+    body: ShareSaveIn,
+    request: Request,
+    response: Response,
+    db: DbSession,
+    user: CurrentUser,
 ) -> dict:
     """转存到我的网盘：文件复用同一 blob，不复制物理数据。
 
@@ -422,6 +427,10 @@ def save_share(
     """
     check_origin(request)
     share = ss.load_share(db, token)
+    # 转存和下载一样受提取码保护：以前这里直接复制，拿到 token 就能绕过提取码
+    fresh = ss.check_access(request, share, body.code)
+    if fresh:
+        ss.set_access_cookie(response, share)
 
     raw_ids = body.node_ids or []
     if not raw_ids:
@@ -438,6 +447,8 @@ def save_share(
     for node in targets:
         if node.type == "file" and node.blob_sha256 and ss.is_blocked(db, node.blob_sha256):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件已被举报确认，禁止转存")
+        if node.type == "folder" and ss.blocked_in_subtree(db, share.user_id, node.id):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件夹里有文件已被举报确认，禁止整夹转存")
         # 配额预检：要转存的子树总字节数装得下才动手
         if node.type == "folder":
             ids = ns.subtree_ids(db, share.user_id, node.id)

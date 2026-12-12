@@ -174,14 +174,14 @@ def main() -> int:
         check("前台首页 200", code == 200, str(code))
         check("前台带 NO_ADMIN 标记", "__CLOUDNETP_NO_ADMIN__" in html)
         check("前台不带后台标记", "__CLOUDNETP_ADMIN__" not in html)
-        check(
-            "前台注入后台端口（登录后跳转用）",
-            f"__CLOUDNETP_ADMIN_PORT__={admin_port}" in html,
-            str(admin_port),
-        )
+        check("匿名首页不暴露后台端口", "__CLOUDNETP_ADMIN_PORT__" not in html)
+        check("匿名首页没有 data-admin-port", "data-admin-port" not in html)
+        check("匿名首页任何位置都不含后台端口", str(admin_port) not in html, str(admin_port))
+        check("前台 html 带 data-no-admin", 'data-no-admin="1"' in html)
         code, html = get(f"{back}/")
         check("后台首页 200", code == 200, str(code))
         check("后台带 ADMIN 标记", "__CLOUDNETP_ADMIN__" in html)
+        check("后台 html 带 data-admin-edition", 'data-admin-edition="1"' in html)
         check("后台不注入后台端口", "__CLOUDNETP_ADMIN_PORT__" not in html)
 
         print("\n[C] 登录限制")
@@ -196,6 +196,12 @@ def main() -> int:
         print("\n[D] 会话同源共享")
         code, _ = get(f"{back}/api/admin/overview", admin_cookie)
         check("前台签发的管理员 cookie 在后台可用", code == 200, str(code))
+        code, body = get(f"{front}/api/me", admin_cookie)
+        boss_port = (json.loads(body).get("user") or {}).get("adminPort") if code == 200 else None
+        check("管理员载荷带后台端口", boss_port == admin_port, f"{boss_port} / {admin_port}")
+        code, body = get(f"{front}/api/me", user_cookie)
+        bob_port = (json.loads(body).get("user") or {}).get("adminPort") if code == 200 else "?"
+        check("普通账号拿不到后台端口", bob_port is None, str(bob_port))
         code, _ = get(f"{front}/api/me", user_cookie)
         check("普通账号会话在前台正常", code == 200, str(code))
 

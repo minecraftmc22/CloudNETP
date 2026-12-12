@@ -20,7 +20,7 @@ import uuid
 from datetime import timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import node_service as ns
@@ -108,6 +108,20 @@ def session_payload(db: Session, session: UploadSession, *, instant: bool = Fals
 # --------------------------------------------------------------------------- #
 # init
 # --------------------------------------------------------------------------- #
+def quick_bytes(db: Session, user_id: int) -> int:
+    """账号当前占用的快传暂存字节数（不含已删除的）。"""
+    return int(
+        db.scalar(
+            select(func.coalesce(func.sum(Node.size), 0)).where(
+                Node.user_id == user_id,
+                Node.quick_owned.is_(True),
+                Node.deleted_at.is_(None),
+            )
+        )
+        or 0
+    )
+
+
 def init_upload(
     db: Session,
     user: User,
@@ -137,6 +151,14 @@ def init_upload(
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
         )
+    if quick:
+        # 快传文件不占网盘配额，但不能变成「无限暂存」：按账号配额再算一道总账，
+        # 否则任何登录用户都能用 quick=true 把服务器磁盘写满。
+        if quick_bytes(db, user.id) + size > user.quota_bytes:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                "快传暂存空间已满，请先清理过期的取件码或稍后再试",
+            )
 
     digest = (sha256 or "").strip().lower() or None
     if digest is not None and len(digest) != 64:
@@ -265,6 +287,16 @@ def complete_upload(
     抛异常即放弃合并，临时文件由 finally 清掉，不会留下半个 blob。
     """
     session = get_session(db, user_id=user.id, session_id=session_id)
+    # init 到 complete 之间可能又传了别的文件：落库前按当前用量再查一次
+    if session.quick_owned:
+        if quick_bytes(db, user.id) + int(session.size or 0) > user.quota_bytes:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "快传暂存空间已满，请先清理后再试"
+            )
+    elif user.used_bytes + int(session.size or 0) > user.quota_bytes:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
+        )
     uploaded = set(uploaded_indexes(db, session))
     missing = [i for i in range(session.total_chunks) if i not in uploaded]
     if missing:

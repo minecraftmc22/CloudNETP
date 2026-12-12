@@ -37,7 +37,7 @@ from .. import quick_service as qs
 from .. import storage
 from ..config import settings
 from ..db import get_db
-from ..deps import require_admin
+from ..deps import require_admin, require_super
 from ..models import User, utcnow
 from ..schemas import (
     AdminAiDefaultIn,
@@ -68,6 +68,9 @@ log = logging.getLogger("uvicorn.error")
 
 DbSession = Annotated[Session, Depends(get_db)]
 AdminUser = Annotated[User, Depends(require_admin)]
+# 服务凭据（邮箱/AI/歌词/OAuth/网易云）、更新与审计清理只给超级管理员：
+# 普通管理员能看到掩码，但不能改地址把已存密钥带到自己的服务器上。
+SuperUser = Annotated[User, Depends(require_super)]
 
 # 去掉容易看错的 0/O/1/l/I，管理员抄写临时密码时少踩坑
 _TEMP_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -345,6 +348,14 @@ def update_settings(
     if not patch:
         return {"settings": admin.settings_payload(db)}
 
+    # 自动更新会拉代码、装依赖并重启服务，等同远程执行：只给超级管理员改
+    if not me.is_super:
+        guarded = {"auto_update", "auto_update_interval_hours", "auto_update_time"} & set(patch)
+        if guarded:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "只有超级管理员能修改自动更新设置"
+            )
+
     # 更新时刻必须是合法的 HH:MM（或空串 = 清除，回到按间隔调度）
     time_value = patch.get("auto_update_time")
     if time_value is not None and time_value:
@@ -429,7 +440,7 @@ def log_actions(db: DbSession, _: AdminUser) -> dict:
 
 
 @router.post("/logs/purge")
-def purge_logs(payload: AdminLogPurgeIn, request: Request, db: DbSession, me: AdminUser) -> dict:
+def purge_logs(payload: AdminLogPurgeIn, request: Request, db: DbSession, me: SuperUser) -> dict:
     check_origin(request)
     removed = admin.purge_logs(db, payload.days)
     log_action(db, "admin_logs_purge", me.id, {"days": payload.days, "removed": removed}, request)
@@ -477,7 +488,7 @@ def report_preview(
     path = storage.blob_path(sha)
     name = (node.name if node else report.first_name) or "file"
     kind = ns.preview_kind(node, is_admin=True) if node else "none"
-    media = ns.preview_mime(kind, node.mime if node else None) if kind != "none" else None
+    media = ns.preview_mime(kind, node.mime if node else None, name) if kind != "none" else None
     # 浏览器不能内联显示的类型（压缩包、可执行文件等）直接按附件下载
     return storage.file_response(
         path,
@@ -676,7 +687,7 @@ def netease_status(db: DbSession, _: AdminUser) -> dict:
 
 
 @router.post("/netease/qr")
-def netease_qr(request: Request, _: AdminUser) -> dict:
+def netease_qr(request: Request, _: SuperUser) -> dict:
     """申请一个扫码登录会话，返回二维码内容与本站会话 id。"""
     check_origin(request)
     try:
@@ -723,7 +734,7 @@ def netease_qr_poll(session: str, request: Request, db: DbSession, me: AdminUser
 
 
 @router.delete("/netease")
-def netease_logout(request: Request, db: DbSession, me: AdminUser) -> dict:
+def netease_logout(request: Request, db: DbSession, me: SuperUser) -> dict:
     """退出网易云：清掉后台保存的 Cookie（.env 里配的不动）。"""
     check_origin(request)
     result = ng.clear_cookie(db)
@@ -742,7 +753,7 @@ def ai_default_status(_: AdminUser) -> dict:
 
 
 @router.put("/ai")
-def ai_default_save(payload: AdminAiDefaultIn, request: Request, db: DbSession, me: AdminUser) -> dict:
+def ai_default_save(payload: AdminAiDefaultIn, request: Request, db: DbSession, me: SuperUser) -> dict:
     """保存默认接口（存 system_settings，立即生效）。"""
     check_origin(request)
     ai_defaults.save(db, payload.model_dump(exclude_none=True, by_alias=True))
@@ -764,7 +775,7 @@ def ai_default_save(payload: AdminAiDefaultIn, request: Request, db: DbSession, 
 
 
 @router.delete("/ai")
-def ai_default_clear(request: Request, db: DbSession, me: AdminUser) -> dict:
+def ai_default_clear(request: Request, db: DbSession, me: SuperUser) -> dict:
     """清掉后台覆盖，全部回到 .env。"""
     check_origin(request)
     ai_defaults.clear(db)
@@ -783,7 +794,7 @@ def lyrics_status(_: AdminUser) -> dict:
 
 
 @router.put("/lyrics")
-def lyrics_save(payload: AdminLyricsIn, request: Request, db: DbSession, me: AdminUser) -> dict:
+def lyrics_save(payload: AdminLyricsIn, request: Request, db: DbSession, me: SuperUser) -> dict:
     """保存歌词来源配置（存 system_settings，立即生效）。"""
     check_origin(request)
     config = lyrics_config.save(
@@ -812,7 +823,7 @@ def lyrics_save(payload: AdminLyricsIn, request: Request, db: DbSession, me: Adm
 
 
 @router.post("/lyrics/test")
-def lyrics_test(payload: AdminLyricsTestIn, request: Request, _: AdminUser) -> dict:
+def lyrics_test(payload: AdminLyricsTestIn, request: Request, _: SuperUser) -> dict:
     """用「还没保存」的地址/密钥试搜一首；成功返回前几条结果。"""
     check_origin(request)
     started = time.perf_counter()
@@ -870,7 +881,7 @@ def mail_template_export(
 
 
 @router.put("/mail")
-def mail_save(payload: AdminMailIn, request: Request, db: DbSession, me: AdminUser) -> dict:
+def mail_save(payload: AdminMailIn, request: Request, db: DbSession, me: SuperUser) -> dict:
     """保存邮箱服务配置（存 system_settings，立即生效）。"""
     check_origin(request)
     try:
@@ -899,7 +910,7 @@ def mail_save(payload: AdminMailIn, request: Request, db: DbSession, me: AdminUs
 
 
 @router.delete("/mail")
-def mail_clear(request: Request, db: DbSession, me: AdminUser) -> dict:
+def mail_clear(request: Request, db: DbSession, me: SuperUser) -> dict:
     """清掉后台覆盖，全部回到 .env。"""
     check_origin(request)
     config = mail_config.clear(db)
@@ -909,7 +920,7 @@ def mail_clear(request: Request, db: DbSession, me: AdminUser) -> dict:
 
 
 @router.post("/mail/test")
-def mail_test(payload: AdminMailTestIn, request: Request, db: DbSession, me: AdminUser) -> dict:
+def mail_test(payload: AdminMailTestIn, request: Request, db: DbSession, me: SuperUser) -> dict:
     """用「还没保存」的表单值发一封测试邮件。
 
     会产生真实外发，所以同样过 Origin 校验并留审计。
@@ -985,7 +996,7 @@ def oauth_status(_: AdminUser) -> dict:
 
 @router.put("/oauth")
 def oauth_save(
-    payload: AdminOAuthIn, request: Request, db: DbSession, me: AdminUser
+    payload: AdminOAuthIn, request: Request, db: DbSession, me: SuperUser
 ) -> dict:
     """保存第三方登录配置（存 system_settings，立即生效）。"""
     check_origin(request)
@@ -1010,7 +1021,7 @@ def oauth_save(
 
 
 @router.delete("/oauth")
-def oauth_clear(request: Request, db: DbSession, me: AdminUser) -> dict:
+def oauth_clear(request: Request, db: DbSession, me: SuperUser) -> dict:
     """清掉后台覆盖，全部回到 .env。"""
     check_origin(request)
     config = oauth_config.clear(db)
@@ -1020,7 +1031,7 @@ def oauth_clear(request: Request, db: DbSession, me: AdminUser) -> dict:
 
 
 @router.post("/oauth/test")
-def oauth_test(request: Request, db: DbSession, me: AdminUser) -> dict:
+def oauth_test(request: Request, db: DbSession, me: SuperUser) -> dict:
     """「测试连接」：向 Google / GitHub 的 token 端点各发一次探测请求，
     把真实失败原因（代理不通 / Secret 错 / 回调不一致）带回给管理员。"""
     check_origin(request)

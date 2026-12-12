@@ -6,7 +6,7 @@ AI 密钥用 "ai"，盐值与历史实现完全一致（`cloudnetp-ai:<SECRET_KE
 
 密文前缀：
 - `enc:` Fernet 密文
-- `raw:` 加密库不可用时的明文兜底（别丢配置，至少能继续用）
+- `raw:` 历史明文兜底（只读兼容；新写入不再降级成明文）
 """
 
 from __future__ import annotations
@@ -46,9 +46,11 @@ def encrypt(raw: str, purpose: str = "ai") -> str:
         return ""
     try:
         return "enc:" + _fernet(purpose).encrypt(text.encode()).decode()
-    except Exception:  # pragma: no cover - 加密库异常时退化成明文，别丢配置
-        logger.warning("凭据加密失败（%s），改为明文保存", purpose, exc_info=True)
-        return "raw:" + text
+    except Exception as exc:  # pragma: no cover - 正常安装 cryptography 不会走到
+        # 以前这里会退化成 "raw:" + 明文写库：UI 还显示掩码，但数据库/备份里
+        # 全是明文凭据。现在宁可保存失败（管理员能看到错误），也不静默降级。
+        logger.error("凭据加密失败（%s），已拒绝保存", purpose, exc_info=True)
+        raise RuntimeError("凭据加密失败，未保存；请检查 cryptography 依赖是否正常") from exc
 
 
 def decrypt(stored: str, purpose: str = "ai") -> str:

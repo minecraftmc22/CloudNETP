@@ -27,6 +27,60 @@ from .db import get_db
 from .deps import require_admin
 from .models import User
 from . import db_failover
+from . import image_guard  # noqa: F401 - 导入即设置 Pillow 全局像素上限
+
+# 非上传接口的请求体上限。Pydantic 会把整个 JSON 读进来再校验，chunked 请求
+# 又没有 Content-Length，不在 ASGI 层挡一道的话，一个超大 JSON 就能把进程内存打满。
+MAX_JSON_BODY = 32 * 1024 * 1024
+_BODY_SKIP_PREFIXES = ("/api/uploads/", "/api/nodes/upload", "/dav/")
+
+
+class BodyLimitMiddleware:
+    """挡住非上传接口的超大请求体（包括没有 Content-Length 的 chunked 流）。"""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path == "/dav" or any(path.startswith(prefix) for prefix in _BODY_SKIP_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+        headers = {key.lower(): value for key, value in scope.get("headers", [])}
+        declared = headers.get(b"content-length", b"").decode("latin1")
+        if declared.isdigit() and int(declared) > MAX_JSON_BODY:
+            await _send_too_large(send)
+            return
+        total = 0
+
+        async def limited_receive():
+            nonlocal total
+            message = await receive()
+            if message.get("type") == "http.request":
+                total += len(message.get("body") or b"")
+                if total > MAX_JSON_BODY:
+                    raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "请求体过大")
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+async def _send_too_large(send) -> None:
+    body = b'{"detail":"request body too large","code":413}'
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
 
 logger = logging.getLogger("uvicorn.error").getChild("cloudnetp")
 
@@ -172,6 +226,19 @@ async def lifespan(app: FastAPI):
     yield
 
 
+def _mark_shell(html: str, attrs: str) -> str:
+    """把部署形态写进首页的 <html> 标签。
+
+    内联脚本可能被 CSP、反代或浏览器扩展拦掉；写在标签上的 data 属性
+    不依赖脚本执行，CSS 也能据此收起导航。模板里没有 <html> 时原样返回。
+    """
+    if "<html " in html:
+        return html.replace("<html ", f"<html {attrs} ", 1)
+    if "<html>" in html:
+        return html.replace("<html>", f"<html {attrs}>", 1)
+    return html
+
+
 def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) -> FastAPI:
     """装配一个应用实例。
 
@@ -195,6 +262,7 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
         redoc_url=None,
         openapi_url=None,
     )
+    app.add_middleware(BodyLimitMiddleware)
 
 
     app.state.admin_edition = admin_edition
@@ -251,6 +319,24 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
         return response
 
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        """通用安全响应头：防 MIME 嗅探、防被外站 iframe、少漏 Referer。
+
+        加在最后 = 最外层，404 / 中间件提前返回的响应也会带上。
+        预览页自己设的 CSP 不动；HSTS 只在 HTTPS 下补（HTTP 下浏览器会忽略）。
+        """
+        response = await call_next(request)
+        headers = response.headers
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        # 分享链接的 token 在路径里，跨站图片/链接不该把带 token 的地址送出去
+        headers.setdefault("Referrer-Policy", "no-referrer")
+        if request.url.scheme == "https":
+            headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        return response
+
+
     @app.get("/api/version")
     def version() -> dict:
         return {"version": settings.VERSION, "app": settings.APP_NAME}
@@ -270,16 +356,18 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
             html = ""
         if not html:
             html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        # <html> 上的标记先写：内联脚本被 CSP / 代理拦掉时，CSS 也能收起导航
         if admin_edition:
+            html = _mark_shell(html, 'data-admin-edition="1"')
             html = html.replace("</head>", "  <script>window.__CLOUDNETP_ADMIN__=true;</script>\n</head>", 1)
         elif not allow_admin:
-            # 前台已经把后台分出去了：前端据此隐藏入口、不让进 #/admin；
-            # 再把后台端口带上，管理员登录后选「进入管理后台」才能跳到另一个端口。
-            port = settings.ADMIN_PORT if settings.admin_split else 0
+            # 前台已经把后台分出去了：前端据此隐藏入口、不让进 #/admin。
+            # 后台端口不写进首页（匿名访客也能拿到，等于把后台端口告诉扫描器），
+            # 而是随管理员登录后的 user 载荷下发（见 user_payload 的 adminPort）。
+            html = _mark_shell(html, 'data-no-admin="1"')
             html = html.replace(
                 "</head>",
-                "  <script>window.__CLOUDNETP_NO_ADMIN__=true;"
-                f"window.__CLOUDNETP_ADMIN_PORT__={port};</script>\n</head>",
+                "  <script>window.__CLOUDNETP_NO_ADMIN__=true;</script>\n</head>",
                 1,
             )
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

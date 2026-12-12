@@ -63,6 +63,7 @@ from ..security import (
     normalize_email,
     password_problem,
     pending_uid,
+    read_body_limited,
     sign_ban_ticket,
     sign_pending,
     sign_reset,
@@ -118,7 +119,7 @@ def _auth_error(message: str, need_captcha: bool, failures: int = 0) -> JSONResp
     )
 
 
-def _banned_response(user: User) -> JSONResponse:
+def _banned_response(user: User, request: Request) -> JSONResponse:
     """封禁账号的登录结果：403 + 结构化 detail，并下发短期申诉票据。"""
     ticket = sign_ban_ticket(user.id, ban_service.stamp_of(user))
     res = JSONResponse(
@@ -140,7 +141,7 @@ def _banned_response(user: User) -> JSONResponse:
         max_age=3600,
         httponly=True,
         samesite="lax",
-        secure=settings.cookie_secure,
+        secure=settings.cookie_secure or request.url.scheme == "https",
         path="/",
     )
     return res
@@ -167,7 +168,7 @@ def _check_login_allowed(
                 request,
             )
             db.commit()
-            return _banned_response(user)
+            return _banned_response(user, request)
 
     # 管理后台端口只认管理员：普通账号该去主站登录，这里直接挡掉，
     # 免得普通用户进了后台端口只看到一个空壳。
@@ -205,7 +206,7 @@ def _set_session(db: Session, response: Response, user: User, request: Request) 
         max_age=settings.SESSION_TTL_SECONDS,
         httponly=True,
         samesite="lax",
-        secure=settings.cookie_secure,
+        secure=settings.cookie_secure or request.url.scheme == "https",
         path="/",
     )
 
@@ -423,23 +424,30 @@ def login(
 
     if user.two_factor_enabled:
         methods = twofa.login_methods(db, user)
-        if methods:
-            # 密码已通过但还不发会话：只给一张 10 分钟的待验证票据
-            ticket = sign_pending(user.id, user.token_version)
+        if not methods:
+            # 开了两步验证却没有可用因子（邮件服务挂了 / 邮箱没验证 / 没通行密钥）：
+            # 以前直接放行并记一条高危日志，等于运维一改配置就把 2FA 静默关掉。
+            # 现在 fail closed，让用户找管理员恢复一种因子。
             log_action(
-                db, "login_2fa_required", user.id, {"account": account, "methods": methods}, request
+                db, "login_2fa_blocked", user.id, {"reason": "no_factor_available"}, request
             )
             db.commit()
-            return {
-                "twoFactor": {"required": True, "ticket": ticket, "methods": methods},
-                "username": user.username,
-            }
-        # 开了但没有可用因子（多半是管理员把邮件服务关了）：放行但留高危日志，
-        # 否则用户会被自己的开关永久锁在门外
-        log_action(db, "twofactor_skip", user.id, {"reason": "no_factor_available"}, request)
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "该账号开启了两步验证，但当前没有可用的验证方式；请联系站点管理员",
+            )
+        # 密码已通过但还不发会话：只给一张 10 分钟的待验证票据
+        ticket = sign_pending(user.id, user.token_version)
+        log_action(
+            db, "login_2fa_required", user.id, {"account": account, "methods": methods}, request
+        )
         db.commit()
+        return {
+            "twoFactor": {"required": True, "ticket": ticket, "methods": methods},
+            "username": user.username,
+        }
 
-    _finish_login(db, user, request, "password" if not user.two_factor_enabled else "password_2fa_skipped")
+    _finish_login(db, user, request, "password")
     _set_session(db, response, user, request)
     return {"user": user_payload(db, user)}
 
@@ -464,7 +472,7 @@ def _issue_code(
     同时塞进 `Retry-After` 头，非前端调用方也能按标准读。
     """
     try:
-        retry_after = email_code.issue(scene, target, device or client_ip(request))
+        retry_after = email_code.issue(scene, target, device or client_ip(request), client_ip(request))
     except email_code.SendError as exc:
         raise HTTPException(
             exc.status,
@@ -790,7 +798,9 @@ def passkey_login_options(
 
     challenge = secrets.token_bytes(32)
     nonce = webauthn_chal.put_key("login", challenge)
-    options = passkey_service.authentication_options(rp_id, ids, challenge)
+    # 免密登录把通行密钥当唯一凭证：必须要求用户验证（PIN/生物识别），
+    # 否则一把没有 PIN 的安全密钥被捡到就能直接登录。
+    options = passkey_service.authentication_options(rp_id, ids, challenge, require_uv=True)
     return {"options": options, "nonce": nonce, "usernameBased": bool(account)}
 
 
@@ -835,7 +845,13 @@ def passkey_login_verify(
 
     try:
         result = passkey_service.verify_authentication(
-            rp_id, origin, challenge, payload.credential, row.public_key, row.sign_count
+            rp_id,
+            origin,
+            challenge,
+            payload.credential,
+            row.public_key,
+            row.sign_count,
+            require_uv=True,
         )
     except HTTPException:
         raise
@@ -884,8 +900,8 @@ def update_two_factor(
 ) -> dict:
     """开关两步验证。
 
-    开启：密码 + 邮箱验证码（没有邮箱因子时用图形验证码），并确认至少有一种可用因子；
-    关闭：密码 + 邮箱验证码（邮件服务不可用时降级图形验证码）——不能让运维变更把人锁死。
+    开启 / 关闭都要：密码 + 邮箱验证码（没有邮箱因子时用图形验证码兜底）。
+    有邮箱就必须走邮箱码，不能因为没填码就退到图形验证码——那不是第二个因子。
     """
     check_origin(request)
     if not verify_password(payload.password, user.password_hash):
@@ -897,12 +913,15 @@ def update_two_factor(
             status.HTTP_400_BAD_REQUEST, "请先绑定并验证邮箱，或添加一个通行密钥"
         )
 
-    if payload.email_code.strip() and email_ok:
+    if email_ok:
+        if not payload.email_code.strip():
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "请填写邮箱验证码")
         passed, reason = email_code.verify(
             "twofactor", normalize_email(user.email), payload.email_code
         )
         if not passed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
+        via = "email"
     else:
         # 没有邮箱因子：用图形验证码兜底（证明是活人在操作，不是纯脚本）
         passed, reason = cap.verify(payload.captcha_id, payload.captcha)
@@ -911,13 +930,14 @@ def update_two_factor(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 content={"detail": reason, "needCaptcha": True},
             )
+        via = "captcha"
 
     user.two_factor_enabled = bool(payload.enabled)
     log_action(
         db,
         "twofactor_enable" if payload.enabled else "twofactor_disable",
         user.id,
-        {"via": "email" if email_ok else "captcha"},
+        {"via": via},
         request,
     )
     db.commit()
@@ -973,10 +993,11 @@ def forgot_start(
 def forgot_by_email(
     payload: ForgotCheckIn, request: Request, db: Session = Depends(get_db)
 ) -> dict:
-    """用用户名重置：填对绑定邮箱才发重置令牌。
+    """用用户名重置密码：邮箱对上还不够，必须收到绑定邮箱的验证码。
 
-    邮箱验证码通道已经预留（/auth/email/code?scene=reset），
-    等邮件服务上线后在这里多校验一步即可。
+    只凭「用户名 + 邮箱」就发重置令牌等于把邮箱当密码用：邮箱不是秘密，
+    知道它的人可以直接接管账号。现在第一次请求只发码，第二次带码才签令牌。
+    邮箱没验证过的账号不允许自助重置，联系管理员处理。
     """
     check_origin(request)
     key = _rate_key(request, payload.account)
@@ -993,6 +1014,33 @@ def forgot_by_email(
         log_action(db, "password_reset_failed", user.id, None, request)
         db.commit()
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "邮箱与绑定的邮箱不一致")
+    if not user.email_verified:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "该账号的邮箱还没有验证，无法自助重置；请联系站点管理员核验身份",
+        )
+    if not mail_config.ready():
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "邮件服务未开通，暂时无法自助重置；请联系站点管理员",
+        )
+
+    target = normalize_email(user.email)
+    if not payload.code:
+        sent = _issue_code(db, "reset", target, client_ip(request), request, user.id)
+        log_action(db, "password_reset_code", user.id, None, request)
+        db.commit()
+        return {
+            "needsCode": True,
+            "maskedEmail": _mask_email(user.email),
+            "retryAfter": sent.get("retryAfter", 0),
+            "expiresIn": 900,
+        }
+
+    passed, reason = email_code.verify("reset", target, payload.code)
+    if not passed:
+        _record_failure(key)
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
 
     token = sign_reset(user.id, user.password_hash)
     log_action(db, "password_reset_ticket", user.id, None, request)
@@ -1161,8 +1209,12 @@ def update_email(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    """绑定 / 换绑邮箱：邮件服务就绪时必须带发到新邮箱的验证码。"""
+    """绑定 / 换绑邮箱：必须重新输入账户密码；邮件服务就绪时还要新邮箱验证码。"""
     check_origin(request)
+    # 邮箱是登录标识，也是找回密码的凭据：只有会话还不够，必须知道账户密码。
+    # 邮件服务没配置时同样要求，否则一条被盗会话就能把邮箱换成攻击者的。
+    if not payload.password or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "账户密码不正确")
     problem = email_problem(payload.email)
     if problem:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
@@ -1261,7 +1313,7 @@ async def upload_avatar(
     if declared and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "头像不能超过 4 MB")
 
-    raw = await request.body()
+    raw = await read_body_limited(request, ps.AVATAR_MAX_BYTES)
     if not raw:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有收到图片数据")
 
@@ -1316,7 +1368,7 @@ async def upload_background(
     if declared and declared.isdigit() and int(declared) > ps.BACKGROUND_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "背景图片不能超过 16 MB")
 
-    raw = await request.body()
+    raw = await read_body_limited(request, ps.BACKGROUND_MAX_BYTES)
     if not raw:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有收到图片数据")
 

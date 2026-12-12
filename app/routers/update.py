@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from .. import update_service
 from ..db import get_db
-from ..deps import get_current_user, require_admin
+from ..deps import get_current_user, require_super
 from ..models import User
 from ..schemas import UpdateApplyIn
 from ..security import check_origin
@@ -19,7 +19,8 @@ router = APIRouter(prefix="/api", tags=["update"])
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
-AdminUser = Annotated[User, Depends(require_admin)]
+# 执行更新 = 拉远端代码 + 装依赖 + 重启，只给超级管理员
+SuperUser = Annotated[User, Depends(require_super)]
 
 
 @router.get("/version/check")
@@ -33,7 +34,7 @@ def apply_update(
     payload: UpdateApplyIn,
     request: Request,
     db: DbSession,
-    me: AdminUser,
+    me: SuperUser,
 ) -> dict:
     """手动更新：git fetch + merge --ff-only，成功后重启服务。"""
     check_origin(request)

@@ -19,10 +19,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import ipaddress
 import json
 import logging
 import mimetypes
 import re
+import socket
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -167,6 +169,11 @@ MAX_TOOL_ROUNDS = 8
 # 仍留一个极高的熔断轮次，避免模型陷进死循环后无限次请求把额度烧光。
 UNLIMITED_ROUNDS = 0
 HARD_MAX_TOOL_ROUNDS = 200
+# 单轮响应里最多执行几个工具调用；一次对话总共最多执行多少个。
+# 模型（尤其是用户自己指向的端点）可以一次返回成百上千个调用，不设上限时
+# 每个都会真的落到数据库上。
+MAX_TOOL_CALLS_PER_ROUND = 8
+MAX_TOOL_CALLS_PER_REQUEST = 40
 HTTP_TIMEOUT = 180
 PROBE_TIMEOUT = 20
 
@@ -213,6 +220,65 @@ def normalize_base(url: str) -> str:
         if text.lower().endswith(suffix):
             text = text[: -len(suffix)].rstrip("/")
     return text
+
+
+def _host_is_public(host: str) -> bool:
+    """解析主机名，所有地址都必须是公网地址。
+
+    挡住 http://127.0.0.1、内网段、169.254.169.254 元数据地址和 localhost。
+    解析失败按不安全处理（fail closed），避免用不可解析的域名试探。
+    """
+    host = (host or "").strip().strip("[]")
+    if not host:
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return False
+    return True
+
+
+def base_url_allowed(url: str) -> bool:
+    """用户可配置的 AI 地址必须是 http(s) + 公网主机。"""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit((url or "").strip())
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    return _host_is_public(parts.hostname)
+
+
+def ensure_safe_base(url: str) -> None:
+    if not base_url_allowed(url):
+        raise AiError("接口地址不能是本机、内网或无法解析的主机，请换一个公网地址")
+
+
+class _NoPrivateRedirect(urllib.request.HTTPRedirectHandler):
+    """上游 302 到内网地址时直接拒绝，避免「公网域名 → 127.0.0.1」绕过检查。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not base_url_allowed(newurl):
+            raise urllib.error.URLError("上游重定向到了不允许的地址")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_NoPrivateRedirect())
 
 
 def load_config(db: Session, user_id: int) -> dict:
@@ -304,13 +370,13 @@ def effective_config(db: Session, user_id: int) -> tuple[dict, str]:
             key=default["key"],
             model=default["model"],
             protocol=default["protocol"],
-            tools=default["tools"],
             vision=default["vision"],
             thinking=default["thinking"],
             maxInput=default["maxInput"],
             maxOutput=default["maxOutput"],
         )
         # 权限与轮次始终听用户自己的：默认接口不改变「谁能读 / 谁能写」
+        merged["tools"] = cfg["tools"]
         merged["readContent"] = cfg["readContent"]
         merged["writeFiles"] = cfg["writeFiles"]
         merged["moveFiles"] = cfg["moveFiles"]
@@ -441,7 +507,7 @@ def _response(
         req.add_header(name, value)
 
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
+        resp = _SAFE_OPENER.open(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
         raise AiError(_http_error_text(exc), exc.code) from None
     except urllib.error.URLError as exc:
@@ -686,12 +752,12 @@ def _image_block(path: Path) -> dict:
     raw = path.read_bytes()
     try:
         with Image.open(io.BytesIO(raw)) as source:
+            width, height = source.size
+            # 必须在 load() 之前判断：解码后才发现像素太多，内存已经吃进去了
+            if width * height > 40_000_000:
+                raise ToolError("这张图像素太多了（超过 4000 万），先缩小一点再看吧")
             source.load()
             mime = f"image/{(source.format or '').lower()}"
-            width, height = source.size
-            # 高压缩比的大图解码后可能吃掉几百 MB 内存，先按像素数拦一下
-            if width * height > 80_000_000:
-                raise ToolError("这张图像素太多了（超过 8000 万），先缩小一点再看吧")
             keep = (
                 mime in IMAGE_KEEP_MIMES
                 and len(raw) <= MAX_IMAGE_KEEP_BYTES
@@ -728,7 +794,7 @@ def _image_block(path: Path) -> dict:
                 if len(data) <= MAX_IMAGE_OUT_BYTES:
                     break
             width, height = picture.size
-    except (OSError, ValueError, Image.DecompressionBombError):
+    except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise ToolError("这张图打不开，可能不是常见的位图格式（SVG 看不了，先转成 PNG 吧）") from None
     return {
         "media_type": "image/jpeg",
@@ -2133,6 +2199,7 @@ def _stream_openai(
     include_usage = want_usage
 
     unlimited, rounds = _round_budget(cfg)
+    tool_calls_total = 0
     for round_index in range(rounds + 1):
         # 最后一轮不再给工具：让模型拿已有结果收尾，而不是忽然断掉
         use_tools = bool(specs) and round_index < rounds
@@ -2235,6 +2302,15 @@ def _stream_openai(
             return
 
         ordered = [calls[i] for i in sorted(calls)]
+        capped = ordered[:MAX_TOOL_CALLS_PER_ROUND]
+        remaining = max(0, MAX_TOOL_CALLS_PER_REQUEST - tool_calls_total)
+        ordered = capped[:remaining]
+        tool_calls_total += len(ordered)
+        if len(capped) < len([calls[i] for i in sorted(calls)]) or remaining < len(capped):
+            yield ("notice", {"message": f"本轮工具调用过多，只执行了前 {len(ordered)} 个"})
+        if not ordered:
+            yield ("done", {"usage": _usage_of(usage_total), "hadText": text_seen})
+            return
         # 问答工具要在本轮把 assistant(tool_calls) 写进 convo 之前拦掉：
         # 一旦写了却拿不到 tool 回复，下游若有会话状态就会报「tool 消息不足」。
         # 同时它也意味着模型缺信息，这一轮其它工具没必要先跑一半。
@@ -2375,6 +2451,7 @@ def _stream_anthropic(
     max_tokens = cfg["maxOutput"] or 4096
 
     unlimited, rounds = _round_budget(cfg)
+    tool_calls_total = 0
     for round_index in range(rounds + 1):
         # 与 OpenAI 分支一致：最后一轮不给工具，逼它收尾
         use_tools = bool(specs) and round_index < rounds
@@ -2474,6 +2551,18 @@ def _stream_anthropic(
             return
 
         ordered = [blocks[i] for i in sorted(blocks)]
+        capped = ordered[:MAX_TOOL_CALLS_PER_ROUND]
+        remaining = max(0, MAX_TOOL_CALLS_PER_REQUEST - tool_calls_total)
+        ordered = capped[:remaining]
+        tool_calls_total += len(ordered)
+        if len(capped) < len([blocks[i] for i in sorted(blocks)]) or remaining < len(capped):
+            yield ("notice", {"message": f"本轮工具调用过多，只执行了前 {len(ordered)} 个"})
+        if not ordered:
+            yield (
+                "done",
+                {"usage": _usage_of(usage_total) if count_usage else None, "hadText": text_seen},
+            )
+            return
         # 与 OpenAI 分支一致：问用户这件事在写进 convo 之前就结束本轮
         asking = None
         for call in ordered:

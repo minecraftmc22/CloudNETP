@@ -26,7 +26,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import oauth_config, oauth_service, settings_store, twofa
+from .. import oauth_config, oauth_service, session_service, settings_store
 from ..config import settings
 from ..db import get_db
 from ..deps import get_current_user
@@ -50,6 +50,13 @@ router = APIRouter(prefix="/api", tags=["oauth"])
 # 「绑定成功」回到设置页的账号安全区
 SETTINGS_PATH = "/#/settings"
 
+# OAuth state 与浏览器的绑定 Cookie：state 里带 nonce，回调必须和这个 Cookie 对上。
+# 只签 state 不绑浏览器的话，攻击者可以把自己授权后的 callback URL 发给受害者，
+# 受害者一打开就被登进攻击者的账号（login CSRF / 会话固定）。
+OAUTH_NONCE_COOKIE = "cloudnetp_oauth_nonce"
+OAUTH_NONCE_PATH = "/api/auth/oauth"
+OAUTH_NONCE_TTL = 600
+
 
 def _fail(code: str, detail: str = "") -> RedirectResponse:
     if detail:
@@ -63,13 +70,24 @@ def _ok(path: str) -> RedirectResponse:
 
 
 def _optional_user(request: Request, db: Session) -> User | None:
-    """读 cookie 里的会话（不抛 401）：回调里要判断「谁在绑定」。"""
+    """读 cookie 里的会话（不抛 401）：回调里要判断「谁在绑定」。
+
+    和 get_current_user 用同一套校验：设备被单独下线（sid 撤销）或账号被封时
+    这里也必须当未登录，否则拿着已注销的旧 Cookie 还能继续绑定第三方账号。
+    """
     token = request.cookies.get(settings.COOKIE_NAME)
     payload = decode_token(token) if token else None
     if not payload:
         return None
     user = db.get(User, int(payload.get("u", 0)))
     if not user or int(payload.get("v", 0)) != user.token_version:
+        return None
+    sid = payload.get("s")
+    if sid:
+        row = session_service.find_by_sid(db, str(sid))
+        if not row or row.user_id != user.id or row.revoked_at is not None:
+            return None
+    if user.banned:
         return None
     return user
 
@@ -116,7 +134,19 @@ def oauth_start(
         url = oauth_service.authorize_url(provider, cfg, state, _request_base(request))
     except oauth_service.OAuthError as exc:
         return _fail(exc.code, exc.detail)
-    return RedirectResponse(url, status_code=302)
+    response = RedirectResponse(url, status_code=302)
+    # state 里的 nonce 同时写进 HttpOnly Cookie：回调时两者必须一致
+    nonce = state.split(".")[4]
+    response.set_cookie(
+        OAUTH_NONCE_COOKIE,
+        nonce,
+        max_age=OAUTH_NONCE_TTL,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure or request.url.scheme == "https",
+        path=OAUTH_NONCE_PATH,
+    )
+    return response
 
 
 # --------------------------------------------------------------------------- #
@@ -134,6 +164,10 @@ def oauth_callback(
     data = verify_oauth_state(state)
     if not data or data["provider"] != provider:
         return _fail("state")
+    parts = state.split(".")
+    expected = request.cookies.get(OAUTH_NONCE_COOKIE) or ""
+    if len(parts) != 7 or not expected or not secrets.compare_digest(expected, parts[4]):
+        return _fail("state", "state 与当前浏览器不匹配")
     if error or not code:
         # error=access_denied 是用户自己点了「取消」
         return _fail("denied" if error else "state", f"上游返回 error={error}")
@@ -212,9 +246,9 @@ def _login(provider: str, ident: dict, next_path: str, request: Request, db: Ses
 
     if user.banned:
         return _fail("banned")
-    if user.two_factor_enabled and twofa.login_methods(db, user):
+    if user.two_factor_enabled:
         # OAuth 已经把「证明你是你」做完了，但开了 2FA 的人期望第二步不能少。
-        # 这里不静默放行，也不做半套的待验证票据，直接请他走密码登录。
+        # 没有可用因子时同样不能静默放行（fail closed）。
         return _fail("need_2fa")
 
     _finish_login(db, user, request, f"oauth_{provider}")
@@ -257,6 +291,10 @@ def _create_user(
     """首次第三方登录：按站点注册开关建号。返回 None 表示站点不允许注册。"""
     is_first = db.scalar(select(func.count()).select_from(User)) == 0
     if not is_first and not settings_store.get_flag(db, "allow_register"):
+        return None
+    # 后台的「第三方登录自动建号」开关也要生效；以前只查 allow_register，
+    # 管理员关了 autoRegister 仍会冒出账号。
+    if not is_first and not oauth_config.resolved().get("autoRegister"):
         return None
 
     username = _pick_username(ident, db)
