@@ -332,19 +332,19 @@ def main() -> int:
             lpage.on("pageerror", lambda exc: errors.append(str(exc)))
             lpage.goto(f"{front}/", wait_until="domcontentloaded")
             fill_login(lpage, "splitboss")
-            lpage.wait_for_selector(".dialog", timeout=25000)
-            dialog_title = lpage.locator(".dialog__title").inner_text().strip()
-            check("管理员登录后弹出选择框", dialog_title == "选择进入方式", dialog_title)
-            ok_text = lpage.locator('[data-act="ok"]').inner_text().strip()
-            cancel_text = lpage.locator('[data-act="cancel"]').inner_text().strip()
+            lpage.wait_for_selector('[data-entry="admin"]', timeout=25000)
+            choice_title = lpage.locator(".auth-card__title").inner_text().strip()
+            check("管理员登录后在登录页出现选择", choice_title == "选择进入方式", choice_title)
+            check("选择时还没进网盘", lpage.locator("#shell").is_hidden())
             check(
                 "两个选项都在",
-                ok_text == "进入管理后台" and cancel_text == "进入网盘",
-                f"{ok_text} / {cancel_text}",
+                lpage.locator('[data-entry="admin"]').count() == 1
+                and lpage.locator('[data-entry="cloud"]').count() == 1,
             )
             lpage.screenshot(path=str(OUT / "split_login_choice.png"))
-            lpage.locator('[data-act="cancel"]').click()
-            lpage.wait_for_timeout(500)
+            lpage.click('[data-entry="cloud"]')
+            lpage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            lpage.wait_for_timeout(300)
             check(
                 "选进入网盘后留在前台",
                 lpage.url.startswith(front) and lpage.url.endswith("#/files"),
@@ -356,8 +356,8 @@ def main() -> int:
             lctx.clear_cookies()
             lpage.goto(f"{front}/", wait_until="domcontentloaded")
             fill_login(lpage, "splitboss")
-            lpage.wait_for_selector(".dialog", timeout=25000)
-            lpage.locator('[data-act="ok"]').click()
+            lpage.wait_for_selector('[data-entry="admin"]', timeout=25000)
+            lpage.click('[data-entry="admin"]')
             lpage.wait_for_url(
                 lambda url: url.startswith(back) and url.endswith("#/admin"), timeout=30000
             )
@@ -377,7 +377,7 @@ def main() -> int:
             fill_login(npage, "splitbob")
             npage.wait_for_selector("#shell:not([hidden])", timeout=25000)
             npage.wait_for_timeout(1200)
-            check("普通账号登录不弹选择框", npage.locator(".dialog").count() == 0)
+            check("普通账号登录不弹选择框", npage.locator("[data-entry]").count() == 0)
             nctx.close()
 
             print("\n[E1] 后台设置卡绑定域名")

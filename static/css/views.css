@@ -80,6 +80,19 @@
   animation: content-in var(--dur-slow) var(--ease-fluent);
 }
 
+/* 管理员登录后的「进入网盘 / 进入管理后台」：只有一张卡，居中 */
+.auth-stage--single {
+  grid-template-columns: minmax(0, 400px);
+  justify-content: center;
+  gap: 0;
+}
+.auth-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+}
+
 /* 左侧品牌区 */
 .auth-art {
   display: flex;

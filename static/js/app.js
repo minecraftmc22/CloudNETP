@@ -308,11 +308,22 @@ async function boot() {
     const data = await api.get("/api/me");
     // 第三方登录回调落回主站：先消费标记；带 next 的登录仍优先回原页，不打断
     const oauthLogin = takeOAuthLoginFlag();
-    enterApp(data.user);
     // 已登录但带着 next（比如从分享页点登录又发现本来就没掉登录态），回原页
     const next = takeNextPath();
-    if (next) location.replace(next);
-    else if (oauthLogin) maybeAskAdminEntry(data.user);
+    if (next) {
+      enterApp(data.user);
+      location.replace(next);
+      return;
+    }
+    if (oauthLogin && shouldAskAdminEntry(data.user)) {
+      // 第三方登录的管理员也先在登录页里选进入位置，不先进网盘再弹框
+      showAdminEntryChoice(el("auth-root"), (toAdmin) => {
+        enterApp(data.user);
+        if (toAdmin) openAdminFromMenu();
+      });
+      return;
+    }
+    enterApp(data.user);
   } catch (err) {
     if (err instanceof ApiError && err.status === 403 && err.payload?.detail?.code === "banned") {
       // 带着封禁会话刷新页面：直接进申诉页，别再弹一次登录
@@ -369,54 +380,83 @@ function showAuth() {
       showAppeal(detail, detail?.ticket || "");
     },
     onSuccess: (user, firstAdmin) => {
-      root.hidden = true;
-      root.innerHTML = "";
-      enterApp(user);
-      // 从分享页点「登录 / 注册」过来的，登录完直接回那页分享
+      // 从分享页点「登录 / 注册」过来的，登录完直接回那页分享（不插进入方式选择）
       const next = takeNextPath();
       if (next) {
+        root.hidden = true;
+        root.innerHTML = "";
+        enterApp(user);
         location.replace(next);
         return;
       }
       if (firstAdmin) {
+        root.hidden = true;
+        root.innerHTML = "";
+        enterApp(user);
         Dialog.alert({
           title: t("你是第一位用户"),
           message: t(
             "该账号已自动成为<strong>超级管理员</strong>：可以进入「管理后台」调整成员角色、配额与系统设置；普通管理员只能查看成员，不能增减管理员。"
           ),
         });
-      } else {
-        Toast.success(`欢迎回来，${user.username}`);
-        // 管理员登录后问一句：继续用网盘，还是去管理后台（条件和第三方登录共用）
-        maybeAskAdminEntry(user);
+        return;
       }
+      if (shouldAskAdminEntry(user)) {
+        // 在登录页里先选去网盘还是管理后台，不再先进网盘再弹框
+        showAdminEntryChoice(root, (toAdmin) => {
+          root.hidden = true;
+          root.innerHTML = "";
+          enterApp(user);
+          Toast.success(`欢迎回来，${user.username}`);
+          if (toAdmin) openAdminFromMenu();
+        });
+        return;
+      }
+      root.hidden = true;
+      root.innerHTML = "";
+      enterApp(user);
+      Toast.success(`欢迎回来，${user.username}`);
     },
   });
 }
 
-/**
- * 管理员登录后的二选一：继续用网盘，还是去管理后台。
- * - 后台端口本身不弹（人已经在那儿了）；
- * - 第一位用户注册走「你已成为超级管理员」提示，不重复问；
- * - 新手教程 600ms 后就要弹，两个浮层会互相盖住，这次先不问。
- */
-function maybeAskAdminEntry(user) {
-  if (ADMIN_EDITION || !isAdminUser(user) || user.settings?.tutorialDone === false) return;
-  askAdminEntry();
+/** 管理员登录时在登录页里选进入位置：后台端口 / 被 next 带走 / 第一位管理员都不问。 */
+function shouldAskAdminEntry(user) {
+  return !ADMIN_EDITION && isAdminUser(user) && user.settings?.tutorialDone !== false;
 }
 
 /**
- * 选「进入网盘」= 关掉对话框什么都不做（已经进网盘了）；选「进入管理后台」= 跳后台。
+ * 登录页卡片位置渲染「进入网盘 / 进入管理后台」，选定后才进应用。
+ * 不再用 Dialog 盖在网盘上：用户还没看到文件列表，先问清楚去哪。
  */
-async function askAdminEntry() {
-  const toAdmin = await Dialog.confirm({
-    title: t("选择进入方式"),
-    message: t("当前账号是管理员，可以进入管理后台，也可以继续使用网盘。"),
-    confirmText: t("进入管理后台"),
-    cancelText: t("进入网盘"),
-  });
-  if (!toAdmin) return;
-  openAdminFromMenu();
+function showAdminEntryChoice(root, done) {
+  root.hidden = false;
+  root.innerHTML = H`
+    <div class="auth-stage auth-stage--single">
+      <div class="auth-card">
+        <div class="auth-card__head">
+          <div class="auth-card__logo"><img src="/assets/brand-avatar.png" alt="" width="46" height="46"></div>
+          <div class="auth-card__title">${t("选择进入方式")}</div>
+          <div class="auth-card__sub">${t("当前账号是管理员，可以进入管理后台，也可以继续使用网盘。")}</div>
+        </div>
+        <div class="auth-entry">
+          <button class="btn btn--accent btn--block" type="button" data-entry="admin">
+            <svg class="icon icon--s"><use href="#i-shield"/></svg><span>${t("进入管理后台")}</span>
+          </button>
+          <button class="btn btn--subtle btn--block" type="button" data-entry="cloud">
+            <svg class="icon icon--s"><use href="#i-folder"/></svg><span>${t("进入网盘")}</span>
+          </button>
+        </div>
+      </div>
+    </div>`;
+  let picked = false;
+  const pick = (toAdmin) => {
+    if (picked) return;
+    picked = true;
+    done(toAdmin);
+  };
+  root.querySelector('[data-entry="admin"]')?.addEventListener("click", () => pick(true));
+  root.querySelector('[data-entry="cloud"]')?.addEventListener("click", () => pick(false));
 }
 
 /**
