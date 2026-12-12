@@ -94,28 +94,69 @@ const REPO_API = "https://api.github.com/repos/minecraftmc22/CloudNETP";
 const CONTRIB_CACHE = "cn:contributors";
 const CONTRIB_TTL = 24 * 60 * 60 * 1000;
 
+/** GitHub 头像：登录名拼出来的地址在 API 不可达时也能用，加载失败再退回首字母。 */
+function githubAvatar(login, size = 80) {
+  return `https://github.com/${encodeURIComponent(login || "")}.png?size=${size}`;
+}
+
 function contributorRows(items) {
   return items
-    .map(
-      (who) => H`
-      <a class="about-contrib__item" href="https://github.com/${encodeURIComponent(who.login)}" target="_blank" rel="noopener">
-        <span class="about-contrib__mark">${escapeHtml((who.login || "?").slice(0, 1).toUpperCase())}</span>
-        <span class="about-contrib__name">${escapeHtml(who.login)}</span>
+    .map((who) => {
+      const login = who.login || "?";
+      const initial = login.slice(0, 1).toUpperCase();
+      const avatar = who.avatar_url || githubAvatar(login, 80);
+      return H`
+      <a class="about-contrib__item" href="https://github.com/${encodeURIComponent(login)}" target="_blank" rel="noopener">
+        <span class="about-contrib__mark">
+          <span class="about-contrib__initial">${escapeHtml(initial)}</span>
+          <img class="about-contrib__avatar" src="${escapeHtml(avatar)}" alt="" loading="lazy"
+               referrerpolicy="no-referrer" data-avatar-fallback>
+        </span>
+        <span class="about-contrib__name">${escapeHtml(login)}</span>
         <span class="about-contrib__count">${t("{n} 次提交", { n: who.contributions ?? 0 })}</span>
-      </a>`
-    )
+      </a>`;
+    })
     .join("");
+}
+
+/** 头像加载失败（离线 / 被墙 / 404）时隐藏图片，露出底下的首字母。 */
+function bindAvatarFallbacks(scope) {
+  scope.querySelectorAll("img[data-avatar-fallback]").forEach((img) => {
+    const show = () => {
+      img.hidden = false;
+      img.classList.add("is-loaded");
+    };
+    const fail = () => {
+      img.hidden = true;
+      img.classList.remove("is-loaded");
+    };
+    img.addEventListener("load", show, { once: true });
+    img.addEventListener("error", fail, { once: true });
+    if (img.complete) {
+      if (img.naturalWidth > 0) show();
+      else fail();
+    }
+  });
 }
 
 const AUTHOR = {
   name: "Minecraftmc22",
   initial: "M",
+  avatar: "https://github.com/minecraftmc22.png?size=160",
   repo: "https://github.com/minecraftmc22/CloudNETP",
   repoLabel: "github.com/minecraftmc22/CloudNETP",
   issues: "https://github.com/minecraftmc22/CloudNETP/issues",
 };
 
 const CHANGELOG = [
+  {
+    version: "0.6.54",
+    title: "关于页 GitHub 头像",
+    items: [
+      "「作者与仓库」里的作者头像改用 GitHub 头像（Minecraftmc22），加载失败时退回首字母",
+      "贡献者列表改用 GitHub 头像：优先用 GitHub API 返回的 avatar_url，缓存里没有时按登录名拼；离线或被墙时自动退回原来的首字母圆标",
+    ],
+  },
   {
     version: "0.6.53",
     title: "登录 / 注册切换动画",
@@ -2096,7 +2137,11 @@ export function renderAbout(root) {
         <section class="about-card">
           <div class="about-card__head"><svg class="icon icon--s"><use href="#i-user"/></svg>作者与仓库</div>
           <div class="about-author">
-            <span class="about-author__mark">${escapeHtml(AUTHOR.initial)}</span>
+            <span class="about-author__mark">
+              <span class="about-author__initial">${escapeHtml(AUTHOR.initial)}</span>
+              <img class="about-author__avatar" src="${escapeHtml(AUTHOR.avatar)}" alt="" loading="lazy"
+                   referrerpolicy="no-referrer" data-avatar-fallback>
+            </span>
             <span class="about-author__body">
               <span class="about-author__name">${escapeHtml(AUTHOR.name)}</span>
               <span class="about-author__role">作者 / 维护者</span>
@@ -2251,6 +2296,7 @@ export function renderAbout(root) {
     if (!open) more.scrollIntoView({ block: "nearest", behavior: "smooth" });
   });
 
+  bindAvatarFallbacks(root);
   void hydrateContributors(root);
 }
 
@@ -2269,6 +2315,7 @@ async function hydrateContributors(root) {
   const paint = (items) => {
     if (!root.isConnected || !items.length) return;
     listEl.innerHTML = contributorRows(items);
+    bindAvatarFallbacks(listEl);
     if (countEl) countEl.textContent = t("{n} 人", { n: items.length });
   };
 
@@ -2294,7 +2341,11 @@ async function hydrateContributors(root) {
     const data = await res.json();
     const items = (Array.isArray(data) ? data : [])
       .filter((who) => who && who.login && who.type !== "Bot")
-      .map((who) => ({ login: who.login, contributions: who.contributions || 0 }));
+      .map((who) => ({
+        login: who.login,
+        contributions: who.contributions || 0,
+        avatar_url: who.avatar_url || "",
+      }));
     if (!items.length) return;
     paint(items);
     try {

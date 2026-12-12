@@ -4681,6 +4681,41 @@ html[data-ai="off"] .mascot__act[data-mascot-act="chat"] {
   color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--accent-warm));
 }
+
+/* 作者 / 贡献者头像：GitHub 图盖在首字母上；图片加载失败时 img 隐藏，退回字母 */
+.about-author__mark,
+.about-contrib__mark {
+  position: relative;
+  overflow: hidden;
+}
+.about-author__initial,
+.about-contrib__initial {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.about-author__avatar,
+.about-contrib__avatar {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* 没加载完之前先让底下的首字母露着：GitHub 被墙时图片可能一直挂起 */
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.about-author__avatar.is-loaded,
+.about-contrib__avatar.is-loaded {
+  opacity: 1;
+}
+.about-author__avatar[hidden],
+.about-contrib__avatar[hidden] {
+  display: none;
+}
 .about-contrib__name {
   font-size: calc(12.5px * var(--font-scale));
   color: var(--text-1);
