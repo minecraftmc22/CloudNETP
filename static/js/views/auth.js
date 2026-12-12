@@ -502,6 +502,8 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   renderAnnounce(announceEl, meta.announcement, { card: true });
 
   let mode = "login";
+  // 首次渲染不播切换动画；只有用户真的在登录 / 注册之间来回点时才有方向
+  let shownMode = null;
   let regStep = 1;
   let captchaId = "";
   let usernameTimer = 0;
@@ -572,7 +574,24 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     thumb.style.transform = `translateX(${activeBtn.offsetLeft - 3}px)`;
   }
 
+  /** 登录 / 注册切换：新内容从页签方向滑入（登录在左、注册在右）。 */
+  function playModeSwitch(direction) {
+    if (!cardEl) return;
+    cardEl.classList.remove("auth-mode-in-left", "auth-mode-in-right");
+    // 读一次布局，保证连续快速切换时同一个类也能重新触发动画
+    void cardEl.offsetWidth;
+    cardEl.classList.add(direction > 0 ? "auth-mode-in-right" : "auth-mode-in-left");
+  }
+
+  cardEl?.addEventListener("animationend", (event) => {
+    if (event.animationName.startsWith("auth-mode-in")) {
+      cardEl.classList.remove("auth-mode-in-left", "auth-mode-in-right");
+    }
+  });
+
   function setMode(next) {
+    const switching = shownMode !== null && shownMode !== next;
+    shownMode = next;
     mode = next;
     const registering = next === "register";
     // 第三方按钮跟着页签换文案（登录 / 注册）
@@ -635,6 +654,7 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     msg.classList.remove("is-ok");
     layoutThumb();
     window.requestAnimationFrame(layoutThumb);
+    if (switching) playModeSwitch(next === "register" ? 1 : -1);
   }
 
   segButtons.forEach((btn) => btn.addEventListener("click", () => setMode(btn.dataset.mode)));

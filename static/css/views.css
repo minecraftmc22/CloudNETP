@@ -93,6 +93,35 @@
   margin-top: 18px;
 }
 
+/* 登录 / 注册切换：整卡从对应页签的方向轻轻滑入。
+   旧内容随 hidden 立即移除，新内容淡入 + 位移，和分段滑块的移动方向一致。 */
+.auth-card.auth-mode-in-right {
+  animation: auth-mode-in-right var(--dur-base) var(--ease-fluent) both;
+}
+.auth-card.auth-mode-in-left {
+  animation: auth-mode-in-left var(--dur-base) var(--ease-fluent) both;
+}
+@keyframes auth-mode-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes auth-mode-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 /* 左侧品牌区 */
 .auth-art {
   display: flex;
@@ -348,6 +377,10 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .auth-agree.is-warn {
+    animation: none;
+  }
+  .auth-card.auth-mode-in-left,
+  .auth-card.auth-mode-in-right {
     animation: none;
   }
 }
