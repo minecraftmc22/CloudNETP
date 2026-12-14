@@ -1,9 +1,11 @@
 /**
- * 消息中心（#/notices）
+ * 消息中心（#/notices），分两个口径：
+ * - 网盘里只显示 user 通知（好友 / 聊天 / 快传…），看不到任何管理后台的待办；
+ * - 管理后台里只显示 admin 通知（举报 / 申诉 / 反馈 / AI 审核）。
  *
- * - 上半部分是「待处理」：管理员的举报 / 申诉 / 反馈队列，加好友申请，点一下就跳过去
+ * - 上半部分是「待处理」：后台口径下是举报 / 申诉 / 反馈队列，网盘口径只有好友申请
  * - 下半部分是通知流：新举报 / 新申诉 / 新反馈 / 好友申请 / 申请通过
- * - 点一条 = 标记已读 + 跳到对应页面；「全部已读」清角标
+ * - 点一条 = 标记已读 + 跳到对应页面；「全部已读」只清当前口径
  *
  * 通知由服务端在事件发生时按收件人写行（见 app/notice_service.py），
  * 所以这里不需要客户端拼装任何事件，照 list 渲染就行。
@@ -11,7 +13,7 @@
 import { api, escapeHtml, formatTime } from "../api.js";
 import { H, t } from "../i18n.js";
 import { Toast } from "../ui/toast.js";
-import { closeNotices, refreshNoticeBadge } from "../ui/notice.js";
+import { closeNotices, noticeScope, refreshNoticeBadge } from "../ui/notice.js";
 
 const KIND = {
   report: { icon: "i-alert", label: "举报审核" },
@@ -40,10 +42,14 @@ export function renderNotices(root, { user } = {}) {
     error: "",
   };
   const isAdmin = user?.role === 1 || user?.isSuper;
+  // 口径在进入页面时定下来：后台端口 / 单端口的 #/admin 页签 → admin，其余 → user
+  const scope = noticeScope();
+  const adminScope = scope === "admin" && isAdmin;
 
   root.innerHTML = H`
     <div class="view-head">
       <div class="view-title"><svg class="icon"><use href="#i-bell"/></svg>消息中心</div>
+      ${adminScope ? H`<span class="chip">${t("管理后台通知")}</span>` : ""}
       <span class="view-sub" data-sub></span>
       <div class="grow"></div>
       <button class="btn btn--subtle" type="button" data-act="read-all" hidden>全部已读</button>
@@ -78,10 +84,10 @@ export function renderNotices(root, { user } = {}) {
   const unreadCount = () => state.items.filter((n) => !n.read).length;
 
   function paintPending() {
-    // 管理员的三个审核队列恒显示（0 也显示，方便知道「暂时没活」）；
-    // 好友申请只在真有时才占位，不打扰普通用户
-    const rows = (isAdmin ? PENDING : PENDING.filter((i) => i.key === "friendRequests")).filter(
-      (item) => isAdmin || Number(state.pending[item.key] || 0) > 0
+    // 后台口径下审核队列恒显示（0 也显示，方便知道「暂时没活」）；
+    // 网盘口径只有好友申请，而且真有时才占位，不打扰普通用户
+    const rows = (adminScope ? PENDING : PENDING.filter((i) => i.key === "friendRequests")).filter(
+      (item) => adminScope || Number(state.pending[item.key] || 0) > 0
     );
     if (!rows.length) {
       pendingEl.hidden = true;
@@ -129,7 +135,11 @@ export function renderNotices(root, { user } = {}) {
         <div class="empty">
           <div class="empty__art"><svg class="icon"><use href="#i-bell"/></svg></div>
           <div class="empty__title">${state.filter === "unread" ? t("没有未读消息") : t("还没有消息")}</div>
-          <div class="empty__desc">${t("新的举报、申诉、意见反馈和好友申请都会出现在这里")}</div>
+          <div class="empty__desc">${
+            adminScope
+              ? t("新的举报、申诉、意见反馈与 AI 审核提醒都会出现在这里")
+              : t("好友申请、聊天与快传通知都会出现在这里；管理后台的通知要去后台看")
+          }</div>
         </div>`;
     } else {
       listEl.innerHTML = H`<div class="notice-list">${items.map(itemHtml).join("")}</div>`;
@@ -150,7 +160,7 @@ export function renderNotices(root, { user } = {}) {
     if (item && !item.read) {
       item.read = true;
       try {
-        await api.post("/api/notices/read", { ids: [id] });
+        await api.post(`/api/notices/read?scope=${scope}`, { ids: [id] });
       } catch {
         item.read = false;
       }
@@ -164,7 +174,7 @@ export function renderNotices(root, { user } = {}) {
 
   async function load() {
     try {
-      const data = await api.get("/api/notices?limit=100");
+      const data = await api.get(`/api/notices?limit=100&scope=${scope}`);
       state.items = data.items || [];
       state.pending = data.pending || {};
       state.error = "";
@@ -197,7 +207,7 @@ export function renderNotices(root, { user } = {}) {
 
   readAllEl.addEventListener("click", async () => {
     try {
-      await api.post("/api/notices/read", {});
+      await api.post(`/api/notices/read?scope=${scope}`, {});
       state.items.forEach((n) => {
         n.read = true;
       });
@@ -213,7 +223,7 @@ export function renderNotices(root, { user } = {}) {
   root.querySelector('[data-act="close"]').addEventListener("click", closeNotices);
   root.querySelector('[data-act="clear-read"]').addEventListener("click", async () => {
     try {
-      await api.del("/api/notices/read");
+      await api.del(`/api/notices/read?scope=${scope}`);
       state.items = state.items.filter((n) => !n.read);
       paintList();
       Toast.info(t("已清空已读通知"));

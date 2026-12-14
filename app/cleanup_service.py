@@ -20,11 +20,12 @@ from datetime import datetime
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from . import appeal_attach_service as attach_svc
 from . import db_failover
 from . import quick_service as qs
 from . import storage
 from .config import settings
-from .models import Blob, BlockedBlob, Node
+from .models import AppealAttachment, Blob, BlockedBlob, Node
 from .settings_store import get_flag, get_int, get_value, set_value
 
 log = logging.getLogger("uvicorn.error").getChild("cloudnetp.cleanup")
@@ -36,32 +37,39 @@ AUTO_KEEP_HOURS = 24
 
 _started = False
 _lock = threading.Lock()
+# 上次回收「未提交的申诉附件」的时间戳，tick 每分钟跑一次，这里限到每小时一次
+_attach_purged_at = 0.0
 
 
 # --------------------------------------------------------------------------- #
 # 概况
 # --------------------------------------------------------------------------- #
 def _referenced_shas(db: Session) -> set[str]:
-    """所有被节点引用的哈希（含回收站与快传副本）。
+    """所有被节点引用的哈希（含回收站与快传副本）+ 申诉附件。
 
     **回收站里的节点也算引用**：用户把文件删进回收站只是打了 ``deleted_at``，
     文件随时可能被还原，物理文件必须留着。清理不能只看「活跃节点」，
     否则管理员点一次「清理无人引用的文件」就会把所有人回收站里的文件一起带走。
+    申诉附件同理：还在审核的材料删了就没法复核。
     """
     rows = db.scalars(
         select(Node.blob_sha256).where(Node.blob_sha256.is_not(None)).distinct()
     ).all()
-    return {sha for sha in rows if sha}
+    found = {sha for sha in rows if sha}
+    found.update(db.scalars(select(AppealAttachment.sha256).distinct()).all())
+    return found
 
 
 def _active_shas(db: Session) -> set[str]:
-    """还在目录里（没进回收站）的节点引用的哈希。"""
+    """还在使用的内容：目录里（没进回收站）的节点 + 申诉附件。"""
     rows = db.scalars(
         select(Node.blob_sha256)
         .where(Node.blob_sha256.is_not(None), Node.deleted_at.is_(None))
         .distinct()
     ).all()
-    return {sha for sha in rows if sha}
+    found = {sha for sha in rows if sha}
+    found.update(db.scalars(select(AppealAttachment.sha256).distinct()).all())
+    return found
 
 
 def _unreferenced(db: Session) -> tuple[list[tuple[str, int, int]], int, int]:
@@ -291,6 +299,18 @@ def tick() -> None:
     """到点且当天没跑过就执行一次。拆出来方便测试直接调。"""
     session = db_failover.current_sessionmaker()()
     try:
+        # 暂存附件回收和「到点清理」无关：被 ban 账号选了文件却没提交的那几条
+        # 也要按 TTL 收掉，否则不动盘的账号能一直占着。每小时最多查一次。
+        global _attach_purged_at
+        if time.time() - _attach_purged_at >= 3600:
+            _attach_purged_at = time.time()
+            try:
+                dropped = attach_svc.purge_expired(session)
+                if dropped:
+                    log.info("回收 %s 个过期申诉附件", dropped)
+            except Exception:  # noqa: BLE001 - 附属任务失败不能挡住正常清理
+                session.rollback()
+                log.exception("回收申诉附件失败")
         cfg = config(session)
         if not cfg["enabled"]:
             return

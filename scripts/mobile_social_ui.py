@@ -63,6 +63,8 @@ def seed() -> str:
                     title="新的意见反馈：支持批量重命名",
                     body="现在只能一个一个改，比较麻烦",
                     link="#/admin/feedback",
+                    # 后台口径：网盘里看不到
+                    scope="admin",
                     created_at=utcnow(),
                 )
             )
@@ -74,6 +76,7 @@ def seed() -> str:
                     title="新的举报待审核：演示文件.zip",
                     body="疑似侵权内容",
                     link="#/admin/reports",
+                    scope="admin",
                     created_at=utcnow(),
                 )
             )
@@ -262,8 +265,36 @@ def main() -> None:
         )
         check(pane, "#/settings/mascot 直接打开看板娘页签")
 
-        # 4) 消息中心
-        goto("#/notices", ".notice-list, .empty")
+        # 4) 消息中心：网盘口径没有后台待办
+        js("document.querySelector('#notice-btn').click()")
+        assert wait_for("location.hash === '#/notices'", 10), "点铃铛没进消息中心"
+        time.sleep(1.2)
+        drive_scope = js(
+            """
+            (() => ({
+              tiles: [...document.querySelectorAll('.notice-tile')].map((e) => e.textContent.trim()),
+              titles: [...document.querySelectorAll('.notice-item__title')].map((e) => e.textContent),
+            }))()
+            """
+        )
+        check(
+            not any(("举报" in t or "申诉" in t or "反馈" in t) for t in drive_scope["tiles"]),
+            f"网盘里没有审核队列磁贴（{drive_scope['tiles']}）",
+        )
+        check(
+            any("好友申请" in t for t in drive_scope["tiles"]),
+            f"网盘里保留好友申请磁贴（{drive_scope['tiles']}）",
+        )
+        check(
+            not any("待审核" in t for t in drive_scope["titles"]),
+            f"网盘里没有后台通知（{drive_scope['titles'][:3]}）",
+        )
+
+        # 从后台页签打开消息中心 → 后台口径：待办磁贴与后台通知都在
+        goto("#/admin", "[data-tab]")
+        js("document.querySelector('#notice-btn').click()")
+        assert wait_for("location.hash === '#/notices'", 10), "后台点铃铛没进消息中心"
+        time.sleep(1.2)
         notices = js(
             """
             (() => {
@@ -285,7 +316,7 @@ def main() -> None:
             })()
             """
         )
-        check(notices["tiles"] >= 3, f"消息中心有待处理磁贴（{notices['tiles']}）")
+        check(notices["tiles"] >= 3, f"后台消息中心有待处理磁贴（{notices['tiles']}）")
         check(notices["items"] >= 2, f"消息列表有内容（{notices['items']} 条）")
         check(notices["unread"] >= 1, "存在未读通知")
         check(all(w > 0 for w in notices["times"]), "每条通知的时间都占位可见")

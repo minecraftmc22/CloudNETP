@@ -30,6 +30,12 @@ from .user_service import iso
 # 只给管理员看的通知类型
 ADMIN_KINDS = ("report", "appeal", "feedback")
 LIST_LIMIT = 60
+# 消息中心的两个口径：网盘只看 user，管理后台只看 admin
+SCOPES = ("user", "admin")
+
+
+def _scope(value: str | None) -> str:
+    return "admin" if value == "admin" else "user"
 
 
 def admin_ids(db: Session) -> list[int]:
@@ -50,6 +56,7 @@ def notify(
     title: str,
     body: str = "",
     link: str = "",
+    scope: str = "user",
 ) -> Notice:
     row = Notice(
         user_id=int(user_id),
@@ -57,6 +64,7 @@ def notify(
         title=title[:120],
         body=(body or "")[:500],
         link=(link or "")[:160],
+        scope=_scope(scope),
         created_at=utcnow(),
     )
     db.add(row)
@@ -64,10 +72,10 @@ def notify(
 
 
 def notify_admins(db: Session, kind: str, title: str, body: str = "", link: str = "") -> int:
-    """给所有管理员各发一条；返回实际写入条数。"""
+    """给所有管理员各发一条后台通知（只进管理后台的消息中心）；返回实际写入条数。"""
     n = 0
     for uid in admin_ids(db):
-        notify(db, uid, kind, title, body, link)
+        notify(db, uid, kind, title, body, link, scope="admin")
         n += 1
     return n
 
@@ -85,37 +93,60 @@ def payload(row: Notice) -> dict[str, Any]:
 
 
 def list_for(
-    db: Session, user_id: int, *, limit: int = LIST_LIMIT, unread_only: bool = False
+    db: Session,
+    user_id: int,
+    *,
+    limit: int = LIST_LIMIT,
+    unread_only: bool = False,
+    scope: str = "user",
 ) -> list[dict[str, Any]]:
-    stmt = select(Notice).where(Notice.user_id == user_id)
+    stmt = select(Notice).where(Notice.user_id == user_id, Notice.scope == _scope(scope))
     if unread_only:
         stmt = stmt.where(Notice.read_at.is_(None))
     stmt = stmt.order_by(Notice.id.desc()).limit(max(1, min(limit, 200)))
     return [payload(row) for row in db.scalars(stmt).all()]
 
 
-def unread_count(db: Session, user_id: int) -> int:
+def unread_count(db: Session, user_id: int, scope: str = "user") -> int:
     return int(
         db.scalar(
             select(func.count())
             .select_from(Notice)
-            .where(Notice.user_id == user_id, Notice.read_at.is_(None))
+            .where(
+                Notice.user_id == user_id,
+                Notice.scope == _scope(scope),
+                Notice.read_at.is_(None),
+            )
         )
         or 0
     )
 
 
-def mark_read(db: Session, user_id: int, ids: list[int] | None = None) -> int:
-    """ids 为空 = 全部标记已读；返回本次影响行数。"""
-    stmt = update(Notice).where(Notice.user_id == user_id, Notice.read_at.is_(None))
+def mark_read(
+    db: Session, user_id: int, ids: list[int] | None = None, scope: str = "user"
+) -> int:
+    """ids 为空 = 当前口径全部标记已读；返回本次影响行数。
+
+    口径必须一起过滤：在网盘里点「全部已读」不能把管理后台的通知也标掉，
+    否则进后台就看不到新待办了。
+    """
+    stmt = update(Notice).where(
+        Notice.user_id == user_id,
+        Notice.scope == _scope(scope),
+        Notice.read_at.is_(None),
+    )
     if ids:
         stmt = stmt.where(Notice.id.in_([int(i) for i in ids]))
     result = db.execute(stmt.values(read_at=utcnow()))
     return int(result.rowcount or 0)
 
 
-def pending_for(db: Session, user: User) -> dict[str, int]:
-    """未处理事项计数：管理员看审核队列，所有人看好友申请。"""
+def pending_for(db: Session, user: User, scope: str = "user") -> dict[str, int]:
+    """未处理事项计数：管理员在后台看审核队列，所有人看好友申请。
+
+    审核队列只属于管理后台：网盘里冒出「待审核 N」会和消息中心的拆分对不上，
+    所以只在 admin 口径返回。
+    """
     incoming = int(
         db.scalar(
             select(func.count())
@@ -125,7 +156,7 @@ def pending_for(db: Session, user: User) -> dict[str, int]:
         or 0
     )
     data = {"friendRequests": incoming}
-    if user.role != 1 and not user.is_super:
+    if scope != "admin" or (user.role != 1 and not user.is_super):
         return data
     data["reports"] = int(
         db.scalar(

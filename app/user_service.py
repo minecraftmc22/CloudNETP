@@ -13,6 +13,7 @@ from . import admin_entry
 from .config import settings
 from .security import client_ip
 from .settings_store import get_flag, get_value
+from . import seo
 
 
 def ensure_settings(db: Session, user_id: int) -> UserSetting:
@@ -84,6 +85,7 @@ def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, 
 
 def user_payload(db: Session, user: User) -> dict[str, Any]:
     s = ensure_settings(db, user.id)
+    is_admin = user.role == 1 or user.is_super
     # 站点默认外观：只对没自己选过壁纸 / 主题色 / 主题风格的人生效（见 _effective_appearance）
     wallpaper, accent, accent_style, theme_style, theme_mode, font_scale = _effective_appearance(db, s)
     return {
@@ -102,19 +104,17 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         # 超级管理员：前端据此决定是否显示「成员权限」操作
         "isSuper": bool(user.is_super),
         # 分离部署时后台的自定义入口路径（仅管理员可见；空 = 根路径）
-        "adminEntry": (
-            admin_entry.resolve(db) if (user.role == 1 or user.is_super) else None
-        ),
+        "adminEntry": (admin_entry.resolve(db) if is_admin else None),
         # 绑定了后台域名时的完整入口；前端优先用它跳转
-        "adminEntryUrl": (
-            admin_entry.entry_url(db) if (user.role == 1 or user.is_super) else None
-        ),
+        "adminEntryUrl": (admin_entry.entry_url(db) if is_admin else None),
         # 分离部署时的后台端口：只在管理员登录后下发，首页不向匿名访客暴露
-        "adminPort": (
-            settings.ADMIN_PORT
-            if settings.admin_split and (user.role == 1 or user.is_super)
-            else None
+        "adminPort": settings.ADMIN_PORT if (settings.admin_split and is_admin) else None,
+        # 后台端口「返回个人云盘」要去的地址：后台绑定独立域名后自己推不出前台域名，
+        # 只能用配好的公开地址；没配则为空，前端退回「当前主机 + 前台端口」
+        "driveUrl": (
+            seo.explicit_base(db) if (settings.admin_split and is_admin) else None
         ),
+        "drivePort": settings.PORT if (settings.admin_split and is_admin) else None,
         "quotaBytes": user.quota_bytes,
         "usedBytes": user.used_bytes,
         "banned": bool(user.banned),

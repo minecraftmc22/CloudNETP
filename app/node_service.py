@@ -16,7 +16,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from .models import Blob, Node, QuickTransfer, User, utcnow
+from .models import AppealAttachment, Blob, Node, QuickTransfer, User, utcnow
 from .storage import blob_exists, delete_blob
 from .fuzzy import matches as fuzzy_match
 from .fuzzy import normalize as fuzzy_normalize
@@ -725,6 +725,15 @@ def release_blob(db: Session, sha256: str, count: int = 1) -> None:
     # 还没落库，不 flush 会把旧引用误判成"仍在使用"
     db.flush()
     if db.scalar(select(Node.id).where(Node.blob_sha256 == sha256).limit(1)) is not None:
+        blob.ref_count = 1
+        return
+    # 申诉附件也算一份引用：删附件时可能刚好只剩它一个引用
+    if (
+        db.scalar(
+            select(AppealAttachment.id).where(AppealAttachment.sha256 == sha256).limit(1)
+        )
+        is not None
+    ):
         blob.ref_count = 1
         return
     db.delete(blob)

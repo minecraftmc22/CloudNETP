@@ -33,6 +33,9 @@ from . import image_guard  # noqa: F401 - 导入即设置 Pillow 全局像素上
 # 又没有 Content-Length，不在 ASGI 层挡一道的话，一个超大 JSON 就能把进程内存打满。
 MAX_JSON_BODY = 32 * 1024 * 1024
 _BODY_SKIP_PREFIXES = ("/api/uploads/", "/api/nodes/upload", "/dav/")
+# 申诉附件的裸 body 上传：体积由 appeal_attach_service 里按类型配置的上限控制，
+# 不能套 32 MiB 的 JSON 上限（视频默认就允许 100 MiB）。
+_BODY_SKIP_EXACT = ("/api/ban/appeal/attachment",)
 
 
 class BodyLimitMiddleware:
@@ -46,7 +49,11 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if path == "/dav" or any(path.startswith(prefix) for prefix in _BODY_SKIP_PREFIXES):
+        if (
+            path == "/dav"
+            or path in _BODY_SKIP_EXACT
+            or any(path.startswith(prefix) for prefix in _BODY_SKIP_PREFIXES)
+        ):
             await self.app(scope, receive, send)
             return
         headers = {key.lower(): value for key, value in scope.get("headers", [])}
@@ -266,6 +273,8 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
 
 
     app.state.admin_edition = admin_edition
+    # 单端口部署也挂后台接口：消息中心据此决定要不要下发 admin 口径的通知
+    app.state.allow_admin = allow_admin
 
     if not allow_admin:
         @app.middleware("http")

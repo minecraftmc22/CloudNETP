@@ -98,16 +98,27 @@ def main() -> None:
         t_alice = create_token(alice.id, alice.token_version)
         t_bob = create_token(bob.id, bob.token_version)
 
-        # 1) 管理员基线：三个审核计数都在
-        st, data = call("/api/notices/unread", t_admin)
-        check(st == 200, "GET /api/notices/unread 200")
+        # 1) 管理员基线：后台口径三个审核计数都在；网盘口径看不到管理待办
+        st, data = call("/api/notices/unread?scope=admin", t_admin)
+        check(st == 200, "GET /api/notices/unread?scope=admin 200")
         pending = data.get("pending") or {}
         check(
             all(k in pending for k in ("reports", "appeals", "feedback", "friendRequests")),
             "管理员 pending 含 reports/appeals/feedback/friendRequests",
         )
+        check(data.get("scope") == "admin", f"口径回显 admin（{data.get('scope')}）")
         base_feedback = int(pending.get("feedback") or 0)
         base_unread = int(data.get("unread") or 0)
+
+        st, data = call("/api/notices/unread", t_admin)
+        check(
+            not any(k in (data.get("pending") or {}) for k in ("reports", "appeals", "feedback")),
+            "网盘口径不返回审核队列计数",
+        )
+        check(int(data.get("unread") or 0) == 0, f"网盘口径看不到后台未读（{data.get('unread')}）")
+
+        st, data = call("/api/notices?scope=admin", t_alice)
+        check(st == 403, f"普通用户要后台口径被拒（{st}）")
 
         # 2) 普通用户提交反馈 → 管理员收到通知
         st, data = call(
@@ -119,17 +130,26 @@ def main() -> None:
         check(st == 201, f"提交反馈 201（实际 {st}）")
         feedback_id = (data.get("item") or {}).get("id")
 
-        st, data = call("/api/notices/unread", t_admin)
+        st, data = call("/api/notices/unread?scope=admin", t_admin)
         check(int(data.get("unread") or 0) == base_unread + 1, "管理员未读数 +1")
         check(
             int((data.get("pending") or {}).get("feedback") or 0) == base_feedback + 1,
             "待处理反馈 +1",
         )
-        st, data = call("/api/notices?limit=5", t_admin)
+        st, data = call("/api/notices?limit=5&scope=admin", t_admin)
         latest = (data.get("items") or [{}])[0]
         check(latest.get("kind") == "feedback", "最新通知 kind=feedback")
         check(latest.get("link") == "#/admin/feedback", "反馈通知深链到后台反馈页")
         check(latest.get("read") is False, "新通知默认未读")
+
+        # 同一条反馈不会出现在网盘口径里
+        st, list_user = call("/api/notices?limit=20", t_admin)
+        check(
+            not any(i.get("kind") == "feedback" for i in (list_user.get("items") or [])),
+            "网盘口径列表不含反馈通知",
+        )
+        st, badge_user = call("/api/notices/unread", t_admin)
+        check(int(badge_user.get("unread") or 0) == 0, "网盘口径未读数仍是 0")
 
         # 3) 好友：搜索 → 申请 → 收件人看到 → 同意
         st, data = call("/api/friends/search?q=smoke_alice", t_bob)
@@ -218,7 +238,7 @@ def main() -> None:
             {"reason": "冒烟测试举报"},
         )
         check(st == 200, f"公开举报 200（实际 {st}）")
-        st, data = call("/api/notices?limit=8", t_admin)
+        st, data = call("/api/notices?limit=8&scope=admin", t_admin)
         report_notice = next(
             (i for i in (data.get("items") or []) if i.get("kind") == "report"), None
         )

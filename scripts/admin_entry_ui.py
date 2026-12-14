@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """管理员登录后的进入选择（单端口模式）回归。
 
-0.6.36：管理员在登录页登录成功后弹二选一——「进入网盘」/「进入管理后台」。
+0.6.36 起管理员登录成功要二选一——「进入网盘」/「进入管理后台」；
+0.6.52 起选择直接画在登录页卡片里（不再用 Dialog 盖在网盘上）。
 单端口部署下后台仍挂在主站，选后台走站内 #/admin。
 
 临时库 + 独立实例（run.py 单端口，非 reload）：
   1. 单端口首页不注入 NO_ADMIN / ADMIN_PORT（老部署行为不变）
-  2. 管理员登录 → 弹选择框（标题与两个按钮文案）
+  2. 管理员登录 → 登录页卡片里出现选择（标题与两个按钮文案），此时还没进网盘
   3. 选「进入网盘」→ 留在前台 #/files，网盘界面正常
   4. 重新登录选「进入管理后台」→ 落到 #/admin，后台页签渲染
   5. 普通账号登录不弹选择框
@@ -171,19 +172,19 @@ def main() -> int:
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(f"{base}/", wait_until="domcontentloaded")
             fill_login(page, "entryboss")
-            page.wait_for_selector(".dialog", timeout=25000)
-            title = page.locator(".dialog__title").inner_text().strip()
-            check("管理员登录后弹出选择框", title == "选择进入方式", title)
-            ok_text = page.locator('[data-act="ok"]').inner_text().strip()
-            cancel_text = page.locator('[data-act="cancel"]').inner_text().strip()
+            page.wait_for_selector('[data-entry="admin"]', timeout=25000)
+            title = page.locator(".auth-card__title").inner_text().strip()
+            check("管理员登录后在登录页出现选择", title == "选择进入方式", title)
+            check("选择时还没进网盘", page.locator("#shell").is_hidden())
             check(
                 "两个选项都在",
-                ok_text == "进入管理后台" and cancel_text == "进入网盘",
-                f"{ok_text} / {cancel_text}",
+                page.locator('[data-entry="admin"]').count() == 1
+                and page.locator('[data-entry="cloud"]').count() == 1,
             )
             page.screenshot(path=str(OUT / "entry_choice.png"))
-            page.locator('[data-act="cancel"]').click()
-            page.wait_for_timeout(500)
+            page.locator('[data-entry="cloud"]').click()
+            page.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            page.wait_for_timeout(300)
             check("选进入网盘后留在 #/files", page.url.endswith("#/files"), page.url)
             check("网盘界面正常显示", page.locator("#shell").is_visible())
 
@@ -191,8 +192,8 @@ def main() -> int:
             ctx.clear_cookies()
             page.goto(f"{base}/", wait_until="domcontentloaded")
             fill_login(page, "entryboss")
-            page.wait_for_selector(".dialog", timeout=25000)
-            page.locator('[data-act="ok"]').click()
+            page.wait_for_selector('[data-entry="admin"]', timeout=25000)
+            page.locator('[data-entry="admin"]').click()
             page.wait_for_url(lambda url: url.endswith("#/admin"), timeout=30000)
             page.wait_for_selector("[data-tab]", timeout=25000)
             check("落到站内 #/admin", page.url.endswith("#/admin"), page.url)
@@ -297,7 +298,7 @@ def main() -> int:
             fill_login(npage, "entrybob")
             npage.wait_for_selector("#shell:not([hidden])", timeout=25000)
             npage.wait_for_timeout(1200)
-            check("普通账号登录不弹选择框", npage.locator(".dialog").count() == 0)
+            check("普通账号登录不弹选择框", npage.locator("[data-entry]").count() == 0)
             nctx.close()
 
             print("\n[E] 第三方登录回跳（模拟）")
@@ -318,20 +319,19 @@ def main() -> int:
             opage.goto(f"{base}/", wait_until="domcontentloaded")
             opage.wait_for_selector("#shell:not([hidden])", timeout=25000)
             opage.wait_for_timeout(600)
-            check("普通刷新（无标记）不弹", opage.locator(".dialog").count() == 0)
+            check("普通刷新（无标记）不弹", opage.locator("[data-entry]").count() == 0)
             opage.evaluate("sessionStorage.setItem('cn:oauth-login', String(Date.now()))")
             opage.reload(wait_until="domcontentloaded")
-            opage.wait_for_selector("#shell:not([hidden])", timeout=25000)
-            opage.wait_for_selector(".dialog", timeout=15000)
+            opage.wait_for_selector('[data-entry="admin"]', timeout=15000)
             check(
-                "第三方登录回跳后弹选择框",
-                opage.locator(".dialog__title").inner_text().strip() == "选择进入方式",
+                "第三方登录回跳后在登录页出现选择",
+                opage.locator(".auth-card__title").inner_text().strip() == "选择进入方式",
             )
             check(
                 "标记只消费一次",
                 opage.evaluate("sessionStorage.getItem('cn:oauth-login')") is None,
             )
-            opage.locator('[data-act="cancel"]').click()
+            opage.locator('[data-entry="cloud"]').click()
             opage.wait_for_timeout(500)
 
             # 授权失败（302 回 ?oauth_error=）：标记要清掉，别留到下次

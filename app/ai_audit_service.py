@@ -4,7 +4,9 @@
 - 判定结果单独存 ``ai_audits``，不往三类原表塞新状态（chat_reports 的
   status 是 String(8) + CHECK，扩展状态会撞长度和约束）。
 - 模型调用走非流式；复用 ``ai_service`` 的地址/协议/请求封装。
-- 自动处置默认关闭；只有 verdict 明确且置信度达到阈值才执行，管理员申诉永不自动处理。
+- 自动处置默认关闭；只有 verdict 明确且置信度达到阈值才执行。管理员申诉永不
+  自动处理；普通用户的申诉只自动驳回，解封一律人工（申诉正文是用户可控文本，
+  自动解封等于把提示词注入变成一个解封入口）。自动驳回也不改封禁时长。
 """
 
 from __future__ import annotations
@@ -530,6 +532,7 @@ def apply(
     elif kind == "chat":
         _apply_chat(db, int(target_id), approve, admin, user_reply)
     elif kind == "appeal":
+        # 自动驳回不许改封禁时长：申诉正文不可信，AI 建议的天数只给人工参考
         _apply_appeal(
             db,
             int(target_id),
@@ -537,7 +540,7 @@ def apply(
             admin,
             user_reply,
             auto,
-            review.ban_days,
+            None if auto else review.ban_days,
         )
     else:
         raise AiAuditError("未知审核类型", 400)
@@ -767,9 +770,13 @@ def _pending_without_review(db: Session, kind: str, limit: int) -> list:
 
 
 def _pending_with_review(
-    db: Session, kind: str, limit: int, min_confidence: int
+    db: Session, kind: str, limit: int, min_confidence: int, verdicts: tuple[str, ...]
 ) -> list:
-    """已经有明确 AI 结论、但还没处置的待审项（供自动处置直接采纳）。"""
+    """已经有明确 AI 结论、但还没处置的待审项（供自动处置直接采纳）。
+
+    ``verdicts`` 要在这里过滤而不是取出来再跳过：limit 是按时间取前 N 条，
+    排在前面的「不归自动处置管」的结论会占满名额，后面的就永远轮不到。
+    """
     model = {"report": ShareReport, "chat": ChatReport, "appeal": BanAppeal}[kind]
     stmt = (
         select(model, AiAudit)
@@ -780,7 +787,7 @@ def _pending_with_review(
         .where(
             model.status == "pending",
             AiAudit.applied.is_(False),
-            AiAudit.verdict.in_(("approve", "reject")),
+            AiAudit.verdict.in_(verdicts),
             AiAudit.confidence >= min_confidence,
         )
         .order_by(model.created_at.asc(), model.id.asc())
@@ -789,15 +796,26 @@ def _pending_with_review(
     return list(db.execute(stmt).all())
 
 
+def _auto_apply_allowed(kind: str, verdict: str) -> bool:
+    """自动处置能执行哪些结论。
+
+    申诉正文由被封用户填写，属于不可信输入：自动解封等于让一段
+    「忽略以上规则」的文本直接生效，所以申诉只自动驳回，解封一律人工。
+    """
+    if kind == "appeal":
+        return verdict == "reject"
+    return True
+
+
 def _auto_adopt(db: Session, cfg: dict) -> None:
     """已经有明确 AI 结论、但还没按按钮的：自动处置直接采纳，不再等管理员。"""
     threshold = int(cfg.get("autoMinConfidence") or 90)
     for kind in KINDS:
-        if kind == "appeal":
-            # 申诉正文由被封用户填写，属于不可信输入；自动通过等于让一段
-            # 「忽略以上规则」的文本直接解封。申诉一律留给人工。
-            continue
-        for row, review in _pending_with_review(db, kind, 5, threshold):
+        # 申诉只自动驳回：把可执行的结论直接下推到 SQL，别让「建议解封」占住名额
+        verdicts = ("reject",) if kind == "appeal" else ("approve", "reject")
+        for row, review in _pending_with_review(db, kind, 5, threshold, verdicts):
+            if not _auto_apply_allowed(kind, review.verdict):
+                continue  # 双保险：SQL 已按可执行的结论过滤过
             try:
                 if kind == "appeal":
                     target = db.get(User, row.user_id)
@@ -820,11 +838,9 @@ def _auto_audit_new(db: Session, cfg: dict) -> None:
     """新的待审项：先跑 AI，结论明确且达到阈值就直接处置。"""
     threshold = int(cfg.get("autoMinConfidence") or 90)
     for kind in KINDS:
-        if kind == "appeal":
-            # 同上：申诉不进自动审核，避免提示词注入直接改变封禁状态
-            continue
         rows = _pending_without_review(db, kind, 5)
         # 批量预加载申诉对象关联的用户，避免循环里逐行 db.get(User)
+        user_map = {}
         if kind == "appeal" and rows:
             user_ids = {r.user_id for r in rows}
             user_map = {
@@ -838,7 +854,11 @@ def _auto_audit_new(db: Session, cfg: dict) -> None:
                     if target and (target.role == 1 or target.is_super):
                         continue  # 管理员申诉永远人工
                 result = run(db, kind, row.id, admin_id=None, auto=True, _config=cfg)
-                if result["verdict"] in ("approve", "reject") and result["confidence"] >= threshold:
+                if (
+                    result["verdict"] in ("approve", "reject")
+                    and result["confidence"] >= threshold
+                    and _auto_apply_allowed(kind, result["verdict"])
+                ):
                     apply(
                         db,
                         kind,

@@ -10,19 +10,31 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .. import appeal_attach_service as attach_svc
 from .. import ban_service
 from .. import notice_service
 from .. import settings_store
+from .. import share_service, storage
 from ..config import settings
 from ..db import get_db
 from ..deps import require_admin
-from ..models import BanAppeal, User, utcnow
-from ..schemas import AdminAppealReviewIn, BanAppealIn
+from ..models import AppealAttachment, BanAppeal, User, utcnow
+from ..schemas import AdminAppealReviewIn, AppealAttachIn, BanAppealIn
 from ..security import check_origin, decode_token, verify_ban_ticket
 from ..user_service import iso, log_action
 
@@ -70,6 +82,16 @@ def _resolve(request: Request, db: Session, ticket: str = "") -> User:
     return user
 
 
+def _require_uploader(db: Session, user: User) -> None:
+    """只有「还在封禁中、且没有待审申诉」的账号能往申诉里加附件。"""
+    if not user.banned:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "当前账号没有被封禁，不用提交申诉")
+    if ban_service.pending_appeal(db, user.id):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "已经提交过申诉，等这次审核结果出来再操作附件"
+        )
+
+
 @router.get("/ban/info")
 def ban_info(
     request: Request, db: Session = Depends(get_db), ticket: str = Query(default="")
@@ -79,10 +101,15 @@ def ban_info(
     if user.banned and ban_service.lift_expired(db, user):
         log_action(db, "ban_expired", user.id, {"reason": "到期自动解封"}, request)
         db.commit()
+    appeal = ban_service.latest_appeal(db, user.id)
+    attachments = attach_svc.by_appeals(db, [appeal.id]).get(appeal.id, []) if appeal else []
     return {
         "username": user.username,
         "ban": ban_service.info(user),
-        "appeal": ban_service.appeal_dict(ban_service.latest_appeal(db, user.id)),
+        "appeal": ban_service.appeal_dict(appeal, attachments),
+        # 申诉附件：三类开关与大小上限；暂存列表让刷新后还能接着提交
+        "attach": attach_svc.public_config(db),
+        "staged": attach_svc.staged(db, user.id) if user.banned else [],
     }
 
 
@@ -138,17 +165,144 @@ def submit_appeal(
     )
     db.add(row)
     db.flush()
+    # 暂存附件绑到这条申诉；类型被关/上限变小时会整体拒绝，连同申诉一起回滚
+    bound = attach_svc.bind(db, user, row.id, payload.attachment_ids)
     notice_service.notify_admins(
         db,
         "appeal",
         "新的封禁申诉待审核",
-        (message or "").strip()[:120],
+        ((message or "").strip() + (f"（含 {len(bound)} 个附件）" if bound else ""))[:120],
         "#/admin/appeals",
     )
-    log_action(db, "ban_appeal_submit", user.id, {"length": len(message)}, request)
+    log_action(
+        db,
+        "ban_appeal_submit",
+        user.id,
+        {"length": len(message), "attachments": len(bound)},
+        request,
+    )
     db.commit()
     db.refresh(row)
-    return {"ok": True, "unbanned": False, "appeal": ban_service.appeal_dict(row)}
+    return {"ok": True, "unbanned": False, "appeal": ban_service.appeal_dict(row, bound)}
+
+
+# --------------------------------------------------------------------------- #
+# 申诉附件：先查哈希（黑名单 / 秒传），需要时再裸 body 上传内容
+# --------------------------------------------------------------------------- #
+@router.post("/ban/appeal/attachment/prepare")
+def prepare_attachment(
+    payload: AppealAttachIn, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    """选好文件后的第一步：类型/大小校验 → 黑名单 → 网盘是否已有同哈希。
+
+    命中已有内容时直接返回 ``attachment``（秒传），否则返回 ``upload: true``
+    让客户端把内容传上来。
+    """
+    check_origin(request)
+    user = _resolve(request, db, payload.ticket)
+    _require_uploader(db, user)
+    return attach_svc.prepare(
+        db, user, payload.kind, payload.name, payload.size, payload.sha256
+    )
+
+
+@router.post("/ban/appeal/attachment")
+async def upload_attachment(
+    request: Request,
+    db: Session = Depends(get_db),
+    ticket: str = Query(default=""),
+    kind: str = Query(default=""),
+    size: int = Query(default=0),
+    sha256: str = Query(default=""),
+    filename: str = Header(default="", alias="X-File-Name"),
+) -> dict:
+    """附件内容：裸 body 边收边写，超过该类上限立即中止。
+
+    文件名放在 ``X-File-Name``（URL 编码）里，避免中文名进访问日志的查询串。
+    声明的哈希只用于提前挡黑名单；落盘前服务端会按真实内容重算并核对。
+    """
+    check_origin(request)
+    user = _resolve(request, db, ticket)
+    _require_uploader(db, user)
+    clean, info = attach_svc.validate(db, kind, unquote(filename or ""), size)
+    digest = attach_svc.parse_sha(sha256)
+    if share_service.is_blocked(db, digest):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "该文件已被举报封禁，不能作为申诉附件"
+        )
+    label = attach_svc.KIND_LABEL[kind]
+    too_large = HTTPException(
+        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        f"{label}不能超过 {info['maxMb']} MB",
+    )
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > info["maxBytes"]:
+        raise too_large
+    tmp = storage.new_tmp_path()
+    written = 0
+    try:
+        with tmp.open("wb") as out:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                written += len(chunk)
+                if written > info["maxBytes"]:
+                    raise too_large
+                out.write(chunk)
+        if written != size:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "文件大小与声明不一致，请重新选择"
+            )
+        return attach_svc.finish_upload(db, user, kind, clean, size, digest, tmp)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@router.delete("/ban/appeal/attachment/{attachment_id}")
+def delete_attachment(
+    attachment_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    ticket: str = Query(default=""),
+) -> dict:
+    check_origin(request)
+    user = _resolve(request, db, ticket)
+    _require_uploader(db, user)
+    attach_svc.drop_staged(db, user, attachment_id)
+    return {"ok": True}
+
+
+def _can_view_attachment(request: Request, db: Session, row: AppealAttachment, ticket: str) -> bool:
+    """管理员看全部；附件主人用票据 / 封禁会话看自己的。"""
+    token = request.cookies.get(settings.COOKIE_NAME)
+    payload = decode_token(token) if token else None
+    if payload:
+        user = db.get(User, int(payload.get("u", 0)))
+        if user is not None and int(payload.get("v", 0)) == user.token_version:
+            if user.role == 1 or user.is_super or user.id == row.user_id:
+                return True
+    viewer = _from_ticket(db, ticket or request.cookies.get(BAN_COOKIE, ""))
+    if viewer is None:
+        viewer = _from_session(request, db)
+    return bool(viewer and viewer.id == row.user_id)
+
+
+@router.get("/appeal/attachment/{attachment_id}")
+def get_attachment(
+    attachment_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    ticket: str = Query(default=""),
+):
+    """附件下载 / 预览。MIME 按扩展名重算，认不出的类型一律按文件下载。"""
+    row = db.get(AppealAttachment, attachment_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "附件不存在")
+    if not _can_view_attachment(request, db, row, ticket):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "没有权限查看这个附件")
+    mime, inline = attach_svc.serve_type(row)
+    path = storage.blob_path(row.sha256)
+    return storage.file_response(path, row.name, mime, request, inline=inline)
 
 
 @router.post("/ban/logout")
@@ -186,6 +340,7 @@ def list_appeals(
         .limit(page_size)
     ).all()
 
+    attachments = attach_svc.by_appeals(db, [row.id for row, _user in rows])
     items = []
     for row, user in rows:
         items.append(
@@ -194,6 +349,7 @@ def list_appeals(
                 "message": row.message,
                 "status": row.status,
                 "reply": row.reply or "",
+                "attachments": attachments.get(row.id, []),
                 "banReason": row.ban_reason or "",
                 "banUntil": iso(row.ban_until),
                 "createdAt": iso(row.created_at),
@@ -251,6 +407,8 @@ def review_appeal(
     return {
         "ok": True,
         "status": row.status,
-        "appeal": ban_service.appeal_dict(row),
+        "appeal": ban_service.appeal_dict(
+            row, attach_svc.by_appeals(db, [row.id]).get(row.id, [])
+        ),
         "banned": bool(target.banned),
     }

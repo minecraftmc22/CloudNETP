@@ -1458,3 +1458,20 @@
   white-space: nowrap;
   max-width: 100%;
 }
+
+/* 申诉设置：三类附件各自的开关与单文件大小上限 */
+.appeal-attach-settings__title {
+  margin: 16px 0 6px;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text-1);
+}
+.appeal-attach-settings__side {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.appeal-attach-settings__size {
+  width: 104px;
+}

@@ -392,6 +392,13 @@ def settings_payload(db: Session) -> dict:
         "groupFileQuotaGb": num("group_file_quota_gb") or 10,
         # 封禁申诉：24 小时内最多提交几条
         "appealPerDay": num("appeal_per_day") or 3,
+        # 申诉附件：三类开关与单文件大小上限（MB）
+        "appealAttachImage": flag("appeal_attach_image"),
+        "appealAttachVideo": flag("appeal_attach_video"),
+        "appealAttachFile": flag("appeal_attach_file"),
+        "appealAttachImageMb": num("appeal_attach_image_mb") or 10,
+        "appealAttachVideoMb": num("appeal_attach_video_mb") or 100,
+        "appealAttachFileMb": num("appeal_attach_file_mb") or 50,
         # 站点默认外观：对没自己选过壁纸 / 主题色 / 主题风格的用户生效
         "defaultWallpaper": values.get("default_wallpaper", "sakura") or "sakura",
         "defaultAccentColor": values.get("default_accent_color", "#c084fc") or "#c084fc",

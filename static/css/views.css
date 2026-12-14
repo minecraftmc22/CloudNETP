@@ -4544,6 +4544,140 @@ html[data-ai="off"] .mascot__act[data-mascot-act="chat"] {
   color: var(--text-2);
   line-height: 1.6;
 }
+/* 申诉附件：申诉页选择/预览与后台审核展示共用同一套卡片 */
+.appeal-attach {
+  margin: 14px 0 4px;
+}
+.appeal-attach__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.appeal-attach__count {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+}
+.appeal-attach__picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.appeal-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-m);
+  border: 1px dashed var(--stroke-strong);
+  background: var(--layer-3);
+  color: var(--text-2);
+  font-size: calc(12.5px * var(--font-scale));
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-fluent), color var(--dur-fast) var(--ease-fluent);
+}
+.appeal-pick:hover {
+  border-color: var(--accent);
+  color: var(--text-1);
+}
+.appeal-pick__cap {
+  font-size: calc(11px * var(--font-scale));
+  color: var(--text-3);
+}
+.appeal-attach__list,
+.appeal-files,
+.appeal-item__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.appeal-attach__list {
+  flex-direction: column;
+}
+.appeal-attach__list:empty,
+.appeal-files:empty,
+.appeal-item__files:empty {
+  margin-top: 0;
+}
+.appeal-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--stroke);
+  background: var(--panel-surface);
+  color: inherit;
+  text-decoration: none;
+}
+a.appeal-file:hover {
+  border-color: var(--accent);
+}
+.appeal-file__icon {
+  display: inline-flex;
+  color: var(--text-3);
+}
+.appeal-file__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.appeal-file__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--font-scale));
+  color: var(--text-1);
+}
+.appeal-file__meta,
+.appeal-file__size {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+}
+.appeal-file--image {
+  flex-direction: column;
+  align-items: stretch;
+  width: 142px;
+  padding: 7px;
+}
+.appeal-file__img {
+  display: block;
+  width: 100%;
+  height: 92px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  background: var(--layer-3);
+}
+.appeal-file--video {
+  flex-direction: column;
+  align-items: stretch;
+  width: 260px;
+  padding: 7px;
+}
+.appeal-file__video {
+  width: 100%;
+  max-height: 160px;
+  border-radius: var(--radius-xs);
+  background: #000;
+}
+.appeal-file--doc {
+  max-width: 340px;
+}
+/* 申诉页「已选/上传中」列表是横向行：缩略图固定小方块，别按卡片图铺满整行 */
+.appeal-file--row .appeal-file__img {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.appeal-file--row .appeal-file__icon {
+  width: 44px;
+  justify-content: center;
+}
 .appeal-state {
   display: flex;
   gap: 12px;

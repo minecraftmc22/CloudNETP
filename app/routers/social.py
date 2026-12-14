@@ -1,7 +1,8 @@
 """消息中心 + 好友。
 
-消息中心（/api/notices）：每个用户只看自己的通知；管理员额外拿到
-「待处理」计数（举报/申诉/反馈），前端据此在铃铛上打角标。
+消息中心（/api/notices）分两个口径：``user`` 是个人网盘的消息，
+``admin`` 是管理后台的消息（举报 / 申诉 / 反馈 / AI 审核待办）。
+两边各自只看到自己那一类，已读与角标也分开算。
 好友（/api/friends）：搜索、申请、同意/拒绝、删除。
 """
 
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
@@ -29,46 +30,95 @@ DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
+def _notice_scope(request: Request, user: User, raw: str) -> str:
+    """消息中心口径：默认 user；admin 只给后台端口 / 单端口部署的管理员。
+
+    分离部署的主站实例没有后台页面，后台通知只由后台端口下发——即使管理员
+    带着后台会话回到网盘，也拿不到「待审核举报」那类通知。
+    """
+    if (raw or "").strip().lower() != "admin":
+        return "user"
+    state = request.app.state
+    if not (getattr(state, "admin_edition", False) or getattr(state, "allow_admin", False)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "后台通知只能在管理后台查看")
+    if user.role != 1 and not user.is_super:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "没有权限查看后台通知")
+    return "admin"
+
+
 # --------------------------------------------------------------------------- #
 # 消息中心
 # --------------------------------------------------------------------------- #
 @router.get("/notices")
 def list_notices(
+    request: Request,
     db: DbSession,
     user: CurrentUser,
     unread_only: bool = Query(default=False, alias="unreadOnly"),
     limit: int = Query(default=60, ge=1, le=200),
+    scope: str = Query(default="user", pattern="^(user|admin)$"),
 ) -> dict:
+    channel = _notice_scope(request, user, scope)
     return {
-        "items": ns.list_for(db, user.id, limit=limit, unread_only=unread_only),
-        "unread": ns.unread_count(db, user.id),
-        "pending": ns.pending_for(db, user),
+        "scope": channel,
+        "items": ns.list_for(
+            db, user.id, limit=limit, unread_only=unread_only, scope=channel
+        ),
+        "unread": ns.unread_count(db, user.id, channel),
+        "pending": ns.pending_for(db, user, channel),
     }
 
 
 @router.get("/notices/unread")
-def notice_badge(db: DbSession, user: CurrentUser) -> dict:
+def notice_badge(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    scope: str = Query(default="user", pattern="^(user|admin)$"),
+) -> dict:
     """角标轮询用：只回数字，尽量轻。"""
-    return {"unread": ns.unread_count(db, user.id), "pending": ns.pending_for(db, user)}
+    channel = _notice_scope(request, user, scope)
+    return {
+        "scope": channel,
+        "unread": ns.unread_count(db, user.id, channel),
+        "pending": ns.pending_for(db, user, channel),
+    }
 
 
 @router.post("/notices/read")
-def read_notices(payload: NoticeReadIn, request: Request, db: DbSession, user: CurrentUser) -> dict:
+def read_notices(
+    payload: NoticeReadIn,
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    scope: str = Query(default="user", pattern="^(user|admin)$"),
+) -> dict:
     check_origin(request)
-    changed = ns.mark_read(db, user.id, payload.ids)
+    channel = _notice_scope(request, user, scope)
+    changed = ns.mark_read(db, user.id, payload.ids, channel)
     db.commit()
-    return {"changed": changed, "unread": ns.unread_count(db, user.id)}
+    return {"changed": changed, "unread": ns.unread_count(db, user.id, channel)}
 
 
 @router.delete("/notices/read")
-def clear_read_notices(request: Request, db: DbSession, user: CurrentUser) -> dict:
-    """清空已读通知（未读的不动）。"""
+def clear_read_notices(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    scope: str = Query(default="user", pattern="^(user|admin)$"),
+) -> dict:
+    """清空已读通知（未读的不动；只清当前口径）。"""
     check_origin(request)
+    channel = _notice_scope(request, user, scope)
     db.execute(
-        delete(Notice).where(Notice.user_id == user.id, Notice.read_at.is_not(None))
+        delete(Notice).where(
+            Notice.user_id == user.id,
+            Notice.scope == channel,
+            Notice.read_at.is_not(None),
+        )
     )
     db.commit()
-    return {"unread": ns.unread_count(db, user.id)}
+    return {"unread": ns.unread_count(db, user.id, channel)}
 
 
 # --------------------------------------------------------------------------- #

@@ -5,6 +5,7 @@
   2. 四个子页签；AI 页配置卡保存、密钥掩码、测试连接
   3. 待审核队列跑 AI、显示建议、一键采纳并处置
   4. 自动处置开关保存后回显
+  5. 打开自动处置后，后台循环真的把申诉驳回（队列轮询后消失）；建议解封的申诉留在队列并提示要人工确认
 
     ./.venv/Scripts/python.exe scripts/audit_ai_ui.py
 """
@@ -102,7 +103,7 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from app.config import settings
     from app.db import SessionLocal, engine, ensure_schema
-    from app.models import ShareReport, User, utcnow
+    from app.models import AiAudit, BanAppeal, ShareReport, User, utcnow
     from app.security import create_token, hash_password
 
     ensure_schema(engine)
@@ -287,6 +288,82 @@ def main() -> int:
                 "自动处置已开启" in (page.text_content("[data-ai-audit-card]") or ""),
             )
             page.screenshot(path=str(OUT / "audit_ai.png"))
+
+            print("\n[E2] 自动处置真的会动申诉")
+            with SessionLocal() as s:
+                banned = User(
+                    username="auditbanned",
+                    password_hash=hash_password("Passw0rd!2024"),
+                    banned=True,
+                    ban_reason="spam",
+                    banned_at=utcnow(),
+                    created_at=utcnow(),
+                )
+                s.add(banned)
+                s.commit()
+                s.refresh(banned)
+                reject_appeal = BanAppeal(
+                    user_id=banned.id, message="自动驳回样本", status="pending",
+                    ban_reason="spam", created_at=utcnow(),
+                )
+                approve_appeal = BanAppeal(
+                    user_id=banned.id, message="解封样本", status="pending",
+                    ban_reason="spam", created_at=utcnow(),
+                )
+                s.add_all([reject_appeal, approve_appeal])
+                s.commit()
+                s.refresh(reject_appeal)
+                s.refresh(approve_appeal)
+                s.add_all(
+                    [
+                        AiAudit(
+                            target_type="appeal", target_id=reject_appeal.id, verdict="reject",
+                            reason="材料空洞", user_reply="申诉未通过", confidence=95,
+                            model="ui-model", applied=False, created_at=utcnow(),
+                        ),
+                        AiAudit(
+                            target_type="appeal", target_id=approve_appeal.id, verdict="approve",
+                            reason="理由具体", user_reply="可以解封", confidence=95,
+                            model="ui-model", applied=False, created_at=utcnow(),
+                        ),
+                    ]
+                )
+                s.commit()
+                reject_id, approve_id, banned_id = reject_appeal.id, approve_appeal.id, banned.id
+
+            # 重新进一次 AI 页签，队列重新拉；自动处置在后台每 5 秒跑一轮
+            page.click('.admin-subtab[data-audit-section="reports"]')
+            page.click('.admin-subtab[data-audit-section="ai"]')
+            page.wait_for_selector(f'.ai-audit-row[data-ai-id="{approve_id}"]', timeout=20000)
+            approve_text = page.text_content(f'.ai-audit-row[data-ai-id="{approve_id}"]') or ""
+            check("建议解封的申诉提示要人工确认", "解封要人工确认" in approve_text, approve_text[:120])
+            # 驳回的那条会先被后台循环处置，再随队列轮询从列表里消失
+            page.wait_for_selector(
+                f'.ai-audit-row[data-ai-id="{reject_id}"]', state="detached", timeout=30000
+            )
+            check(
+                "建议驳回的申诉被自动处置（行已消失）",
+                page.locator(f'.ai-audit-row[data-ai-id="{reject_id}"]').count() == 0,
+            )
+            with SessionLocal() as s:
+                rejected = s.get(BanAppeal, reject_id)
+                kept = s.get(BanAppeal, approve_id)
+                banned_now = s.get(User, banned_id)
+                check(
+                    "申诉已自动驳回入库",
+                    rejected is not None and rejected.status == "rejected",
+                    str(getattr(rejected, "status", "")),
+                )
+                check(
+                    "建议解封的申诉仍在等待人工",
+                    kept is not None and kept.status == "pending",
+                    str(getattr(kept, "status", "")),
+                )
+                check(
+                    "自动驳回没有延长封禁",
+                    banned_now is not None and banned_now.ban_until is None,
+                    str(getattr(banned_now, "ban_until", "?")),
+                )
             ctx.close()
             browser.close()
 

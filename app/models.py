@@ -507,6 +507,36 @@ class BanAppeal(Base):
     __table_args__ = (Index("idx_appeal_user", "user_id", "created_at"),)
 
 
+class AppealAttachment(Base):
+    """封禁申诉的附件：内容寻址，和网盘共用同一份 blob（同哈希不重复占盘）。
+
+    ``appeal_id`` 为 NULL = 还没随申诉提交的暂存附件：用户选好文件但还没点提交、
+    或提交前又删掉了。清理任务按 ``created_at`` 回收，避免被 ban 账号长期占盘。
+
+    ``kind`` 是上传时按入口分好的三类（image / video / file），决定审核页怎么展示；
+    下载时的 MIME 按扩展名重算，不信任这里或客户端声明的类型。
+    """
+
+    __tablename__ = "appeal_attachments"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # NULL = 暂存（还没绑定到申诉）
+    appeal_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ban_appeals.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # image / video / file
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, default="file")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (Index("idx_appeal_attach_user", "user_id", "appeal_id"),)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
     id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
@@ -852,7 +882,13 @@ class Notice(Base):
     body: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     # 前端路由，例如 #/admin/reports、#/friends
     link: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    # 给谁看：user = 个人网盘的消息中心；admin = 管理后台的消息中心
+    # （举报 / 申诉 / 反馈 / AI 审核这类管理待办只在后台显示，进网盘不打扰）
+    scope: Mapped[str] = mapped_column(String(8), nullable=False, default="user", index=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
-    __table_args__ = (Index("idx_notice_user", "user_id", "id"),)
+    __table_args__ = (
+        Index("idx_notice_user", "user_id", "id"),
+        Index("idx_notice_scope", "user_id", "scope", "id"),
+    )

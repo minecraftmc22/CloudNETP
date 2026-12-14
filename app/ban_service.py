@@ -129,7 +129,9 @@ def pending_appeal(db: Session, user_id: int) -> BanAppeal | None:
     ).first()
 
 
-def appeal_dict(row: BanAppeal | None) -> dict[str, Any] | None:
+def appeal_dict(
+    row: BanAppeal | None, attachments: list[dict] | None = None
+) -> dict[str, Any] | None:
     if row is None:
         return None
     return {
@@ -141,6 +143,7 @@ def appeal_dict(row: BanAppeal | None) -> dict[str, Any] | None:
         "banUntil": iso(row.ban_until),
         "createdAt": iso(row.created_at),
         "handledAt": iso(row.handled_at),
+        "attachments": attachments or [],
     }
 
 

@@ -8,6 +8,8 @@
   4. 首页注入标记：前台 __CLOUDNETP_NO_ADMIN__、后台 __CLOUDNETP_ADMIN__
   5. 前端：后台端口强制 #/admin 且导航只剩管理后台；前台无后台入口、硬闯 #/admin 会被弹回
   6. 后台端口拿普通账号的会话打开 → 退回登录页，且登录页没有注册 / 第三方登录
+  7. 后台端口的头像菜单只留「返回个人云盘 / 消息中心 / 退出登录」，能跳回前台文件页；
+     配了 SITE_URL / 后台公开地址时跳公开地址，前台的头像菜单保持原样
 
     ./.venv/Scripts/python.exe scripts/admin_split_ui.py
 """
@@ -103,7 +105,7 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from app.config import settings
     from app.db import SessionLocal, engine, ensure_schema
-    from app.models import Notice, User, utcnow
+    from app.models import Notice, SystemSetting, User, utcnow
     from app.security import create_token, hash_password
 
     ensure_schema(engine)
@@ -115,12 +117,15 @@ def main() -> int:
         s.commit()
         s.refresh(boss)
         s.refresh(bobby)
+        boss_id, bob_id = boss.id, bobby.id
         s.add(
             Notice(
                 user_id=boss.id,
                 kind="system",
                 title="未读预览测试",
                 body="悬停铃铛时应该看到这条通知",
+                # 后台口径：这条只应该在管理后台的消息中心出现
+                scope="admin",
                 created_at=utcnow(),
             )
         )
@@ -204,6 +209,90 @@ def main() -> int:
         check("普通账号拿不到后台端口", bob_port is None, str(bob_port))
         code, _ = get(f"{front}/api/me", user_cookie)
         check("普通账号会话在前台正常", code == 200, str(code))
+        code, body = get(f"{back}/api/me", admin_cookie)
+        boss_drive = (json.loads(body).get("user") or {}) if code == 200 else {}
+        check("后台管理员载荷带前台端口", boss_drive.get("drivePort") == front_port, f"{boss_drive.get('drivePort')} / {front_port}")
+        check(
+            "没配公开地址时不下发 driveUrl（前端按主机 + 端口拼）",
+            not boss_drive.get("driveUrl"),
+            str(boss_drive.get("driveUrl")),
+        )
+        code, body = get(f"{back}/api/me", user_cookie)
+        bob_drive = (json.loads(body).get("user") or {}) if code == 200 else {}
+        check("普通账号拿不到前台端口", bob_drive.get("drivePort") is None, str(bob_drive.get("drivePort")))
+
+        print("\n[D2] 消息中心口径拆分")
+        code, _ = get(f"{front}/api/notices?scope=admin", admin_cookie)
+        check("前台实例拒绝后台通知口径", code == 403, str(code))
+        code, body = get(f"{front}/api/notices", admin_cookie)
+        front_titles = (
+            [i.get("title") for i in (json.loads(body).get("items") or [])] if code == 200 else []
+        )
+        check(
+            "前台消息中心看不到后台通知",
+            "未读预览测试" not in front_titles,
+            str(front_titles)[:80],
+        )
+        code, body = get(f"{front}/api/notices/unread", admin_cookie)
+        check(
+            "前台角标不统计后台未读",
+            code == 200 and int(json.loads(body).get("unread") or 0) == 0,
+            str(body)[:80],
+        )
+        code, body = get(f"{back}/api/notices?scope=admin", admin_cookie)
+        back_titles = (
+            [i.get("title") for i in (json.loads(body).get("items") or [])] if code == 200 else []
+        )
+        check(
+            "后台消息中心能看到后台通知",
+            code == 200 and "未读预览测试" in back_titles,
+            str(back_titles)[:80],
+        )
+
+        print("\n[D1] 配了公开地址后的返回地址")
+        from app import seo, settings_store
+        from app.user_service import user_payload
+
+        # 测试进程里 ADMIN_PORT 走的是 .env（没分离），临时改成「前台端口 + 1」模拟分离部署
+        old_site, old_admin_port = settings.SITE_URL, settings.ADMIN_PORT
+        try:
+            settings.ADMIN_PORT = settings.PORT + 1
+            with SessionLocal() as s:
+                check("没配时没有公开地址", seo.explicit_base(s) == "", seo.explicit_base(s))
+                settings.SITE_URL = "https://drive.example.com"
+                check("SITE_URL 优先", seo.explicit_base(s) == "https://drive.example.com", seo.explicit_base(s))
+                settings_store.set_value(s, "seo_base_url", "pan.example.com/")
+                s.flush()
+                check(
+                    "有 SITE_URL 时不看后台公开地址",
+                    seo.explicit_base(s) == "https://drive.example.com",
+                    seo.explicit_base(s),
+                )
+                settings.SITE_URL = ""
+                check(
+                    "没配 SITE_URL 时用后台公开地址（补协议、去尾斜杠）",
+                    seo.explicit_base(s) == "https://pan.example.com",
+                    seo.explicit_base(s),
+                )
+                # 同一个 session：测试值还没提交，换 session 读不到
+                boss_payload = user_payload(s, s.get(User, boss_id))
+                bob_payload = user_payload(s, s.get(User, bob_id))
+                check("管理员载荷带 driveUrl", boss_payload.get("driveUrl") == "https://pan.example.com", str(boss_payload.get("driveUrl")))
+                check("管理员载荷带 drivePort", boss_payload.get("drivePort") == settings.PORT, str(boss_payload.get("drivePort")))
+                check(
+                    "普通账号载荷没有 driveUrl / drivePort",
+                    bob_payload.get("driveUrl") is None and bob_payload.get("drivePort") is None,
+                    str((bob_payload.get("driveUrl"), bob_payload.get("drivePort"))),
+                )
+                s.rollback()
+            # ensure_settings 中途提交过的话，把测试值清掉，别影响后面「没配公开地址」的界面用例
+            with SessionLocal() as s:
+                row = s.get(SystemSetting, "seo_base_url")
+                if row is not None:
+                    s.delete(row)
+                    s.commit()
+        finally:
+            settings.SITE_URL, settings.ADMIN_PORT = old_site, old_admin_port
 
         print("\n[E] 前端路由与导航")
         from playwright.sync_api import sync_playwright
@@ -254,6 +343,13 @@ def main() -> int:
                 apage.url.endswith("#/notices"),
                 apage.url,
             )
+            check(
+                "后台消息中心带后台口径标记",
+                apage.locator(".view-head .chip").count() == 1
+                and "管理后台通知" in (apage.text_content(".view-head") or ""),
+                (apage.text_content(".view-head") or "")[:60],
+            )
+            apage.screenshot(path=str(OUT / "split_admin_notices.png"))
             apage.click("#notice-btn")
             apage.wait_for_url(lambda url: url.endswith("#/admin"), timeout=15000)
             check("再点消息图标关闭消息中心", apage.url.endswith("#/admin"), apage.url)
@@ -264,6 +360,22 @@ def main() -> int:
             check("消息中心关闭按钮回到后台", apage.url.endswith("#/admin"), apage.url)
             apage.wait_for_selector("[data-tab]", timeout=20000)
             apage.screenshot(path=str(OUT / "split_admin_site.png"))
+
+            # 头像菜单：后台端口只留「返回个人云盘 / 消息中心 / 退出登录」
+            apage.click("#user-chip")
+            apage.wait_for_selector(".popover .menu-item", timeout=10000)
+            admin_labels = [text.strip() for text in apage.locator(".popover .menu-item span").all_inner_texts()]
+            check(
+                "后台头像菜单只剩三项",
+                admin_labels == ["返回个人云盘", "消息中心", "退出登录"],
+                str(admin_labels),
+            )
+            apage.screenshot(path=str(OUT / "split_admin_menu.png"))
+            apage.locator(".popover .menu-item", has_text="返回个人云盘").click()
+            apage.wait_for_url(lambda url: url.startswith(front), timeout=30000)
+            check("返回个人云盘回到前台文件页", apage.url == f"{front}/#/files", apage.url)
+            apage.wait_for_selector("#shell:not([hidden])", timeout=25000)
+            check("回到前台后界面正常显示", apage.locator("#shell").is_visible())
             actx.close()
 
             # 前台：管理员会话 → 没有后台入口，硬闯会被弹回
@@ -278,11 +390,39 @@ def main() -> int:
             fpage.wait_for_timeout(1200)
             check("前台硬闯 #/admin 被弹回", not fpage.url.endswith("#/admin"), fpage.url)
 
+            # 前台的消息中心看不到后台通知，也没有审核队列
+            fpage.evaluate("location.hash = '#/notices'")
+            fpage.wait_for_selector(".notice-body", timeout=15000)
+            fpage.wait_for_timeout(800)
+            check(
+                "前台消息中心没有后台通知",
+                fpage.locator(".notice-item").count() == 0,
+                str(fpage.locator(".notice-item").count()),
+            )
+            check(
+                "前台消息中心没有审核队列",
+                fpage.locator(".notice-tile").count() == 0,
+                str(fpage.locator(".notice-tile").count()),
+            )
+            check(
+                "前台消息中心说明只收网盘通知",
+                "管理后台的通知要去后台看" in (fpage.text_content(".notice-body") or ""),
+                (fpage.text_content(".notice-body") or "")[:80],
+            )
+            fpage.evaluate("location.hash = '#/files'")
+            fpage.wait_for_timeout(400)
+
             # 头像菜单里的「管理后台」不能走站内 #/admin（会被弹回），要跳后台端口
             fpage.evaluate("location.hash = '#/files'")
             fpage.wait_for_timeout(600)
             fpage.click("#user-chip")
             fpage.wait_for_selector(".popover .menu-item", timeout=10000)
+            front_labels = [text.strip() for text in fpage.locator(".popover .menu-item span").all_inner_texts()]
+            check(
+                "前台头像菜单保持原样",
+                "个人主页" in front_labels and "设置" in front_labels and "返回个人云盘" not in front_labels,
+                str(front_labels),
+            )
             fpage.locator(".popover .menu-item", has_text="管理后台").click()
             fpage.wait_for_url(
                 lambda url: url.startswith(back) and url.endswith("#/admin"), timeout=30000
@@ -438,6 +578,53 @@ def main() -> int:
                 dpage.url,
             )
             dctx.close()
+
+            print("\n[E3] 配了公开地址时的「返回个人云盘」")
+            # 不另起服务：拦下 /api/me 往载荷里塞 driveUrl，只验证前端怎么跳
+            def jump_from_admin_menu(drive_url: str) -> str:
+                def inject(route):
+                    resp = route.fetch()
+                    data = resp.json()
+                    data["user"]["driveUrl"] = drive_url
+                    route.fulfill(response=resp, json=data)
+
+                ctx = browser.new_context(viewport={"width": 1440, "height": 950})
+                ctx.route("**/api/me", inject)
+                ctx.route(
+                    "http://drive.example.com/**",
+                    lambda route: route.fulfill(
+                        status=200, content_type="text/html", body="<html><body>drive domain</body></html>"
+                    ),
+                )
+                ctx.add_cookies(
+                    [
+                        {
+                            "name": settings.COOKIE_NAME,
+                            "value": admin_cookie.split("=", 1)[1],
+                            "url": f"{back}/",
+                        }
+                    ]
+                )
+                page = ctx.new_page()
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.goto(f"{back}/", wait_until="domcontentloaded")
+                page.wait_for_selector("[data-tab]", timeout=25000)
+                page.click("#user-chip")
+                page.wait_for_selector(".popover .menu-item", timeout=10000)
+                page.locator(".popover .menu-item", has_text="返回个人云盘").click()
+                page.wait_for_url(lambda url: not url.startswith(back), timeout=30000)
+                url = page.url
+                ctx.close()
+                return url
+
+            check(
+                "下发了公开地址就跳公开域名",
+                jump_from_admin_menu("http://drive.example.com/") == "http://drive.example.com/#/files",
+            )
+            check(
+                "公开地址写坏了（非 http(s)）退回当前主机 + 前台端口",
+                jump_from_admin_menu("javascript:alert(1)") == f"{front}/#/files",
+            )
             browser.close()
 
         print("\n[G] 控制台")

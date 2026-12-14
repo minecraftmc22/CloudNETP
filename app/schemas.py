@@ -541,6 +541,13 @@ class AdminSettingsIn(CamelModel):
     group_file_quota_gb: int | None = Field(default=None, ge=1, le=1024)
     # 封禁申诉：同一账号 24 小时内最多提交几条
     appeal_per_day: int | None = Field(default=None, ge=1, le=50)
+    # 申诉附件：三类开关 + 单文件大小上限（MB，1–1024）
+    appeal_attach_image: bool | None = None
+    appeal_attach_video: bool | None = None
+    appeal_attach_file: bool | None = None
+    appeal_attach_image_mb: int | None = Field(default=None, ge=1, le=1024)
+    appeal_attach_video_mb: int | None = Field(default=None, ge=1, le=1024)
+    appeal_attach_file_mb: int | None = Field(default=None, ge=1, le=1024)
     # 站点默认外观：壁纸限六档预设（不含 custom，那是用户自己上传的图）；主题色 #rrggbb
     default_wallpaper: str | None = Field(
         default=None, pattern="^(sakura|night|cream|plain|black|white)$"
@@ -561,6 +568,18 @@ class BanAppealIn(CamelModel):
     message: str = Field(min_length=1, max_length=1000)
     # 登录被拒时拿到的短期票据；有会话 cookie 时可以不带
     ticket: str = Field(default="", max_length=512)
+    # 已暂存的附件 id；提交时一起绑定到这条申诉
+    attachment_ids: list[int] = Field(default_factory=list, max_length=10)
+
+
+class AppealAttachIn(CamelModel):
+    """申诉附件第一步：声明类型/文件名/大小/哈希，让服务端先查黑名单与秒传。"""
+
+    ticket: str = Field(default="", max_length=512)
+    kind: Literal["image", "video", "file"]
+    name: str = Field(min_length=1, max_length=255)
+    size: int = Field(ge=1, le=1024 * 1024 * 1024)
+    sha256: str = Field(min_length=64, max_length=64)
 
 
 class AdminAppealReviewIn(CamelModel):

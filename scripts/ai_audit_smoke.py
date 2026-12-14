@@ -413,6 +413,84 @@ def main() -> int:
         check("自动采纳会标记 applied", ready_review is not None and ready_review.applied is True)
         check("高置信度自动通过", db.get(ShareReport, auto_ok.id).status == "approved")
         check("低置信度留在人工", db.get(ShareReport, auto_low.id).status == "pending")
+
+        # 申诉：只自动驳回，建议解封永远留给人工；自动驳回不改封禁时长
+        appeal_reject = BanAppeal(
+            user_id=target.id, message="申诉甲", status="pending",
+            ban_reason="spam", created_at=utcnow(),
+        )
+        appeal_approve = BanAppeal(
+            user_id=target.id, message="申诉乙", status="pending",
+            ban_reason="spam", created_at=utcnow(),
+        )
+        db.add_all([appeal_reject, appeal_approve])
+        db.commit()
+        db.refresh(appeal_reject)
+        db.refresh(appeal_approve)
+        db.add_all(
+            [
+                AiAudit(
+                    target_type="appeal", target_id=appeal_reject.id, verdict="reject",
+                    reason="材料空洞", user_reply="申诉未通过", ban_days=3650,
+                    confidence=96, model="test", applied=False, created_at=utcnow(),
+                ),
+                AiAudit(
+                    target_type="appeal", target_id=appeal_approve.id, verdict="approve",
+                    reason="理由具体", user_reply="已解封",
+                    confidence=96, model="test", applied=False, created_at=utcnow(),
+                ),
+            ]
+        )
+        db.commit()
+        ban_before = (db.get(User, target.id).banned, db.get(User, target.id).ban_until)
+        ai_audit_service._auto_adopt(db, ai_audit_config.resolved(db))
+        db.expire_all()
+        check("申诉高置信度驳回自动执行", db.get(BanAppeal, appeal_reject.id).status == "rejected")
+        check("申诉建议解封不自动执行", db.get(BanAppeal, appeal_approve.id).status == "pending")
+        target_now = db.get(User, target.id)
+        check(
+            "自动驳回不采用 AI 的建议天数（封禁时长不变）",
+            target_now is not None and (target_now.banned, target_now.ban_until) == ban_before,
+            str((target_now.banned, target_now.ban_until)),
+        )
+
+        # 「建议解封」的申诉不能占住自动处置名额：取前 5 条是按时间排的
+        blockers = [
+            BanAppeal(
+                user_id=target.id, message=f"占位申诉 {i}", status="pending",
+                ban_reason="spam", created_at=utcnow() - timedelta(minutes=30 - i),
+            )
+            for i in range(5)
+        ]
+        behind = BanAppeal(
+            user_id=target.id, message="排在后面但该自动驳回", status="pending",
+            ban_reason="spam", created_at=utcnow(),
+        )
+        db.add_all([*blockers, behind])
+        db.commit()
+        for row in blockers:
+            db.refresh(row)
+            db.add(
+                AiAudit(
+                    target_type="appeal", target_id=row.id, verdict="approve",
+                    confidence=96, model="test", applied=False, created_at=utcnow(),
+                )
+            )
+        db.refresh(behind)
+        db.add(
+            AiAudit(
+                target_type="appeal", target_id=behind.id, verdict="reject",
+                confidence=96, model="test", applied=False, created_at=utcnow(),
+            )
+        )
+        db.commit()
+        ai_audit_service._auto_adopt(db, ai_audit_config.resolved(db))
+        db.expire_all()
+        check(
+            "建议解封的申诉不占后面自动驳回的名额",
+            db.get(BanAppeal, behind.id).status == "rejected",
+            str(db.get(BanAppeal, behind.id).status),
+        )
         ai_audit_config.save(db, {"autoEnabled": False})
 
         print("\n[G] Anthropic 协议")

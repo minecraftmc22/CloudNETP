@@ -69,6 +69,17 @@ def values(db: Session) -> dict:
     }
 
 
+def explicit_base(db: Session) -> str:
+    """显式配置的站点公开地址：.env 的 SITE_URL > 后台「公开地址」；都没填返回空串。
+
+    和 values()["base"] 的区别是不拿 settings.public_base 兜底：没配 SITE_URL 时它
+    会落到 localhost，只适合本机看，不能当成让浏览器跳转过去的地址。
+    """
+    if settings.SITE_URL:
+        return settings.SITE_URL
+    return _normalize_base(settings_store.get_value(db, "seo_base_url"))
+
+
 def _meta(name: str, content: str, *, prop: bool = False) -> str:
     key = "property" if prop else "name"
     return f'<meta {key}="{name}" content="{html_escape(content, quote=True)}">'

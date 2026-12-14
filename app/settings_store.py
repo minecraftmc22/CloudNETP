@@ -71,6 +71,14 @@ DEFAULTS: dict[str, str] = {
     "group_file_quota_gb": "10",
     # 封禁申诉：同一账号 24 小时内最多提交几条，防止刷后台
     "appeal_per_day": "3",
+    # 申诉附件：三类各一个开关 + 单文件大小上限（MB）。
+    # 默认全关：不开就没有入口，升级不会平白多出被 ban 账号往盘里写文件的通道。
+    "appeal_attach_image": "0",
+    "appeal_attach_video": "0",
+    "appeal_attach_file": "0",
+    "appeal_attach_image_mb": "10",
+    "appeal_attach_video_mb": "100",
+    "appeal_attach_file_mb": "50",
     # 站点默认外观（管理员在后台「设置 → 默认外观」里改）：
     # 只对没自己选过壁纸 / 主题色的用户生效；壁纸限六档预设，主题色是 #rrggbb
     "default_wallpaper": "sakura",

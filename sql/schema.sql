@@ -61,6 +61,26 @@ CREATE TABLE IF NOT EXISTS ban_appeals (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- ------------------------------------------------------------
+-- 申诉附件（内容寻址，和网盘共用 blobs；appeal_id 为空 = 还没提交的暂存件）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS appeal_attachments (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  user_id     BIGINT       NOT NULL,
+  appeal_id   BIGINT       NULL COMMENT 'NULL = 暂存，提交申诉时绑定',
+  sha256      CHAR(64)     NOT NULL,
+  name        VARCHAR(200) NOT NULL,
+  size        BIGINT       NOT NULL DEFAULT 0,
+  kind        VARCHAR(8)   NOT NULL DEFAULT 'file' COMMENT 'image / video / file',
+  created_at  DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_appeal_attach_user (user_id, appeal_id),
+  KEY idx_appeal_attach_sha (sha256),
+  KEY idx_appeal_attach_appeal (appeal_id),
+  CONSTRAINT fk_attach_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT fk_attach_appeal FOREIGN KEY (appeal_id) REFERENCES ban_appeals (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
 -- 用户偏好（与凭据分离，读多写少）
 -- ------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS user_settings (

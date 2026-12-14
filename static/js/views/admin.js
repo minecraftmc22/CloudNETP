@@ -2067,6 +2067,29 @@ export function renderAdmin(root, { tab } = {}) {
     rejected: { label: "未通过", tone: "banned" },
   };
 
+  /** 申诉附件：图片缩略图 / 视频内嵌播放 / 其它按文件下载 */
+  function appealFileMarkup(file) {
+    const url = String(file.url || `/api/appeal/attachment/${file.id}`);
+    const name = escapeHtml(file.name || "");
+    if (file.kind === "image") {
+      return H`<a class="appeal-file appeal-file--image" href="${url}" target="_blank" rel="noopener" title="${name}">
+        <img class="appeal-file__img" src="${url}" alt="${name}" loading="lazy">
+        <span class="appeal-file__name">${name}</span>
+      </a>`;
+    }
+    if (file.kind === "video") {
+      return H`<div class="appeal-file appeal-file--video">
+        <video class="appeal-file__video" src="${url}" controls preload="metadata"></video>
+        <a class="appeal-file__name" href="${url}" target="_blank" rel="noopener">${name}</a>
+      </div>`;
+    }
+    return H`<a class="appeal-file appeal-file--doc" href="${url}" download>
+      <svg class="icon icon--s"><use href="#i-file"/></svg>
+      <span class="appeal-file__name">${name}</span>
+      <span class="appeal-file__size">${formatBytes(file.size)}</span>
+    </a>`;
+  }
+
   async function showAppeals(host = panel) {
     const panel = host;
     panel.innerHTML = H`
@@ -2154,6 +2177,13 @@ export function renderAdmin(root, { tab } = {}) {
               ${item.banned ? "" : H`<span class="appeal-item__done">${t("账号已解封")}</span>`}
             </div>
             <p class="appeal-item__msg">${escapeHtml(item.message)}</p>
+            ${
+              item.attachments?.length
+                ? H`<div class="appeal-item__files">${item.attachments
+                    .map(appealFileMarkup)
+                    .join("")}</div>`
+                : ""
+            }
             ${
               item.reply
                 ? H`<div class="appeal-item__reply">${t("管理员回复：{text}", {
@@ -3064,6 +3094,57 @@ export function renderAdmin(root, { tab } = {}) {
         <div class="admin-hint">${t(
           "防止同一账号反复刷申诉；管理员账号的申诉也计入该账号的次数，但审核仍只有超管能处理。修改后立即生效。"
         )}</div>
+        <div class="appeal-attach-settings__title">${t("申诉附件")}</div>
+        <div class="admin-hint">${t(
+          "被禁用户在申诉页可以附材料，每条最多 5 个。上传前先按哈希对比网盘：已有同一份文件就直接引用，不重复占盘；被举报封禁的文件不许上传。三类各自有开关与单文件上限，关闭后申诉页不显示对应入口。"
+        )}</div>
+        ${[
+          {
+            kind: "image",
+            flag: "appealAttachImage",
+            size: "appealAttachImageMb",
+            label: t("允许上传图片"),
+            desc: t("jpg / png / gif / webp 等按图片在线预览"),
+            fallback: 10,
+          },
+          {
+            kind: "video",
+            flag: "appealAttachVideo",
+            size: "appealAttachVideoMb",
+            label: t("允许上传视频"),
+            desc: t("mp4 / webm / mov 等可在审核页直接播放"),
+            fallback: 100,
+          },
+          {
+            kind: "file",
+            flag: "appealAttachFile",
+            size: "appealAttachFileMb",
+            label: t("允许上传文件"),
+            desc: t("其它格式按文件下载，不会在浏览器里执行"),
+            fallback: 50,
+          },
+        ]
+          .map(
+            (row) => H`
+        <div class="setting-row">
+          <div class="setting-row__main">
+            <div class="setting-row__label">${row.label}</div>
+            <div class="setting-row__desc">${row.desc}</div>
+          </div>
+          <div class="appeal-attach-settings__side">
+            <span class="textbox admin-unit appeal-attach-settings__size">
+              <input data-key="${row.size}" data-kind="number" data-multiplier="1" type="number" min="1" max="1024" step="1"
+                     value="${Number(settings[row.size] ?? row.fallback)}">
+              <span class="admin-unit__suffix">MB</span>
+            </span>
+            <label class="switch">
+              <input type="checkbox" data-key="${row.flag}" ${settings[row.flag] ? "checked" : ""}>
+              <span class="switch__track"><span class="switch__knob"></span></span>
+            </label>
+          </div>
+        </div>`
+          )
+          .join("")}
         <div class="admin-card__foot">
           <button class="btn btn--accent" type="button" data-save="appeal">${t("保存申诉设置")}</button>
         </div>
@@ -4947,7 +5028,7 @@ export function renderAdmin(root, { tab } = {}) {
           <div class="setting-row__main">
             <div class="setting-row__label">${t("自动处置")}</div>
             <div class="setting-row__desc">${t(
-              "开启后后台会定时审核新的待处理项；已有明确结论且达到阈值的也会直接处置，不需要再点采纳。只有结论明确且置信度达到阈值才直接通过/驳回。管理员账号的申诉不会自动处理。"
+              "开启后后台会定时审核新的待处理项；已有明确结论且达到阈值的也会直接处置，不需要再点采纳。只有结论明确且置信度达到阈值才直接通过/驳回。申诉只会自动驳回：解封与管理员账号的申诉一律人工处理，自动驳回也不会加长封禁时间。"
             )}</div>
           </div>
           <label class="switch">
@@ -5011,6 +5092,10 @@ export function renderAdmin(root, { tab } = {}) {
         !ai.applied &&
         Number(ai.confidence || 0) < autoThreshold
     );
+    // 申诉解封不自动执行：这条即使置信度够也留在队列里等人工
+    const manualAppeal = Boolean(
+      item.kind === "appeal" && ai && ai.verdict === "approve" && !ai.applied
+    );
     return H`
       <div class="ai-audit-row" data-ai-kind="${item.kind}" data-ai-id="${item.id}">
         <div class="ai-audit-row__main">
@@ -5041,6 +5126,11 @@ export function renderAdmin(root, { tab } = {}) {
                   "未自动处理：置信度 {n}% 低于自动处置阈值 {min}%",
                   { n: Number(ai.confidence || 0), min: autoThreshold }
                 )}</div>`
+              : ""
+          }
+          ${
+            manualAppeal
+              ? H`<div class="ai-audit-row__hint">${t("解封要人工确认：自动处置只自动驳回申诉")}</div>`
               : ""
           }
         </div>

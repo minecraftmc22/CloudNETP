@@ -12,12 +12,41 @@ import { H, t } from "../i18n.js";
 import { store } from "../store.js";
 
 const POLL_MS = 45_000;
-const state = { unread: 0, pending: {}, chat: 0, timer: 0 };
+const state = { unread: 0, pending: {}, chat: 0, timer: 0, scope: "" };
 const PEEK_TTL = 5000;
 let peekEl = null;
 let peekData = null;
 let peekAt = 0;
 let peekHideTimer = 0;
+
+/**
+ * 当前上下文该看哪一类通知：
+ * - 后台端口（分离部署的管理后台）→ admin；
+ * - 单端口部署：停在 #/admin 页签里 → admin，其余 → user；
+ * - 消息中心自己（#/notices）不知道来路，看 openNotices 记下的上一页。
+ * 网盘只显示 user，管理待办只在管理后台显示。
+ */
+export function noticeScope() {
+  if (document.documentElement.dataset.adminEdition === "1") return "admin";
+  const route = location.hash.replace(/^#\/?/, "").split("/")[0];
+  if (route === "admin") return "admin";
+  if (route === "notices") {
+    try {
+      return (sessionStorage.getItem("cn:notices-back") || "").startsWith("#/admin")
+        ? "admin"
+        : "user";
+    } catch {
+      return "user";
+    }
+  }
+  return "user";
+}
+
+/** 路由切换后调用：口径变了才重新拉角标（网盘 ↔ 管理后台） */
+export function syncNoticeScope() {
+  if (!store.get().user) return;
+  if (state.scope && state.scope !== noticeScope()) void refreshNoticeBadge();
+}
 
 function paint() {
   const btn = document.getElementById("notice-btn");
@@ -57,9 +86,19 @@ export async function refreshNoticeBadge() {
     paint();
     return;
   }
+  const scope = noticeScope();
+  if (state.scope !== scope) {
+    // 换了上下文：先把另一侧的角标清掉，别把管理后台的数字带到网盘
+    state.scope = scope;
+    state.unread = 0;
+    state.pending = {};
+    peekData = null;
+    peekAt = 0;
+    paint();
+  }
   try {
     const [data, chat] = await Promise.all([
-      api.get("/api/notices/unread"),
+      api.get(`/api/notices/unread?scope=${scope}`),
       // 聊天未读单独一个接口：通知接口不该被聊天消息拖慢
       api.get("/api/chat/unread").catch(() => null),
     ]);
@@ -74,7 +113,7 @@ export async function refreshNoticeBadge() {
 
 export async function markAllNoticesRead() {
   try {
-    await api.post("/api/notices/read", {});
+    await api.post(`/api/notices/read?scope=${noticeScope()}`, {});
   } catch {
     /* 失败也照常刷新，让用户看到真实状态 */
   }
@@ -184,7 +223,9 @@ async function loadPeek() {
   if (!peekEl) return;
   peekEl.innerHTML = H`<div class="notice-peek__empty">${t("读取中…")}</div>`;
   try {
-    const data = await api.get("/api/notices?unreadOnly=true&limit=5");
+    const data = await api.get(
+      `/api/notices?unreadOnly=true&limit=5&scope=${noticeScope()}`
+    );
     peekData = data;
     peekAt = Date.now();
     if (peekEl && !peekEl.hidden) paintPeek();
@@ -210,7 +251,7 @@ async function openPeekItem(item) {
   hidePeekNow();
   if (!item) return;
   try {
-    await api.post("/api/notices/read", { ids: [Number(item.id)] });
+    await api.post(`/api/notices/read?scope=${noticeScope()}`, { ids: [Number(item.id)] });
   } catch {
     /* 标记失败也照常跳转 */
   }

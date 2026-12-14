@@ -265,6 +265,18 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         # 歌词来源（netease / lyriclib）：老库的 song_id 都是 lyriclib 的
         "provider": "VARCHAR(16) NOT NULL DEFAULT ''",
     },
+    "notices": {
+        # 消息中心拆分：user = 个人网盘，admin = 管理后台。
+        # 老库补列后默认 user，再由 _COLUMN_BACKFILLS 把管理类通知改成 admin。
+        "scope": "VARCHAR(8) NOT NULL DEFAULT 'user'",
+    },
+}
+
+# 补列成功后只跑一次的数据回填：老数据没有新列的信息，按可判定的特征归类。
+_COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
+    # 补 scope 之前，管理类通知的链接都指向后台（notify_admins 全部用 #/admin/…）；
+    # 其余（好友、聊天、快传）保持 user，正好就是网盘消息中心的范围
+    ("notices", "scope"): "UPDATE notices SET scope = 'admin' WHERE link LIKE '#/admin%'",
 }
 
 # 需要改类型/长度的老列：{表名: {列名: 新定义}}
@@ -291,6 +303,10 @@ def _sync_columns(target_engine: Any) -> None:
                     with target_engine.begin() as tx:
                         tx.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
                     log.info("数据库补列：%s.%s", table, name)
+                    backfill = _COLUMN_BACKFILLS.get((table, name))
+                    if backfill:
+                        with target_engine.begin() as tx:
+                            tx.exec_driver_sql(backfill)
 
             # MODIFY COLUMN 是 MySQL 语法；SQLite 的 TEXT 不限长度，改列无意义
             if target_engine.dialect.name != "mysql":

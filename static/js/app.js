@@ -50,6 +50,7 @@ import {
   refreshNoticeBadge,
   startNoticeWatch,
   stopNoticeWatch,
+  syncNoticeScope,
 } from "./ui/notice.js";
 import { startNotifier, stopNotifier } from "./ui/notify.js";
 
@@ -113,6 +114,41 @@ function openAdminFromMenu() {
   if (!goAdminPanel()) {
     Toast.error(t("管理后台暂时打不开，请检查服务器是否配置了 ADMIN_PORT"));
   }
+}
+
+/**
+ * 后台端口「返回个人云盘」要去的地址：
+ * - 服务端下发了网盘公开地址（SITE_URL / 后台 SEO 公开地址）→ 用它。后台绑定独立域名后
+ *   页面自己推不出前台域名，只有配置知道；
+ * - 没配 → 按当前主机 + 前台端口拼（同主机分端口的部署）。
+ * 都拿不到（单端口老部署）返回空串。
+ */
+function driveUrl() {
+  const user = store.get().user || {};
+  const full = String(user.driveUrl || "").trim();
+  if (full) {
+    try {
+      const url = new URL(full);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        return `${url.origin}${url.pathname.replace(/\/+$/, "")}/`;
+      }
+    } catch {
+      /* 地址写坏了：按没配处理 */
+    }
+  }
+  const port = Number(user.drivePort) || 0;
+  if (!port || String(port) === location.port) return "";
+  return `${location.protocol}//${location.hostname}:${port}/`;
+}
+
+/** 后台端口的用户菜单「返回个人云盘」：跳回前台的文件页。 */
+function openDriveFromMenu() {
+  const base = driveUrl();
+  if (!base) {
+    Toast.error(t("个人云盘暂时打不开，请检查服务器是否配置了 SITE_URL"));
+    return;
+  }
+  location.href = `${base}#/files`;
 }
 
 /**
@@ -810,6 +846,8 @@ function route() {
   else renderPlaceholder(root, PLACEHOLDERS.admin);
 
   document.title = `${t(TITLES[name])} · ${siteTitle()}`;
+  // 网盘 ↔ 管理后台页签切换时，铃铛角标要换成对应口径（user / admin）
+  syncNoticeScope();
   document.querySelectorAll(".nav-item").forEach((item) => {
     // 「个人主页」还带 id 子段：看别人的主页时不该亮成自己的
     const on =
@@ -896,17 +934,26 @@ function setupUserMenu() {
           .filter(Boolean)
           .join(" · "),
       },
-      items: [
-        ...installMenuItems(),
-        { label: t("个人主页"), icon: "i-user", onClick: () => (location.hash = `#/profile/${user.id}`) },
-        { label: t("消息中心"), icon: "i-bell", onClick: openNotices },
-        { label: t("设置"), icon: "i-settings", onClick: () => (location.hash = "#/settings") },
-        ...(isAdminUser(user)
-          ? [{ label: t("管理后台"), icon: "i-shield", onClick: openAdminFromMenu }]
-          : []),
-        { sep: true },
-        { label: t("退出登录"), icon: "i-logout", danger: true, onClick: logout },
-      ],
+      items: ADMIN_EDITION
+        ? [
+            // 后台端口只有管理后台和消息中心：个人主页 / 设置在这里会被路由守卫弹回 #/admin，
+            // 「管理后台」就是当前页，所以只留「返回个人云盘」回前台
+            { label: t("返回个人云盘"), icon: "i-cloud", onClick: openDriveFromMenu },
+            { label: t("消息中心"), icon: "i-bell", onClick: openNotices },
+            { sep: true },
+            { label: t("退出登录"), icon: "i-logout", danger: true, onClick: logout },
+          ]
+        : [
+            ...installMenuItems(),
+            { label: t("个人主页"), icon: "i-user", onClick: () => (location.hash = `#/profile/${user.id}`) },
+            { label: t("消息中心"), icon: "i-bell", onClick: openNotices },
+            { label: t("设置"), icon: "i-settings", onClick: () => (location.hash = "#/settings") },
+            ...(isAdminUser(user)
+              ? [{ label: t("管理后台"), icon: "i-shield", onClick: openAdminFromMenu }]
+              : []),
+            { sep: true },
+            { label: t("退出登录"), icon: "i-logout", danger: true, onClick: logout },
+          ],
     });
   });
 }

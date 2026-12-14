@@ -1194,3 +1194,14 @@
     align-self: start;
   }
 }
+
+/* 申诉附件：窄屏下图片两列、视频铺满，别把卡片撑出横向滚动 */
+@media (max-width: 640px) {
+  .appeal-file--video {
+    width: 100%;
+    max-width: 100%;
+  }
+  .appeal-file--image {
+    width: calc(50% - 4px);
+  }
+}
