@@ -480,31 +480,42 @@ def save_share(
         targets = [ss.node_of(db, share, i) for i in clean]
 
     total_add = 0
+    download_units = 0
     for node in targets:
         if node.type == "file" and node.blob_sha256 and ss.is_blocked(db, node.blob_sha256):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件已被举报确认，禁止转存")
         if node.type == "folder" and ss.subtree_has_blocked(db, share.user_id, node.id):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件夹里有文件已被举报确认，禁止整夹转存")
-        # 配额预检：要转存的子树总字节数装得下才动手
+        # 配额预检：要转存的子树总字节数装得下才动手；同时数一下里面有几个文件，
+        # 转存按文件数消耗下载次数（整夹转存不能比逐个下载更省额度）。
         if node.type == "folder":
             ids = ns.subtree_ids(db, share.user_id, node.id)
-            total_add += int(
-                db.scalar(
-                    select(func.coalesce(func.sum(Node.size), 0)).where(
-                        Node.user_id == share.user_id,
-                        Node.id.in_(ids),
-                        Node.type == "file",
-                    )
+            count, size = db.execute(
+                select(
+                    func.count(Node.id),
+                    func.coalesce(func.sum(Node.size), 0),
+                ).where(
+                    Node.user_id == share.user_id,
+                    Node.id.in_(ids),
+                    Node.type == "file",
                 )
-                or 0
-            )
+            ).one()
+            download_units += int(count or 0)
+            total_add += int(size or 0)
         else:
+            download_units += 1
             total_add += int(node.size or 0)
     if user.used_bytes + total_add > user.quota_bytes:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"网盘空间不足：还需 {format_bytes(total_add)}，请先清理或扩容",
         )
+
+    # 转存也是拿到完整内容，必须消耗分享的下载次数：否则限次分享只要点「保存到我的网盘」
+    # 就能绕过上限（存完再从自己的网盘下载）。每个被转存的文件算一次。
+    if share.max_downloads is not None:
+        for _ in range(download_units):
+            ss.count_download(db, share)
 
     clones: list[Node] = []
     added_total = 0

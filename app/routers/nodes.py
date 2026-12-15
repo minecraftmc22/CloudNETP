@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from .. import node_service as ns
 from .. import storage
+from .. import upload_reserve
 from .. import lyrics_service
 from ..config import settings
 from ..db import get_db
@@ -609,48 +610,69 @@ async def upload(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             f"文件超过单文件上限（{max_size // 1024 // 1024} MB）",
         )
-    if expected and user.used_bytes + expected > user.quota_bytes:
+    # 直传没有 UploadSession，并发请求会各自读旧 used_bytes；先原子预留配额。
+    # chunked 没有 Content-Length 时按剩余配额尽量预留，写超了在流里 413。
+    reservation = upload_reserve.reserve(
+        db,
+        user,
+        expected if expected else max_size,
+        allow_partial=not bool(expected),
+    )
+    if reservation is None:
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
         )
+    reserve_token, allowed = reservation
 
     tmp = storage.new_tmp_path()
     digest = hashlib.sha256()
     written = 0
+    committed = False
     try:
-        with tmp.open("wb") as fh:
-            async for block in request.stream():
-                if not block:
-                    continue
-                written += len(block)
-                if written > max_size:
-                    raise HTTPException(
-                        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        f"文件超过单文件上限（{max_size // 1024 // 1024} MB）",
-                    )
-                if user.used_bytes + written > user.quota_bytes:
-                    raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足")
-                digest.update(block)
-                fh.write(block)
-        sha = digest.hexdigest()
-        dedup = storage.blob_exists(sha, written)
-        storage.commit_tmp(tmp, sha)
-    finally:
-        tmp.unlink(missing_ok=True)
+        try:
+            with tmp.open("wb") as fh:
+                async for block in request.stream():
+                    if not block:
+                        continue
+                    written += len(block)
+                    if written > max_size:
+                        raise HTTPException(
+                            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            f"文件超过单文件上限（{max_size // 1024 // 1024} MB）",
+                        )
+                    if written > allowed:
+                        raise HTTPException(
+                            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足"
+                        )
+                    digest.update(block)
+                    fh.write(block)
+            sha = digest.hexdigest()
+            dedup = storage.blob_exists(sha, written)
+            storage.commit_tmp(tmp, sha)
+        finally:
+            tmp.unlink(missing_ok=True)
 
-    header_mime = (request.headers.get("x-file-mime") or "").strip()[:127] or None
-    node = ns.create_file(db, user, target_parent, filename, sha, written, header_mime)
-    ns.recalc_usage(db, user)
-    log_action(
-        db,
-        "node_upload",
-        user.id,
-        {"name": node.name, "size": written, "dedup": dedup},
-        request,
-    )
-    db.commit()
-    db.refresh(node)
-    return {"node": ns.node_payload(node, is_admin=user.role == 1), "deduplicated": dedup}
+        header_mime = (request.headers.get("x-file-mime") or "").strip()[:127] or None
+        node = ns.create_file(db, user, target_parent, filename, sha, written, header_mime)
+        ns.recalc_usage(db, user)
+        log_action(
+            db,
+            "node_upload",
+            user.id,
+            {"name": node.name, "size": written, "dedup": dedup},
+            request,
+        )
+        db.commit()
+        committed = True
+        db.refresh(node)
+        # 返回体在 finally 之前求值；预留只覆盖「正在写入」的窗口
+        return {"node": ns.node_payload(node, is_admin=user.role == 1), "deduplicated": dedup}
+    finally:
+        # 流式失败 / 落库失败都要回滚未提交的 node/log，再释放预留；
+        # 成功路径已经 commit，这里的 rollback 是空操作。
+        if not committed:
+            db.rollback()
+        upload_reserve.release(db, reserve_token)
 
 
 @router.post("/nodes/check-hash")

@@ -27,6 +27,7 @@ from .models import (
     QuickTransfer,
     Share,
     ShareReport,
+    UploadReservation,
     UploadSession,
     User,
     UserSetting,
@@ -473,6 +474,7 @@ def purge_user(db: Session, user: User) -> dict:
     for sha, times in counts.items():
         ns.release_blob(db, sha, times)
     db.execute(delete(UploadSession).where(UploadSession.user_id == uid))
+    db.execute(delete(UploadReservation).where(UploadReservation.user_id == uid))
     db.execute(delete(UserSetting).where(UserSetting.user_id == uid))
     # 好友关系与消息：外键 CASCADE 大多能带走，SQLite 下显式删更稳
     db.execute(

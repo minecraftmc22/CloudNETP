@@ -1955,7 +1955,7 @@ export function renderAdmin(root, { tab } = {}) {
       : H`<div class="admin-user__meta">这个分享里的内容已经被删除了。</div>`;
 
     await Dialog.alert({
-      title: t("举报详情 · {name}", { name: report.firstName }),
+      title: t("举报详情 · {name}", { name: escapeHtml(report.firstName) }),
       message: H`
         <div class="dialog__hint">${
           report.source === "quick"

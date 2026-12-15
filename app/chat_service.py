@@ -114,6 +114,46 @@ def sticker_gif_max_bytes(db: Session) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# 消息 payload 解析
+# --------------------------------------------------------------------------- #
+def payload_dict(raw: str | None) -> dict[str, Any]:
+    """把消息 payload 解析成 dict；坏 JSON / 非对象一律当空对象。
+
+    消息 payload 是客户端可控字段，历史数据里也可能有手工改坏的记录。
+    所有读取点都必须先过这一层，不能假设 ``json.loads`` 的结果一定是 dict
+    （``[]`` / ``null`` / ``"x"`` 都会让后面的 ``.get`` 直接 500）。
+    """
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def payload_nodes(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """payload.nodes 里的对象列表；非列表 / 非对象元素直接跳过。"""
+    if not isinstance(payload, dict):
+        return []
+    nodes = payload.get("nodes")
+    if not isinstance(nodes, list):
+        return []
+    return [item for item in nodes if isinstance(item, dict)]
+
+
+def node_ids(payload: dict[str, Any] | None) -> list[int]:
+    """payload.nodes 里的正整数 id（去重、保序）；畸形 id 跳过。"""
+    ids: list[int] = []
+    for item in payload_nodes(payload):
+        try:
+            node_id = int(item.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if node_id > 0 and node_id not in ids:
+            ids.append(node_id)
+    return ids
+
+
+# --------------------------------------------------------------------------- #
 # 基础查询
 # --------------------------------------------------------------------------- #
 def member_of(db: Session, conversation_id: int, user_id: int) -> ChatMember | None:
@@ -354,13 +394,16 @@ def _preview(msg: ChatMessage) -> str:
     if msg.kind == "sticker":
         return "[表情]"
     if msg.kind == "file":
-        try:
-            data = json.loads(msg.payload or "{}")
-            count = int(data.get("count") or len(data.get("nodes") or []) or 1)
-            name = (data.get("nodes") or [{}])[0].get("name") or "文件"
-            return f"[文件] {name}" if count <= 1 else f"[文件] {name} 等 {count} 项"
-        except Exception:
+        data = payload_dict(msg.payload)
+        nodes = payload_nodes(data)
+        if not nodes:
             return "[文件]"
+        try:
+            count = int(data.get("count") or len(nodes) or 1)
+        except (TypeError, ValueError):
+            count = len(nodes) or 1
+        name = str(nodes[0].get("name") or "文件")
+        return f"[文件] {name}" if count <= 1 else f"[文件] {name} 等 {count} 项"
     return (msg.body or "").replace("\n", " ")[:80]
 
 
@@ -797,10 +840,7 @@ def _quote_text(msg: ChatMessage) -> str:
     if msg.kind == "sticker":
         return "[表情]"
     if msg.kind == "file":
-        try:
-            nodes = (json.loads(msg.payload or "{}") or {}).get("nodes") or []
-        except Exception:
-            nodes = []
+        nodes = payload_nodes(payload_dict(msg.payload))
         if len(nodes) == 1:
             return f"[文件] {nodes[0].get('name') or ''}"[:80]
         return f"[文件] {len(nodes)} 项" if nodes else "[文件]"
@@ -828,10 +868,7 @@ def message_payload(
     recalled = msg.recalled_at is not None
     payload = None
     if not recalled and msg.payload:
-        try:
-            payload = json.loads(msg.payload)
-        except Exception:
-            payload = None
+        payload = payload_dict(msg.payload)
     recallable = not recalled and msg.kind != "system"
     if recallable and recall_window:
         recallable = (utcnow() - msg.created_at).total_seconds() <= recall_window
@@ -1116,14 +1153,29 @@ def send_message(
             "size": path.stat().st_size,
         }
     elif kind == "sticker":
-        sticker_id = (payload or {}).get("stickerId")
-        sticker = db.get(Sticker, int(sticker_id)) if sticker_id else None
-        if not sticker:
+        try:
+            sticker_id = int((payload or {}).get("stickerId") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "表情参数不对") from None
+        sticker = db.get(Sticker, sticker_id) if sticker_id else None
+        # 只能发自己的表情：别人收藏的表情文件没有公开，按 id 猜/遍历等于 IDOR。
+        # 想用别人的表情，先「添加到我的表情」复制一份（add_sticker_from_message）。
+        if not sticker or sticker.user_id != me.id:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "表情不存在")
-        # 群里别人用过的表情也能显示，所以不校验归属
         data = {"name": sticker.file, "stickerId": sticker.id}
     elif kind == "file":
-        data = _file_snapshot(db, me, list((payload or {}).get("nodeIds") or []))
+        raw_ids = (payload or {}).get("nodeIds")
+        if not isinstance(raw_ids, list):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件参数不对")
+        ids: list[int] = []
+        for item in raw_ids:
+            try:
+                node_id = int(item)
+            except (TypeError, ValueError):
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件参数不对") from None
+            if node_id > 0 and node_id not in ids:
+                ids.append(node_id)
+        data = _file_snapshot(db, me, ids)
     else:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "不支持的消息类型")
 
@@ -1275,13 +1327,13 @@ def forward(db: Session, me: User, message_id: int, conversation_ids: list[int])
     # 不行——文件只有原发送者能读。故文件消息转发时直接把文件复制进转发者网盘再发。
     payload: dict[str, Any] | None = None
     if src.payload:
-        try:
-            payload = json.loads(src.payload)
-        except Exception:
-            payload = None
+        payload = payload_dict(src.payload)
     files: list[Node] = []
-    if src.kind == "file" and payload:
-        ids = [int(n.get("id") or 0) for n in payload.get("nodes") or []]
+    if src.kind == "file":
+        payload = payload_dict(src.payload) if src.payload else {}
+        ids = node_ids(payload)
+        if not ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件信息已损坏")
         files = [
             n
             for n in db.scalars(select(Node).where(Node.id.in_(ids))).all()
@@ -1333,10 +1385,12 @@ def save_files(db: Session, me: User, message_id: int) -> dict[str, Any]:
     if msg.kind != "file" or not msg.payload:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "这条消息里没有文件")
     try:
-        payload = json.loads(msg.payload)
+        payload = payload_dict(msg.payload)
     except Exception:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件信息已损坏") from None
-    ids = [int(n.get("id") or 0) for n in payload.get("nodes") or []]
+    ids = node_ids(payload)
+    if not ids:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件信息已损坏")
     nodes = [n for n in db.scalars(select(Node).where(Node.id.in_(ids))).all() if not n.deleted_at]
     if not nodes:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件已被对方删除")
@@ -1406,11 +1460,10 @@ def report(db: Session, me: User, message_id: int, reason: str) -> ChatReport:
     body = msg.body or ""
     names = ""
     if msg.payload:
-        try:
-            data = json.loads(msg.payload)
-            names = "、".join(str(n.get("name") or "") for n in data.get("nodes") or [])
-        except Exception:
-            names = ""
+        data = payload_dict(msg.payload)
+        names = "、".join(
+            str(item.get("name") or "") for item in payload_nodes(data)
+        )
     parts = [f"[{msg.kind}]", body[:500]]
     if names:
         parts.append(names)
@@ -1654,7 +1707,7 @@ def add_sticker_from_message(db: Session, me: User, message_id: int) -> tuple[St
     if msg.recalled_at or msg.kind != "sticker":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "这条消息不是表情")
     try:
-        payload = json.loads(msg.payload or "{}")
+        payload = payload_dict(msg.payload)
     except Exception:
         payload = {}
     name = str(payload.get("name") or "")
@@ -1770,14 +1823,20 @@ def alert_summary(db: Session, me: User, after_id: int = 0, limit: int = 6) -> d
         preview = _preview(msg)
         # 被 @ 的消息在提醒里点明，不然混在预览文本里根本看不出来
         if conv.kind == "group" and msg.recalled_at is None:
-            try:
-                pdata = json.loads(msg.payload) if msg.payload else {}
-            except Exception:
-                pdata = {}
+            pdata = payload_dict(msg.payload)
             if pdata.get("mentionAll"):
                 preview = f"[@所有人] {preview}"
-            elif me.id in {int(x) for x in pdata.get("mentions") or []}:
-                preview = f"[@你] {preview}"
+            else:
+                mentions = pdata.get("mentions")
+                mentioned: set[int] = set()
+                if isinstance(mentions, list):
+                    for item in mentions:
+                        try:
+                            mentioned.add(int(item))
+                        except (TypeError, ValueError):
+                            continue
+                if me.id in mentioned:
+                    preview = f"[@你] {preview}"
         out.append(
             {
                 "id": msg.id,

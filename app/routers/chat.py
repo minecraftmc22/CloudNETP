@@ -517,12 +517,15 @@ def message_file(
     if msg.kind != "file" or not msg.payload:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "这条消息里没有文件")
     try:
-        nodes = json.loads(msg.payload).get("nodes") or []
+        nodes = cs.payload_nodes(cs.payload_dict(msg.payload))
     except Exception:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件信息已损坏") from None
     if index < 0 or index >= len(nodes):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "没有这个文件")
-    node_id = int(nodes[index].get("id") or 0)
+    try:
+        node_id = int(nodes[index].get("id") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件信息已损坏") from None
     from ..models import Node
 
     node = db.get(Node, node_id)

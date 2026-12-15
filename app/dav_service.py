@@ -273,15 +273,26 @@ def acquire_lock(user_id: int, segments: list[str], ttl: int = LOCK_TTL) -> str:
     return token
 
 
+def _lock_token_id(token: str | None) -> str:
+    """把 Lock-Token 统一成可比较的 UUID 文本（去尖括号、去 opaquelocktoken: 前缀）。"""
+    text = (token or "").strip().strip("<>").strip()
+    prefix = "opaquelocktoken:"
+    if text.lower().startswith(prefix):
+        text = text[len(prefix) :]
+    return text.strip().lower()
+
+
 def release_lock(user_id: int, segments: list[str], token: str | None) -> bool:
     """释放锁。token 不匹配时返回 False（客户端会当成 409 处理）。"""
     key = _lock_key(user_id, segments)
     existing = _locks.get(key)
     if not existing:
         return True  # 幂等：客户端可能重复 UNLOCK
-    if token and existing[1] > _now():
-        given = token.strip().strip("<>")
-        if given and not given.startswith("opaquelocktoken:") and given != existing[0]:
+    if existing[1] > _now():
+        given = _lock_token_id(token)
+        expected = _lock_token_id(existing[0])
+        # 有锁时必须给出匹配的 token；空的、带错 UUID 的、只有前缀的都不能放行
+        if not given or given != expected:
             return False
     _locks.pop(key, None)
     return True

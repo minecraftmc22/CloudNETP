@@ -61,7 +61,7 @@ async function createShare(items) {
 
   const values = await Dialog.form({
     title: single
-      ? t("分享「{name}」", { name: single.name })
+      ? t("分享「{name}」", { name: escapeHtml(single.name) })
       : t("分享 {n} 个项目", { n: total }),
     message: single
       ? single.type === "folder"

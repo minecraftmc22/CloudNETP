@@ -973,7 +973,7 @@ export function renderChat(root, { sub = "" } = {}) {
   async function deleteSticker(id, name = "") {
     const ok = await Dialog.confirm({
       title: t("删除表情"),
-      message: name ? t("把「{name}」从我的表情里删掉？", { name }) : t("从我的表情里删掉这张？"),
+      message: name ? t("把「{name}」从我的表情里删掉？", { name: escapeHtml(name) }) : t("从我的表情里删掉这张？"),
       confirmText: t("删除"),
       danger: true,
     });
@@ -2152,7 +2152,9 @@ export function renderChat(root, { sub = "" } = {}) {
       return;
     }
     if (act === "del-sticker") {
-      void deleteSticker(Number(btn.dataset.id));
+      const id = Number(btn.dataset.id);
+      const sticker = state.stickers.find((s) => s.id === id);
+      void deleteSticker(id, sticker?.name);
       return;
     }
     if (act === "group-info") {

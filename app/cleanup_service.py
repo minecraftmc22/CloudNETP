@@ -317,6 +317,7 @@ def tick() -> None:
         global _uploads_gc_at
         if time.time() - _uploads_gc_at >= 3600:
             _uploads_gc_at = time.time()
+            from . import upload_reserve as ur
             from . import upload_service as us
 
             try:
@@ -327,6 +328,14 @@ def tick() -> None:
             except Exception:  # noqa: BLE001
                 session.rollback()
                 log.exception("回收上传会话失败")
+            try:
+                # 直传预留：正常结束会主动删，进程崩了/连接断了靠 TTL 兜底
+                dropped = ur.purge_expired(session)
+                if dropped:
+                    log.info("回收过期上传预留 %s 条", dropped)
+            except Exception:  # noqa: BLE001
+                session.rollback()
+                log.exception("回收上传预留失败")
         cfg = config(session)
         if not cfg["enabled"]:
             return

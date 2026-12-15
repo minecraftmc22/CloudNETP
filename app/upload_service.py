@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from . import node_service as ns
 from . import storage
+from . import upload_reserve
 from .config import settings
 from .models import Node, UploadChunk, UploadSession, User, utcnow
 from .settings_store import get_int
@@ -187,7 +188,9 @@ def _check_quota(
                 "快传暂存空间已满，请先清理过期的取件码或稍后再试",
             )
         return
-    if int(user.used_bytes or 0) + pending + size > user.quota_bytes:
+    # 直传没有会话，靠 upload_reservations 记「正在写入」的字节
+    reserved = upload_reserve.reserved_bytes(db, user.id)
+    if int(user.used_bytes or 0) + pending + reserved + size > user.quota_bytes:
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
         )
@@ -375,7 +378,9 @@ def complete_upload(
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "快传暂存空间已满，请先清理后再试"
             )
-    elif int(user.used_bytes or 0) + int(session.size or 0) > user.quota_bytes:
+    elif int(user.used_bytes or 0) + upload_reserve.reserved_bytes(db, user.id) + int(
+        session.size or 0
+    ) > user.quota_bytes:
         _discard_session(db, session)
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"

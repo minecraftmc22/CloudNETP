@@ -506,6 +506,9 @@ def _prepare_destination(
     request: Request, db: Session, user: User, source: Node, segments: list[str], dest: list[str]
 ) -> tuple[int | None, Node | None]:
     """校验目标路径并处理 Overwrite，返回 (目标父 id, 被覆盖的节点)。"""
+    # 名字校验必须放在 purge 之前：purge_node 会当场删掉被覆盖节点的物理 blob，
+    # 之后 valid_name 再抛 400，事务回滚只能恢复 DB 行，磁盘文件已经找不回来了。
+    ds.valid_name(dest[-1])
     if dest == segments:
         return source.parent_id, source
     # resolve 返回 (父, 自身, 名称)，这里要的是「目标的父目录」= 第二个值

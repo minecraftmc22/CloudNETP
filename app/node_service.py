@@ -844,7 +844,7 @@ def purge_expired(db: Session, days: int) -> int:
         return 0
     from datetime import timedelta
 
-    cutoff = datetime.now() - timedelta(days=days)
+    cutoff = utcnow() - timedelta(days=days)
     rows = db.scalars(
         select(Node).where(Node.deleted_at.is_not(None), Node.deleted_at < cutoff).limit(500)
     ).all()

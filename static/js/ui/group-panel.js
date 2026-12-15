@@ -421,7 +421,7 @@ export async function openGroupPanel(convId, { onChanged, onInvite } = {}) {
         title: t("解散群聊"),
         message: t(
           "解散后所有成员都会失去这个群，聊天记录和群文件会被永久删除，无法恢复。请输入群名「{name}」确认。",
-          { name: conv.title }
+          { name: escapeHtml(conv.title) }
         ),
         danger: true,
         confirmText: t("解散"),
@@ -452,7 +452,7 @@ export async function openGroupPanel(convId, { onChanged, onInvite } = {}) {
     } else if (act === "delete-file") {
       const ok = await Dialog.confirm({
         title: t("删除群文件"),
-        message: t("「{name}」会从群里彻底删掉，所有人都不能再下载。", { name: btn.dataset.name || "" }),
+        message: t("「{name}」会从群里彻底删掉，所有人都不能再下载。", { name: escapeHtml(btn.dataset.name || "") }),
         confirmText: t("删除"),
         danger: true,
       });

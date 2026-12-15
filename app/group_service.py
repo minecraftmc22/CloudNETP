@@ -23,7 +23,7 @@ from typing import Any
 import qrcode
 from fastapi import HTTPException, status
 from PIL import Image, ImageOps
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from . import chat_service as cs
@@ -660,9 +660,17 @@ def commit_file(
         created_at=utcnow(),
     )
     db.add(row)
-    conv.file_bytes = int(conv.file_bytes or 0) + int(size)
-    conv.updated_at = utcnow()
+    # 原子累加：并发上传时各自读旧值再写回会丢更新（10 个文件最后只剩 1 个的大小）。
+    db.execute(
+        update(ChatConversation)
+        .where(ChatConversation.id == conv.id)
+        .values(
+            file_bytes=ChatConversation.file_bytes + int(size),
+            updated_at=utcnow(),
+        )
+    )
     db.flush()
+    db.refresh(conv)
     return row
 
 
@@ -689,9 +697,21 @@ def delete_file(db: Session, me: User, file_id: int) -> dict[str, Any]:
     if me.id not in (row.uploader_id, conv.owner_id) and not (member and member.admin_at):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "只有上传者、群主或管理员能删除")
     path = _group_root(conv.id) / row.file
+    size = int(row.size or 0)
     db.delete(row)
-    conv.file_bytes = max(0, int(conv.file_bytes or 0) - int(row.size or 0))
-    conv.updated_at = utcnow()
+    db.execute(
+        update(ChatConversation)
+        .where(ChatConversation.id == conv.id)
+        .values(
+            file_bytes=case(
+                (ChatConversation.file_bytes >= size,
+                 ChatConversation.file_bytes - size),
+                else_=0,
+            ),
+            updated_at=utcnow(),
+        )
+    )
     db.flush()
+    db.refresh(conv)
     path.unlink(missing_ok=True)
     return {"ok": True, "used": int(conv.file_bytes)}

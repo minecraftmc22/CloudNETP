@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import http.client
 import json
 import os
@@ -275,6 +276,32 @@ def main() -> int:
         b_sid = sids.get("b.bin")
         if b_sid:
             call(f"/api/uploads/{b_sid}", method="DELETE")
+
+        print("\n[E] 直传并发配额预留（06）")
+        con = sqlite3.connect(DB_PATH)
+        con.execute("UPDATE users SET quota_bytes=?, used_bytes=0 WHERE id=?", (4096, UID))
+        con.commit()
+        con.close()
+        with SessionLocal() as db:
+            db.query(UploadSession).filter(UploadSession.user_id == UID).update(
+                {"status": "aborted"}
+            )
+            db.commit()
+
+        def direct(i: int):
+            return call(
+                f"/api/nodes/upload?name=race{i}.bin",
+                method="PUT",
+                body=b"x" * 4000,
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(direct, range(8)))
+        successes = sum(1 for code, _body in results if code == 201)
+        check("8 个并发 4000B 只成功 1 个", successes == 1, [c for c, _ in results])
+        with SessionLocal() as db:
+            used = int(db.get(User, UID).used_bytes or 0)
+        check("最终用量不超过 4096", 0 < used <= 4096, used)
     finally:
         proc.terminate()
         try:

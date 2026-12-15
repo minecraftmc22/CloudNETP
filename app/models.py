@@ -301,6 +301,25 @@ class UploadChunk(Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
+class UploadReservation(Base):
+    """直传（``/api/nodes/upload``）的临时配额预留。
+
+    单次 PUT 没有 UploadSession 可挂，但并发请求各自读旧 used_bytes 会一起放行。
+    预留行按用户记一笔「正在写入」的字节数，所有配额检查都把它算进来；
+    正常结束/失败时删除，进程崩了由 TTL + 后台清理兜底。
+    """
+
+    __tablename__ = "upload_reservations"
+
+    token: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
 class Share(Base):
     __tablename__ = "shares"
 

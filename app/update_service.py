@@ -176,10 +176,11 @@ def check(force: bool = False) -> dict:
             _last_force = now
 
     with _fetch_lock:
-        # 排队期间可能已经有别的请求刷新过缓存了
+        # 排队期间可能已经有别的请求刷新过缓存了；但 force 请求必须真正回源，
+        # 否则「强制检查」永远读到上一次的缓存。
         with _lock:
             cached = _cache["payload"]
-            if cached and time.time() - _cache["at"] < _cache["ttl"]:
+            if cached and not force and time.time() - _cache["at"] < _cache["ttl"]:
                 result = dict(cached)
                 result["cached"] = True
                 return result

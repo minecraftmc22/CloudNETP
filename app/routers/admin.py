@@ -307,7 +307,22 @@ def patch_user(
     elif payload.banned is None and (
         payload.avatar_banned is not None or payload.name_banned is not None
     ):
-        # 单独调整「封禁头像/昵称」（不改封禁时长）：仍在封禁中的用户也能改
+        # 单独调整「封禁头像/昵称」（不改封禁时长）：仍在封禁中的用户也能改。
+        # 权限跟「封禁账号」同一套：普通管理员碰不了管理员/超管，超管也不能
+        # 悄悄把另一个超管的头像昵称摘掉。
+        if target.id == me.id:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "不能在后台封禁自己的头像或昵称"
+            )
+        if target.role == 1 and not me.is_super:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "只有超级管理员能修改管理员 / 超管的头像与昵称"
+            )
+        if target.is_super:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "不能封禁超级管理员的头像或昵称，请先取消其超级管理员身份",
+            )
         ban_service.set_profile_ban(
             db, target, avatar=payload.avatar_banned, name=payload.name_banned
         )

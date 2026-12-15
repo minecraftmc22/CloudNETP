@@ -369,7 +369,9 @@ def register(
         if not payload.email_code.strip():
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "请填写邮箱验证码")
         # 邮箱码放在最后验：它是「一次一用 + 有冷却」的，前面任何一步失败都不该白烧
-        passed, why = email_code.verify("register", email, payload.email_code)
+        passed, why = email_code.verify(
+            "register", email, payload.email_code, requester=client_ip(request)
+        )
         if not passed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, why)
 
@@ -1109,7 +1111,9 @@ def forgot_by_email(
             "expiresIn": 900,
         }
 
-    passed, reason = email_code.verify("reset", target, payload.code)
+    passed, reason = email_code.verify(
+        "reset", target, payload.code, requester=client_ip(request)
+    )
     if not passed:
         _record_failure(key)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)

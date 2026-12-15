@@ -191,6 +191,8 @@ def main() -> int:
             ("封禁同级管理员", "PATCH", f"/api/admin/users/{ids[names['other']]}", {"banned": True}, (403,)),
             ("改同级管理员角色", "PATCH", f"/api/admin/users/{ids[names['other']]}", {"role": 0}, (403,)),
             ("删除同级管理员", "DELETE", f"/api/admin/users/{ids[names['other']]}", None, (403,)),
+            ("封禁超管头像", "PATCH", f"/api/admin/users/{ids[names['super']]}", {"avatarBanned": True}, (403,)),
+            ("封禁同级管理员昵称", "PATCH", f"/api/admin/users/{ids[names['other']]}", {"nameBanned": True}, (403,)),
         ]
         for label, method, path, data, codes in blocked:
             st, body = admin.call(method, path, data)

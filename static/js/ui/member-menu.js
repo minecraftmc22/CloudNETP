@@ -5,7 +5,7 @@
  * - 群主：能禁言任何人（含管理员）、能设/取消管理员、能移出任何人
  * - 管理员：只能禁言 / 移出普通成员，不能碰群主和同级管理员
  */
-import { api } from "../api.js";
+import { api, escapeHtml } from "../api.js";
 import { t } from "../i18n.js";
 import { Dialog } from "./dialog.js";
 import { openMenu } from "./menu.js";
@@ -73,7 +73,7 @@ async function kickMember(conv, member, onChanged) {
   const ok = await Dialog.confirm({
     title: t("移出成员"),
     message: t("「{name}」会收到一条通知，之前的消息仍留在群里。", {
-      name: member.alias || member.displayName || "",
+      name: escapeHtml(member.alias || member.displayName || ""),
     }),
     confirmText: t("移出"),
     danger: true,

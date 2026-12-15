@@ -41,7 +41,15 @@ urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHa
 
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine, ensure_schema  # noqa: E402
-from app.models import ChatConversation, ChatMember, ChatMessage, User, utcnow  # noqa: E402
+from app.models import (  # noqa: E402
+    ChatConversation,
+    ChatMember,
+    ChatMessage,
+    GroupFile,
+    Sticker,
+    User,
+    utcnow,
+)
 from app.security import create_token, hash_password  # noqa: E402
 
 PASS = FAIL = 0
@@ -96,7 +104,7 @@ def seed() -> tuple[int, int, int]:
         db.refresh(member)
         conv = ChatConversation(
             kind="group",
-            title="XSS 测试群",
+            title=PAYLOAD,
             owner_id=owner.id,
             description=PAYLOAD,
             created_at=utcnow(),
@@ -118,6 +126,27 @@ def seed() -> tuple[int, int, int]:
             created_at=utcnow(),
         )
         db.add(msg)
+        # 群文件名 / 表情名同样来自用户输入：删除确认框也不能把 payload 拼进 HTML
+        db.add(
+            GroupFile(
+                conversation_id=conv.id,
+                uploader_id=owner.id,
+                name=PAYLOAD,
+                file="0123456789abcdef.bin",
+                size=1,
+                mime="application/octet-stream",
+                created_at=utcnow(),
+            )
+        )
+        db.add(
+            Sticker(
+                user_id=member.id,
+                name=PAYLOAD,
+                file="stk-" + "c" * 12 + ".webp",
+                size=1,
+                created_at=utcnow(),
+            )
+        )
         db.commit()
         return conv.id, owner.id, member.id
 
@@ -189,7 +218,43 @@ def main() -> int:
             value = opage.input_value('.picker--group .group-info textarea')
             check("编辑框里是原始文本", value == PAYLOAD, value[:60])
             check("群主侧也没执行脚本", opage.evaluate("() => window.__xss === undefined"))
+
+            print("\n[C] 解散群聊确认框")
+            opage.click('[data-act="dissolve"]')
+            opage.wait_for_selector(".dialog__body", timeout=10000)
+            dissolve_text = opage.locator(".dialog__body").inner_text()
+            check("群名按文本显示", PAYLOAD in dissolve_text, dissolve_text[:80])
+            check("没有注入 img 元素", opage.locator('.dialog img[src="x"]').count() == 0)
+            check("没有执行脚本", opage.evaluate("() => window.__xss === undefined"))
+            opage.click('[data-act="cancel"]')
+            opage.wait_for_timeout(300)
+
+            print("\n[D] 删除群文件确认框")
+            opage.click('[data-gtab="files"]')
+            opage.wait_for_selector('[data-act="delete-file"]', timeout=15000)
+            opage.click('[data-act="delete-file"]')
+            opage.wait_for_selector(".dialog__body", timeout=10000)
+            file_text = opage.locator(".dialog__body").inner_text()
+            check("文件名按文本显示", PAYLOAD in file_text, file_text[:80])
+            check("没有注入 img 元素", opage.locator('.dialog img[src="x"]').count() == 0)
+            check("没有执行脚本", opage.evaluate("() => window.__xss === undefined"))
+            opage.click('[data-act="cancel"]')
             owner_ctx.close()
+
+            print("\n[E] 删除表情确认框")
+            page.locator('.picker--group [data-act="close"]').click()
+            page.wait_for_timeout(300)
+            page.click('[data-act="open-stickers"]')
+            page.wait_for_selector('[data-sticker-id]', timeout=15000)
+            sticker_item = page.locator("[data-sticker-id]").first
+            sticker_item.hover()
+            sticker_item.locator('[data-act="del-sticker"]').click()
+            page.wait_for_selector(".dialog__body", timeout=10000)
+            sticker_text = page.locator(".dialog__body").inner_text()
+            check("表情名按文本显示", PAYLOAD in sticker_text, sticker_text[:80])
+            check("没有注入 img 元素", page.locator('.dialog img[src="x"]').count() == 0)
+            check("没有执行脚本", page.evaluate("() => window.__xss === undefined"))
+            page.click('[data-act="cancel"]')
             ctx.close()
             browser.close()
         print("\n[C] 控制台")

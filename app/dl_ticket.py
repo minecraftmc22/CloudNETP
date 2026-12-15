@@ -17,13 +17,14 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
+from collections import OrderedDict
 
 # 票据基数：每个用户、每个分享/取件码各一张，正常并发量远小于这个数。
 MAX_ENTRIES = 20000
 
 _lock = threading.Lock()
-# key -> (过期时间, 剩余可免费下发的字节数)
-_budgets: dict[str, tuple[float, int]] = {}
+# key -> (过期时间, 剩余可免费下发的字节数)；按插入/最近使用顺序淘汰
+_budgets: "OrderedDict[str, tuple[float, int]]" = OrderedDict()
 
 
 def _key(ticket: str) -> str:
@@ -31,12 +32,18 @@ def _key(ticket: str) -> str:
 
 
 def _prune(now: float) -> None:
-    # 只在超出容量时清一轮过期项；平时不做全表扫描
+    """超出硬上限时先清过期项，再按最旧顺序淘汰，保证内存不会无限涨。
+
+    20270 张未过期票据全部留着的问题就在这：只清过期项、没有硬淘汰，
+    攻击者可以在 TTL 内不断换票据把进程内存撑大。
+    """
     if len(_budgets) <= MAX_ENTRIES:
         return
     for key, (expires, _remaining) in list(_budgets.items()):
         if expires <= now:
             _budgets.pop(key, None)
+    while len(_budgets) > MAX_ENTRIES:
+        _budgets.popitem(last=False)
 
 
 def forget(ticket: str) -> None:
@@ -54,7 +61,11 @@ def grant(ticket: str, total: int, used: int, ttl: float) -> int:
     now = time.time()
     with _lock:
         _prune(now)
-        _budgets[_key(ticket)] = (now + max(1.0, float(ttl)), remaining)
+        if len(_budgets) >= MAX_ENTRIES and _budgets:
+            _budgets.popitem(last=False)
+        key = _key(ticket)
+        _budgets[key] = (now + max(1.0, float(ttl)), remaining)
+        _budgets.move_to_end(key)
     return remaining
 
 
@@ -64,6 +75,7 @@ def claim(ticket: str, need: int, ttl: float | None = None) -> bool:
     key = _key(ticket)
     now = time.time()
     with _lock:
+        _prune(now)
         item = _budgets.get(key)
         if item is None:
             return False
@@ -74,4 +86,5 @@ def claim(ticket: str, need: int, ttl: float | None = None) -> bool:
         if remaining < need:
             return False
         _budgets[key] = (expires, remaining - need)
+        _budgets.move_to_end(key)
         return True

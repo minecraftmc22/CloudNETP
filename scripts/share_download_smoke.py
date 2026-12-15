@@ -460,6 +460,27 @@ def main() -> int:
         code, _h, _b, _r = http(f"/api/public/shares/{token}/preview")
         check("第二次预览被拒 410", code == 410, code)
 
+        print("\n[I] 转存也消耗下载次数")
+        status, data = create_share(nodeId=FILE_ID, maxDownloads=1)
+        token = (data.get("share") or {}).get("token", "")
+        code, _h, body, _r = http(
+            f"/api/public/shares/{token}/save",
+            method="POST",
+            body={"nodeId": FILE_ID, "parentId": None},
+            headers={"Origin": BASE},
+            cookie=COOKIE,
+        )
+        check("第一次转存 200", code == 200, f"{code} {body[:80]}")
+        check("转存计一次", share_count(token) == 1, share_count(token))
+        code, _h, body, _r = http(
+            f"/api/public/shares/{token}/save",
+            method="POST",
+            body={"nodeId": FILE_ID, "parentId": None},
+            headers={"Origin": BASE},
+            cookie=COOKIE,
+        )
+        check("次数用完后不能再转存 410", code == 410, f"{code} {body[:80]}")
+
         print("\n[G] 模块级函数不重名")
         dups = []
         for path in sorted((ROOT / "app").rglob("*.py")):
