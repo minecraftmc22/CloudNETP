@@ -126,6 +126,8 @@ def main() -> None:
             password_hash=hash_password("Cloud@2026"),
             display_name="樱花",
             role=1,
+            # 歌词凭据属于高危配置（0.6.51 起只给超级管理员），这里要建超管
+            is_super=True,
             quota_bytes=1024**3,
             token_version=1,
             created_at=datetime.utcnow(),

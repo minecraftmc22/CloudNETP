@@ -533,6 +533,33 @@ def main() -> int:
             str(removed),
         )
 
+        print("== 8.6 申诉会话撤销 ==")
+        from app import session_service
+
+        sess = session_service.start_session(db, carol, carol_req)
+        db.commit()
+        revoked_req = req(cookie=create_token(carol.id, carol.token_version, sid=sess.sid))
+        check(
+            "带 sid 的会话能解析",
+            ban_router._from_session(revoked_req, db) is not None,
+        )
+        session_service.revoke_sid(db, carol.id, sess.sid)
+        db.commit()
+        check(
+            "会话被撤销后不再认这张 cookie",
+            ban_router._from_session(revoked_req, db) is None,
+        )
+        try:
+            ban_router._resolve(revoked_req, db)
+            check("撤销会话解析 401", False)
+        except HTTPException as exc:
+            check("撤销会话解析 401", exc.status_code == 401, str(exc.status_code))
+        try:
+            ban_router.submit_appeal(BanAppealIn(message="撤销后的申诉"), revoked_req, db)
+            check("撤销会话提交申诉被拒", False)
+        except HTTPException as exc:
+            check("撤销会话提交申诉被拒", exc.status_code == 401, str(exc.status_code))
+
         print("== 9. 到期自动解封 ==")
         patch(db, sup, alice, banned=True, ban_reason="临时", ban_days=1)
         db.refresh(alice)

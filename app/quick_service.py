@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -19,8 +20,8 @@ import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 
-from fastapi import HTTPException, status
-from sqlalchemy import delete, func, select, update
+from fastapi import HTTPException, Request, Response, status
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from . import node_service as ns
@@ -36,6 +37,7 @@ from .models import (
     utcnow,
 )
 from .settings_store import QUICK_COPY_TEMPLATE_DEFAULT, get_flag, get_int, get_value
+from .security import client_ip, sign_resource, verify_resource
 from .share_service import CODE_ALPHABET, is_blocked
 
 DROP_MINUTES = (10, 30, 60, 120)
@@ -1013,8 +1015,23 @@ def create_pickup(
     return qt
 
 
+_PICKUP_PRUNE_AT = 2000
+
+
+def _prune_pickup_tries(now: float) -> None:
+    """试错表按 IP 存：换了 IP 的旧键不清理会跟着进程一直长。"""
+    if len(_pickup_tries) <= _PICKUP_PRUNE_AT:
+        return
+    for key, stamps in list(_pickup_tries.items()):
+        while stamps and now - stamps[0] > _PICKUP_WINDOW:
+            stamps.popleft()
+        if not stamps:
+            _pickup_tries.pop(key, None)
+
+
 def pickup_guard(ip: str) -> None:
     now = time.time()
+    _prune_pickup_tries(now)
     q = _pickup_tries[ip]
     while q and now - q[0] > _PICKUP_WINDOW:
         q.popleft()
@@ -1034,7 +1051,7 @@ def normalize(code: str | None) -> str:
     return (code or "").strip().replace(" ", "").upper()
 
 
-def find_pickup(db: Session, code: str) -> QuickTransfer:
+def find_pickup(db: Session, code: str, *, allow_used_up: bool = False) -> QuickTransfer:
     text = normalize(code)
     if not text:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请输入取件码")
@@ -1050,7 +1067,8 @@ def find_pickup(db: Session, code: str) -> QuickTransfer:
     entries = pickup_entries(db, qt)
     if not entries:
         raise HTTPException(status.HTTP_410_GONE, "这个取件码里的文件已经失效")
-    if not any(entry["alive"] for entry in entries):
+    # 分段续传时整条码可能刚好用完：调用方拿续传票据来判断，这里先放行
+    if not allow_used_up and not any(entry["alive"] for entry in entries):
         raise HTTPException(status.HTTP_410_GONE, "这个取件码已经过期或下载次数用完了")
     return qt
 
@@ -1073,7 +1091,9 @@ def pickup_public(db: Session, qt: QuickTransfer) -> dict:
     }
 
 
-def pickup_entry(db: Session, qt: QuickTransfer, node_id: int | None) -> dict:
+def pickup_entry(
+    db: Session, qt: QuickTransfer, node_id: int | None, *, allow_used_up: bool = False
+) -> dict:
     entries = pickup_entries(db, qt)
     target = entries[0] if node_id is None else None
     if node_id is not None:
@@ -1083,7 +1103,7 @@ def pickup_entry(db: Session, qt: QuickTransfer, node_id: int | None) -> dict:
                 break
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不在这条取件码里")
-    if not target["alive"]:
+    if target["expired"] or (not target["alive"] and not allow_used_up):
         raise HTTPException(
             status.HTTP_410_GONE,
             "这个文件已经过期" if target["expired"] else "这个文件的下载次数已用完",
@@ -1096,21 +1116,108 @@ def pickup_entry(db: Session, qt: QuickTransfer, node_id: int | None) -> dict:
     return target
 
 
-def pickup_node(db: Session, qt: QuickTransfer, node_id: int | None) -> Node:
-    return pickup_entry(db, qt, node_id)["node"]
+def pickup_node(
+    db: Session, qt: QuickTransfer, node_id: int | None, *, allow_used_up: bool = False
+) -> Node:
+    return pickup_entry(db, qt, node_id, allow_used_up=allow_used_up)["node"]
 
 
 def consume_pickup(db: Session, qt: QuickTransfer, node: Node) -> None:
-    """一次真实下载：整条码的计数 + 这个文件的计数各加一。"""
-    qt.uses += 1
-    qt.updated_at = utcnow()
+    """一次真实下载：整条码的计数 + 这个文件的计数各加一。
+
+    两个计数都改成条件 UPDATE 原子自增：并发两条下载不会都读到同一个旧值，
+    「限 1 次」不会在竞态里被下成两次。
+    """
     row = db.scalars(
         select(QuickPickupItem).where(
             QuickPickupItem.quick_id == qt.id, QuickPickupItem.node_id == node.id
         )
     ).first()
-    if row is not None:
-        row.uses += 1
+    if row is None:
+        # 老记录没有 per-item 行：上限就在整条码上，判断和自增一步完成
+        result = db.execute(
+            update(QuickTransfer)
+            .where(
+                QuickTransfer.id == qt.id,
+                or_(
+                    QuickTransfer.max_uses.is_(None),
+                    QuickTransfer.uses < QuickTransfer.max_uses,
+                ),
+            )
+            .values(uses=QuickTransfer.uses + 1, updated_at=utcnow())
+        )
+        if not result.rowcount:
+            raise HTTPException(status.HTTP_410_GONE, "这个取件码的下载次数已经用完了")
+        return
+    db.execute(
+        update(QuickTransfer)
+        .where(QuickTransfer.id == qt.id)
+        .values(uses=QuickTransfer.uses + 1, updated_at=utcnow())
+    )
+    result = db.execute(
+        update(QuickPickupItem)
+        .where(
+            QuickPickupItem.id == row.id,
+            or_(
+                QuickPickupItem.max_uses.is_(None),
+                QuickPickupItem.uses < QuickPickupItem.max_uses,
+            ),
+        )
+        .values(uses=QuickPickupItem.uses + 1)
+    )
+    if not result.rowcount:
+        raise HTTPException(status.HTTP_410_GONE, "这个文件的下载次数已经用完了")
+
+
+# --------------------------------------------------------------------------- #
+# 取件码下载计次
+# --------------------------------------------------------------------------- #
+# 和分享链接同一套规则：第一段 Range 计次并下发续传票据，带票据的中间分段
+# 视为同一次下载；拿不出票据的（包括 `Range: bytes=1-`）一律计次，堵住绕过。
+DL_TICKET_TTL = 2 * 3600
+
+
+def dl_cookie_name(code: str) -> str:
+    return f"cn_dl_pickup_{code}"
+
+
+def _dl_extra(request: Request, qt: QuickTransfer, node: Node) -> str:
+    ua = (request.headers.get("user-agent") or "")[:200]
+    digest = hashlib.sha256(ua.encode("utf-8")).hexdigest()[:16]
+    return f"{qt.code}|{node.id}|{client_ip(request)}|{digest}"
+
+
+def has_download_ticket(request: Request, qt: QuickTransfer, node: Node) -> bool:
+    raw = request.cookies.get(dl_cookie_name(qt.code))
+    return bool(
+        raw and verify_resource("pickup-dl", qt.id, raw, _dl_extra(request, qt, node))
+    )
+
+
+def set_download_cookie(
+    response: Response, request: Request, qt: QuickTransfer, node: Node
+) -> None:
+    value = sign_resource(
+        "pickup-dl", qt.id, ttl=DL_TICKET_TTL, extra=_dl_extra(request, qt, node)
+    )
+    response.set_cookie(
+        key=dl_cookie_name(qt.code),
+        value=value,
+        max_age=DL_TICKET_TTL,
+        httponly=True,
+        samesite="lax",
+        path=f"/api/public/quick/pickup/{qt.code}",
+    )
+
+
+def is_download_continuation(request: Request, qt: QuickTransfer, node: Node) -> bool:
+    raw = (request.headers.get("range") or "").strip().lower()
+    if not raw.startswith("bytes="):
+        return False
+    start = raw[6:].split(",")[0].split("-", 1)[0].strip()
+    if start.isdigit() and int(start) == 0:
+        return False
+    return has_download_ticket(request, qt, node)
 
 
 def pickup_save(

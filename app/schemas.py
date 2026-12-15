@@ -623,6 +623,12 @@ class AdminSecurityIn(CamelModel):
     public_url: str | None = Field(default=None, max_length=300)
 
 
+class NeteaseCookieIn(CamelModel):
+    """直接填写网易云 Cookie：完整请求头 / 只有 MUSIC_U=… / 只有值都能认。"""
+
+    cookie: str = Field(min_length=8, max_length=4000)
+
+
 class AdminLogPurgeIn(CamelModel):
     days: int = Field(ge=1, le=3650)
 

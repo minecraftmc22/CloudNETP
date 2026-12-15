@@ -538,15 +538,19 @@ def pickup_download(
     ip = client_ip(request)
     qs.pickup_guard(ip)
     try:
-        qt = qs.find_pickup(db, code)
+        # 允许「已用完」也进来：同一次下载的后续分段要能接着传，
+        # 真正的新下载由 consume_pickup 的原子扣次数拦住。
+        qt = qs.find_pickup(db, code, allow_used_up=True)
     except HTTPException:
         qs.pickup_miss(ip)
         raise
     qs.pickup_hit(ip)
-    node = qs.pickup_node(db, qt, node_id)
+    node = qs.pickup_node(db, qt, node_id, allow_used_up=True)
 
-    # Range 请求（视频拖动、断点续传）不计次
-    if "range" not in request.headers:
+    # 不带续传票据的请求（含 Range: bytes=0- / bytes=1-）都算一次下载；
+    # 只有带票据、从中间字节开始的分段才按续传处理。
+    continuation = qs.is_download_continuation(request, qt, node)
+    if not continuation:
         qs.consume_pickup(db, qt, node)
         log_action(
             db,
@@ -557,9 +561,12 @@ def pickup_download(
         )
         db.commit()
 
-    return storage.file_response(
+    resp = storage.file_response(
         storage.blob_path(node.blob_sha256), node.name, node.mime, request
     )
+    if not continuation:
+        qs.set_download_cookie(resp, request, qt, node)
+    return resp
 
 
 @router.post("/public/quick/pickup/{code}/report")

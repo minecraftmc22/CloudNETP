@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -256,6 +257,61 @@ def stored_profile(db) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def normalize_cookie(raw: str) -> str:
+    """把管理员粘贴的内容整理成 ``MUSIC_U=…; __csrf=…``。
+
+    接受三种常见粘贴方式：完整的 Cookie 请求头、只有 ``MUSIC_U=…`` 一项、
+    或者从开发者工具里只复制了值。和扫码登录一样只留登录需要的两项，
+    其余（os / appver / NMTID…）一律丢掉。
+    """
+    text = (raw or "").strip()
+    if not text:
+        raise NeteaseError("Cookie 不能为空", status=400)
+    if len(text) > 4000:
+        raise NeteaseError("Cookie 太长，确认一下复制的内容对吗", status=400)
+    if text.lower().startswith("cookie:"):
+        text = text[7:].strip()
+    # 开发者工具里多行复制（一行一个 Cookie）也认
+    jar: dict[str, str] = {}
+    for part in re.split(r"[;\n]+", text):
+        name, sep, value = part.partition("=")
+        if not sep:
+            continue
+        name = name.strip().upper()
+        value = value.strip().strip('"').strip("'")
+        if name and value:
+            jar[name] = value
+    music = jar.get("MUSIC_U", "")
+    if not music and "=" not in text:
+        # 只粘贴了值：按 MUSIC_U 处理（登录票据里通常没有分号/换行）
+        music = text.strip('"').strip("'")
+    if not music:
+        raise NeteaseError(
+            "没找到 MUSIC_U：请从 music.163.com 的 Cookie 里连名字一起复制", status=400
+        )
+    if len(music) < 8:
+        raise NeteaseError("MUSIC_U 看起来不完整，重新复制一次", status=400)
+    cookie = f"MUSIC_U={music}"
+    csrf = jar.get("__CSRF", "")
+    if csrf:
+        cookie += f"; __csrf={csrf}"
+    return cookie
+
+
+def save_cookie_text(db, raw: str) -> dict:
+    """直接填写 Cookie：整理 → 拿账号信息验证 → 加密落库。
+
+    验证失败不落库，避免一张失效的 Cookie 把本来能用的登录态覆盖掉。
+    """
+    cookie = normalize_cookie(raw)
+    try:
+        profile = fetch_profile(cookie)
+    except NeteaseError as exc:
+        raise NeteaseError(f"验证失败：{exc.message}", status=exc.status or 400) from None
+    save_cookie(db, cookie, profile)
+    return profile
+
+
 def save_cookie(db, cookie: str, profile: dict | None = None) -> None:
     cookie = (cookie or "").strip()
     if not cookie:
@@ -322,7 +378,7 @@ def current_cookie() -> str:
 def fetch_profile(cookie: str) -> dict:
     body, _ = _request("/api/nuser/account/get", cookie)
     if body.get("code") != 200:
-        raise NeteaseError("Cookie 已失效，请重新扫码登录")
+        raise NeteaseError("Cookie 已失效，请重新扫码或直接填写新的 Cookie")
     profile = body.get("profile") or {}
     return {
         "userId": profile.get("userId") or 0,

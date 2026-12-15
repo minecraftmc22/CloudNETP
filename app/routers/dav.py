@@ -122,6 +122,14 @@ def _unauthorized(message: str = "需要登录") -> HTTPException:
 def _guard(username: str, request: Request) -> None:
     key = f"{client_ip(request)}|{username.lower()}"
     now = time.time()
+    # 失败计数按「IP + 用户名」存：WebDAV 客户端会拿错密码反复撞，
+    # 表大了先扫一遍，把窗口外的旧键丢掉
+    if len(_failures) > 2000:
+        for stale, stamps in list(_failures.items()):
+            while stamps and now - stamps[0] > _FAIL_WINDOW:
+                stamps.popleft()
+            if not stamps:
+                _failures.pop(stale, None)
     queue = _failures[key]
     while queue and now - queue[0] > _FAIL_WINDOW:
         queue.popleft()

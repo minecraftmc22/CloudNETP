@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from .. import appeal_attach_service as attach_svc
 from .. import ban_service
 from .. import notice_service
+from .. import session_service
 from .. import settings_store
 from .. import share_service, storage
 from ..config import settings
@@ -68,6 +69,13 @@ def _from_session(request: Request, db: Session) -> User | None:
     user = db.get(User, int(payload.get("u", 0)))
     if user is None or int(payload.get("v", 0)) != user.token_version:
         return None
+    # 和 get_current_user 一致：token 里带 sid 的，会话被撤销（设备管理里下线、
+    # 退出登录）后这张 cookie 也不能再用来提交申诉 / 传附件。
+    sid = payload.get("s")
+    if sid:
+        row = session_service.find_by_sid(db, str(sid))
+        if row is None or row.user_id != user.id or row.revoked_at is not None:
+            return None
     return user
 
 

@@ -129,6 +129,7 @@ def main() -> None:
         raise SystemExit("服务没起来")
 
     # 管理员账号（库已由 lifespan 建好）
+    # 网易云凭据属于高危配置（0.6.51 起只给超级管理员），这里要建超管
     Factory = db_failover.current_sessionmaker()
     with Factory() as db:
         user = User(
@@ -136,6 +137,7 @@ def main() -> None:
             password_hash=hash_password("Cloud@2026"),
             display_name="樱花",
             role=1,
+            is_super=True,
             quota_bytes=1024**3,
             token_version=1,
             created_at=datetime.utcnow(),
@@ -262,6 +264,40 @@ def main() -> None:
                 timeout=15000,
             )
             check("退出后回到未连接", "未连接" in page.inner_text("[data-card='netease']"))
+
+            # 直接填写 Cookie（扫码之外的入口）
+            page.locator("[data-card='netease'] [data-ng-cookie-box] summary").click()
+            page.wait_for_selector("[data-ng-cookie]", timeout=8000)
+            page.fill("[data-ng-cookie]", "MUSIC_U=manual-token-xyz; __csrf=manual")
+            page.click("[data-ng-act='save-cookie']")
+            page.wait_for_function(
+                "() => document.querySelector(\"[data-card='netease']\")?.innerText.includes('已连接')",
+                timeout=15000,
+            )
+            check("填写 Cookie 后连上", "已连接" in page.inner_text("[data-card='netease']"))
+            check("保存后输入框清空", page.input_value("[data-ng-cookie]") == "")
+            joined_manual = "\n".join(responses)
+            check(
+                "填写接口回包不含 Cookie",
+                "manual-token-xyz" not in joined_manual and "MUSIC_U" not in joined_manual,
+                f"{len(responses)} 个响应",
+            )
+            logs_cookie = page.request.get(f"{base}/api/admin/logs?action=admin_netease_login")
+            check(
+                "填写也记登录审计",
+                (logs_cookie.json().get("total") or 0) >= 1,
+                logs_cookie.json().get("total"),
+            )
+            page.locator("[data-card='netease']").screenshot(path=str(_TMP / "netease_cookie.png"))
+
+            # 再退出一次：后面的英文检查要看到「未连接」
+            page.click("[data-ng-act='logout']")
+            page.wait_for_selector(".dialog", timeout=8000)
+            page.click(".dialog [data-act='ok']")
+            page.wait_for_function(
+                "() => document.querySelector(\"[data-card='netease']\")?.innerText.includes('未连接')",
+                timeout=15000,
+            )
 
             # 英文界面：卡片文案要全部翻过去
             page.evaluate(

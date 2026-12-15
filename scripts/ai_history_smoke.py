@@ -34,6 +34,11 @@ from app.schemas import AiConfigIn, AiHistoryIn, AiMemoriesIn, AiMemoryItemIn  #
 
 ensure_schema(engine)
 
+# 假上游跑在本机：默认放行「用户自填地址必须是公网」的守卫，
+# 守卫本身在 [5b] 换回真实实现单独验证。
+_REAL_BASE_ALLOWED = ai.base_url_allowed
+ai.base_url_allowed = lambda _url: True
+
 with SessionLocal() as _db:
     _u = User(username="smoke", password_hash="x", display_name="Smoke", quota_bytes=1 << 30, used_bytes=0)
     _other = User(username="other", password_hash="x", display_name="Other", quota_bytes=1 << 30, used_bytes=0)
@@ -330,6 +335,26 @@ with SessionLocal() as db:
         check("memory 关闭后提炼 403", exc.status_code == 403)
     ai.save_config(db, USER_ID, {"memory": True})
 
+    print("[5b] 提炼记忆：用户自填内网地址被拒（SSRF）")
+    # 假上游在本机，前面用 lambda 放行；这里换回真实实现，确认路由自己会拦
+    ai.base_url_allowed = _REAL_BASE_ALLOWED
+    try:
+        ai_router.generate_memories(
+            SimpleNamespace(
+                messages=[SimpleNamespace(role="user", content="帮我记住这件事", images=[])],
+                lang=None,
+            ),
+            fake_request,
+            db,
+            db_user,
+        )
+        check("内网地址提炼被拒", False)
+    except HTTPException as exc:
+        check("内网地址提炼被拒", exc.status_code == 400, str(exc.status_code))
+        check("提示换公网地址", "公网" in str(exc.detail), str(exc.detail))
+    finally:
+        ai.base_url_allowed = lambda _url: True
+
     # ---------------- ask_user 问答工具 ----------------
     print("[6] ask_user 问答工具")
     Handler.mode = "ask"
@@ -361,6 +386,7 @@ with SessionLocal() as db:
     text = "".join(p.get("text", "") for e, p in events if e == "delta")
     check("用户点选后正常续聊", text == "好，这就开始。", text)
 
+    ai.base_url_allowed = _REAL_BASE_ALLOWED
     server.shutdown()
 
 print(f"\n通过 {PASS} 项，失败 {FAIL} 项")

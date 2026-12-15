@@ -53,6 +53,19 @@ def _sse(event: str, payload: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _guard_user_base(cfg: dict, source: str) -> None:
+    """用户自填的 AI 地址在真正发请求前统一再查一次。
+
+    修复前存下的内网 / 本机地址仍可能留在配置里，光靠「保存时校验」不够；
+    对话、生成记忆、取色这些会打上游的入口都要过这一道。
+    """
+    if source == "user" and not ai.base_url_allowed(cfg.get("baseUrl") or ""):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "接口地址不能是本机、内网或无法解析的主机，请在对话设置里换一个公网地址",
+        )
+
+
 @router.get("/config")
 def get_config(db: DbSession, user: CurrentUser) -> dict:
     cfg = ai.public_config(db, user.id)
@@ -155,12 +168,8 @@ def chat(
             status.HTTP_400_BAD_REQUEST,
             "还没配置 AI 接口，去「设置 → 看板娘 → 对话设置」填一下地址和密钥",
         )
-    if source == "user" and not ai.base_url_allowed(cfg["baseUrl"]):
-        # 兼容修复前存下的内网地址：不拦保存也要在这里拦住，不能继续当 SSRF 跳板
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "接口地址不能是本机、内网或无法解析的主机，请在对话设置里换一个公网地址",
-        )
+    # 兼容修复前存下的内网地址：不拦保存也要在这里拦住，不能继续当 SSRF 跳板
+    _guard_user_base(cfg, source)
     if not cfg["model"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "还没选择模型，先在对话设置里选一个")
 
@@ -331,6 +340,7 @@ def generate_memories(
     if not user_cfg.get("memory", True):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "设置里已关闭「长期记忆」")
     cfg, source = ai.effective_config(db, user.id)
+    _guard_user_base(cfg, source)
     if not (cfg["baseUrl"] and cfg["key"] and cfg["model"]):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "还没配置 AI 接口，提炼不了")
     messages = [m.model_dump() for m in payload.messages if (m.content or "").strip()]
@@ -368,6 +378,7 @@ def pick_accent(
     if not ai_defaults.ai_enabled():
         raise HTTPException(status.HTTP_403_FORBIDDEN, "管理员已关闭 AI 功能")
     cfg, source = ai.effective_config(db, user.id)
+    _guard_user_base(cfg, source)
     if source == "none" or not (cfg["baseUrl"] and cfg["key"] and cfg["model"]):
         raise HTTPException(status.HTTP_409_CONFLICT, "还没填写 AI 配置，暂不可用哦~")
     if not payload.image.strip():

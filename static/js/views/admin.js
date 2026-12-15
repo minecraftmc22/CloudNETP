@@ -304,13 +304,13 @@ function neteaseCardMarkup(account) {
   const sourceText =
     account.source === "admin"
       ? account.updatedAt
-        ? t("Cookie 由后台扫码登录保存（服务端加密），{when}更新", {
+        ? t("Cookie 已由后台保存（服务端加密），{when}更新", {
             when: formatTime(account.updatedAt),
           })
-        : t("Cookie 由后台扫码登录保存（服务端加密）")
+        : t("Cookie 已由后台保存（服务端加密）")
       : account.source === "env"
         ? t("正在使用配置文件 .env 里的 NETEASE_COOKIE")
-        : t("还没连接：扫码登录后可以解锁逐字歌词与翻译");
+        : t("还没连接：扫码登录或直接填写 Cookie 后可以解锁逐字歌词与翻译");
 
   const avatar = account.avatarUrl
     ? avatarMarkup({
@@ -365,6 +365,23 @@ function neteaseCardMarkup(account) {
       </div>
       <button class="btn btn--accent" type="button" data-ng-act="login">${t("扫码登录")}</button>
     </div>
+
+    <details class="ng-cookie" data-ng-cookie-box>
+      <summary>${t("直接填写 Cookie")}</summary>
+      <div class="ng-cookie__body">
+        <p class="ng-cookie__hint">${t(
+          "在浏览器登录 music.163.com 后，打开开发者工具 → 网络 → 任意请求，复制 Cookie 请求头粘贴到这里；保存前会先验证，失败不会覆盖现有登录态。"
+        )}</p>
+        <span class="textbox textbox--area">
+          <textarea data-ng-cookie rows="3" maxlength="4000"
+            placeholder="MUSIC_U=...; __csrf=..."></textarea>
+        </span>
+        <div class="ng-cookie__foot">
+          <span class="admin-count" data-ng-cookie-status></span>
+          <button class="btn btn--accent" type="button" data-ng-act="save-cookie">${t("验证并保存")}</button>
+        </div>
+      </div>
+    </details>
     ${logoutRow}
 
     <div class="ng-qr" data-ng-qr hidden>
@@ -3744,6 +3761,34 @@ export function renderAdmin(root, { tab } = {}) {
       });
 
       card.querySelector('[data-ng-act="cancel"]')?.addEventListener("click", stopQr);
+
+      const cookieBox = card.querySelector("[data-ng-cookie]");
+      const cookieStatus = card.querySelector("[data-ng-cookie-status]");
+      card
+        .querySelector('[data-ng-act="save-cookie"]')
+        ?.addEventListener("click", async (event) => {
+          const button = event.currentTarget;
+          const value = (cookieBox?.value || "").trim();
+          if (!value) {
+            Toast.warn(t("先粘贴 Cookie 再保存"));
+            cookieBox?.focus();
+            return;
+          }
+          button.disabled = true;
+          if (cookieStatus) cookieStatus.textContent = t("正在验证…");
+          try {
+            const data = await api.put("/api/admin/netease/cookie", { cookie: value });
+            if (cookieBox) cookieBox.value = "";
+            Toast.success(t("网易云已连接"));
+            paintNeteaseCard(data.account);
+          } catch (err) {
+            if (cookieStatus) cookieStatus.textContent = err.message || t("保存失败");
+            Toast.error(err.message || t("保存失败"));
+          } finally {
+            // 卡片保存成功后会被重绘，旧节点已经不在文档里，这里只是兜住失败路径
+            if (document.contains(button)) button.disabled = false;
+          }
+        });
 
       card.querySelector('[data-ng-act="logout"]')?.addEventListener("click", async () => {
         const ok = await Dialog.confirm({

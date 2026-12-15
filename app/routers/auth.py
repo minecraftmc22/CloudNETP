@@ -91,9 +91,24 @@ def _rate_key(request: Request, account: str) -> str:
     return f"{client_ip(request)}|{account.strip().lower()}"
 
 
+_FAIL_PRUNE_AT = 2000
+
+
+def _prune_failures(now: float) -> None:
+    """失败计数按「IP + 账号」存：换账号撞库时旧键不清会一直长，表大了就扫一遍。"""
+    if len(_failures) <= _FAIL_PRUNE_AT:
+        return
+    for key, q in list(_failures.items()):
+        while q and now - q[0] > _FAIL_WINDOW:
+            q.popleft()
+        if not q:
+            _failures.pop(key, None)
+
+
 def _recent_failures(key: str) -> int:
     """清掉窗口外的记录后，返回窗口内的失败次数。"""
     now = time.time()
+    _prune_failures(now)
     q = _failures[key]
     while q and now - q[0] > _FAIL_WINDOW:
         q.popleft()

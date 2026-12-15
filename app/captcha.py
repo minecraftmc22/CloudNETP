@@ -48,6 +48,17 @@ def _purge(now: float) -> None:
         ordered = sorted(_codes.items(), key=lambda kv: kv[1].expires_at)
         for key, _ in ordered[: len(_codes) - MAX_ENTRIES]:
             _codes.pop(key, None)
+    # 签发限流表按 IP 存，换了 IP 的旧键不清理会跟着进程一直长
+    for ip, stamps in list(_issue_log.items()):
+        alive = [t for t in stamps if now - t < ISSUE_WINDOW_SECONDS]
+        if alive:
+            _issue_log[ip] = alive
+        else:
+            _issue_log.pop(ip, None)
+    if len(_issue_log) > MAX_ENTRIES:
+        ordered = sorted(_issue_log.items(), key=lambda kv: kv[1][-1] if kv[1] else 0)
+        for ip, _ in ordered[: len(_issue_log) - MAX_ENTRIES]:
+            _issue_log.pop(ip, None)
 
 
 # 5×7 点阵字形。用点阵而不是 <text> 是刻意的：

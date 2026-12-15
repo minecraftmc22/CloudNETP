@@ -1293,10 +1293,64 @@
   margin-top: 2px;
 }
 
+/* 网易云：直接填写 Cookie（扫码之外的入口） */
+.ng-cookie {
+  margin: 0 18px 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--stroke-hair);
+  background: var(--fill-subtle);
+}
+.ng-cookie > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text-1);
+  list-style: none;
+}
+.ng-cookie > summary::-webkit-details-marker {
+  display: none;
+}
+.ng-cookie > summary::before {
+  content: "B8";
+  color: var(--text-3);
+  transition: transform var(--dur-fast) var(--ease-fluent);
+}
+.ng-cookie[open] > summary::before {
+  transform: rotate(90deg);
+}
+.ng-cookie__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ng-cookie__hint {
+  margin: 0;
+  font-size: calc(12px * var(--font-scale));
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.ng-cookie__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.ng-cookie .textbox--area textarea {
+  min-height: 64px;
+}
+
 @media (max-width: 560px) {
   .ng-qr {
     flex-direction: column;
     align-items: flex-start;
+    margin: 0 var(--sp-3) 12px;
+  }
+  .ng-cookie {
     margin: 0 var(--sp-3) 12px;
   }
   .ng-qr__img {

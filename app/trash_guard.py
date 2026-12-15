@@ -42,6 +42,13 @@ def _purge_expired(now: float) -> None:
     for user_id, item in list(_codes.items()):
         if item.expires_at <= now:
             _codes.pop(user_id, None)
+    # 签发限流按用户存，久不申请的用户键也要清掉，别只增不删
+    for user_id, stamps in list(_issue_log.items()):
+        alive = [t for t in stamps if now - t < ISSUE_WINDOW_SECONDS]
+        if alive:
+            _issue_log[user_id] = alive
+        else:
+            _issue_log.pop(user_id, None)
 
 
 def issue(user_id: int) -> Challenge:

@@ -252,6 +252,10 @@ def _now() -> float:
 
 def acquire_lock(user_id: int, segments: list[str], ttl: int = LOCK_TTL) -> str:
     key = _lock_key(user_id, segments)
+    # 锁表按「用户 + 路径」存：客户端不给 UNLOCK 时会留下过期项，
+    # 表大了先清一遍，别只增不删
+    if len(_locks) > 2000:
+        purge_expired_locks()
     existing = _locks.get(key)
     if existing and existing[1] > _now():
         # 已持有：续期，返回同一个 token（Windows 的 LOCK 刷新走这条）

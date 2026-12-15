@@ -260,15 +260,19 @@ def public_download(
     code: str | None = Query(default=None),
     node_id: int | None = Query(default=None, alias="nodeId"),
 ):
-    share = ss.load_share(db, token)
+    # 允许「次数已用完」也进来：同一次下载的后续分段要能接着传，
+    # 真正的新下载由 count_download 的条件 UPDATE 拦住。
+    share = ss.load_share(db, token, allow_exhausted=True)
     fresh = ss.check_access(request, share, code)
     node = ss.node_of(db, share, node_id)
     if node.type != "file" or not node.blob_sha256:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件夹不能直接下载")
 
-    # 浏览器下载通常是一次无 Range 的 GET；Range 请求（视频拖动）不计次
-    if "range" not in request.headers:
-        share.download_count += 1
+    # 不带续传票据的请求（包括 Range: bytes=0- / bytes=1- 这种「整包」）都算一次下载，
+    # 只有带着本节点票据、从中间字节开始的分段才按续传处理。
+    continuation = ss.is_download_continuation(request, share, node)
+    if not continuation:
+        ss.count_download(db, share)
         log_action(
             db,
             "share_download",
@@ -281,6 +285,8 @@ def public_download(
     resp = storage.file_response(
         storage.blob_path(node.blob_sha256), node.name, node.mime, request
     )
+    if not continuation:
+        ss.set_download_cookie(resp, request, share, node)
     if fresh:
         ss.set_access_cookie(resp, share)
     return resp
@@ -447,7 +453,7 @@ def save_share(
     for node in targets:
         if node.type == "file" and node.blob_sha256 and ss.is_blocked(db, node.blob_sha256):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件已被举报确认，禁止转存")
-        if node.type == "folder" and ss.blocked_in_subtree(db, share.user_id, node.id):
+        if node.type == "folder" and ss.subtree_has_blocked(db, share.user_id, node.id):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件夹里有文件已被举报确认，禁止整夹转存")
         # 配额预检：要转存的子树总字节数装得下才动手
         if node.type == "folder":

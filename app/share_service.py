@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import time
@@ -16,7 +17,7 @@ from collections import defaultdict, deque
 from datetime import timedelta
 
 from fastapi import HTTPException, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from . import node_service as ns
@@ -307,7 +308,7 @@ def list_for_user(db: Session, user_id: int, limit: int = 200) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # 公开访问
 # --------------------------------------------------------------------------- #
-def load_share(db: Session, token: str) -> Share:
+def load_share(db: Session, token: str, *, allow_exhausted: bool = False) -> Share:
     share = db.scalars(select(Share).where(Share.token == token)).first()
     if not share:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "分享不存在，链接可能有误")
@@ -315,7 +316,11 @@ def load_share(db: Session, token: str) -> Share:
         raise HTTPException(status.HTTP_410_GONE, "该分享已被取消")
     if share.expires_at and share.expires_at <= utcnow():
         raise HTTPException(status.HTTP_410_GONE, "该分享已过期")
-    if share.max_downloads is not None and share.download_count >= share.max_downloads:
+    if (
+        not allow_exhausted
+        and share.max_downloads is not None
+        and share.download_count >= share.max_downloads
+    ):
         raise HTTPException(status.HTTP_410_GONE, "该分享的下载次数已用完")
     return share
 
@@ -387,6 +392,32 @@ def blocked_in_subtree(db: Session, node: Node) -> list[str]:
     return sorted(tree_shas & blocked)
 
 
+def subtree_has_blocked(db: Session, user_id: int, root_id: int) -> bool:
+    """整夹转存前的拦截：子树里只要有一个被拉黑的文件就拒绝。
+
+    公开列表会剔除被拉黑的文件，但整夹转存直接走 copy_subtree，
+    不查一层就等于绕过了举报审核。
+
+    和 ``blocked_in_subtree(db, node)`` 是两件事：那个给「创建分享」返回哈希
+    列表，这个只回答「整棵树里有没有」。**别用同一个名字**——重名会互相覆盖，
+    ``assert_shareable`` 按两参数调用会直接 TypeError。
+    """
+    ids = ns.subtree_ids(db, user_id, root_id)
+    if not ids:
+        return False
+    hit = db.scalar(
+        select(Node.id)
+        .join(BlockedBlob, BlockedBlob.sha256 == Node.blob_sha256)
+        .where(
+            Node.user_id == user_id,
+            Node.id.in_(ids),
+            Node.type == "file",
+        )
+        .limit(1)
+    )
+    return hit is not None
+
+
 def assert_shareable(db: Session, node: Node) -> None:
     """创建分享前的黑名单拦截（含文件夹子树）。"""
     if blocked_in_subtree(db, node):
@@ -420,33 +451,26 @@ def filter_blocked(db: Session, items: list[dict]) -> list[dict]:
     return [i for i in items if int(i["id"]) not in blocked_nodes]
 
 
-def blocked_in_subtree(db: Session, user_id: int, root_id: int) -> bool:
-    """整夹转存前的拦截：子树里只要有一个被拉黑的文件就拒绝。
-
-    公开列表会剔除被拉黑的文件，但整夹转存直接走 copy_subtree，
-    不查一层就等于绕过了举报审核。
-    """
-    ids = ns.subtree_ids(db, user_id, root_id)
-    if not ids:
-        return False
-    hit = db.scalar(
-        select(Node.id)
-        .join(BlockedBlob, BlockedBlob.sha256 == Node.blob_sha256)
-        .where(
-            Node.user_id == user_id,
-            Node.id.in_(ids),
-            Node.type == "file",
-        )
-        .limit(1)
-    )
-    return hit is not None
-
-
 # --------------------------------------------------------------------------- #
 # 举报限流
 # --------------------------------------------------------------------------- #
+_GUARD_PRUNE_AT = 2000
+
+
+def _prune_guard(bucket, now: float, window: float) -> None:
+    """限流表按 IP 存，换 IP 的旧键不清会跟着进程一直长。只在表变大时才扫。"""
+    if len(bucket) <= _GUARD_PRUNE_AT:
+        return
+    for key, stamps in list(bucket.items()):
+        while stamps and now - stamps[0] > window:
+            stamps.popleft()
+        if not stamps:
+            bucket.pop(key, None)
+
+
 def report_guard(ip: str, token: str) -> None:
     now = time.time()
+    _prune_guard(_report_failures, now, _REPORT_WINDOW)
     key = f"{ip}|{token}"
     q = _report_failures[key]
     while q and now - q[0] > _REPORT_WINDOW:
@@ -488,8 +512,84 @@ def set_access_cookie(response: Response, share: Share) -> None:
     _set_access_cookie(response, share)
 
 
+# --------------------------------------------------------------------------- #
+# 下载计次
+# --------------------------------------------------------------------------- #
+# 一次下载可能被拆成很多段 Range（播放器拖动、下载器多线程、断点续传）。
+# 只给「第一段」计次有漏洞（`Range: bytes=0-` 直接拿整文件），逐段都计次又会把
+# 「限 10 次」在几个分段里烧完。折中：第一段计次并下发一张续传票据，后续带上
+# 这张票据、从中间开始的 Range 视为同一段下载；拿不出票据的一律计次，
+# 所以 `bytes=1-` 这种绕过也只会消耗一次真实额度，不会白拿。
+DL_TICKET_TTL = 2 * 3600
+
+
+def dl_cookie_name(token: str) -> str:
+    return f"cn_dl_{token[:12]}"
+
+
+def _dl_extra(request: Request, share: Share, node: Node) -> str:
+    """票据绑定到分享 + 节点 + 来源 IP + UA，拷给别人也用不了。"""
+    ua = (request.headers.get("user-agent") or "")[:200]
+    digest = hashlib.sha256(ua.encode("utf-8")).hexdigest()[:16]
+    return f"{share.token}|{node.id}|{client_ip(request)}|{digest}"
+
+
+def has_download_ticket(request: Request, share: Share, node: Node) -> bool:
+    raw = request.cookies.get(dl_cookie_name(share.token))
+    return bool(
+        raw and verify_resource("share-dl", share.id, raw, _dl_extra(request, share, node))
+    )
+
+
+def set_download_cookie(
+    response: Response, request: Request, share: Share, node: Node
+) -> None:
+    value = sign_resource(
+        "share-dl", share.id, ttl=DL_TICKET_TTL, extra=_dl_extra(request, share, node)
+    )
+    response.set_cookie(
+        key=dl_cookie_name(share.token),
+        value=value,
+        max_age=DL_TICKET_TTL,
+        httponly=True,
+        samesite="lax",
+        path=f"/api/public/shares/{share.token}",
+    )
+
+
+def is_download_continuation(request: Request, share: Share, node: Node) -> bool:
+    """带着续传票据、不是从头开始的 Range → 同一次下载的后续分段。"""
+    raw = (request.headers.get("range") or "").strip().lower()
+    if not raw.startswith("bytes="):
+        return False
+    start = raw[6:].split(",")[0].split("-", 1)[0].strip()
+    if start.isdigit() and int(start) == 0:
+        return False
+    return has_download_ticket(request, share, node)
+
+
+def count_download(db: Session, share: Share) -> None:
+    """给这次下载记一次；带次数上限时用条件 UPDATE 原子扣，不会被并发绕过。"""
+    if share.max_downloads is not None:
+        result = db.execute(
+            update(Share)
+            .where(Share.id == share.id, Share.download_count < Share.max_downloads)
+            .values(download_count=Share.download_count + 1)
+        )
+        if not result.rowcount:
+            db.rollback()
+            raise HTTPException(status.HTTP_410_GONE, "该分享的下载次数已用完")
+    else:
+        db.execute(
+            update(Share)
+            .where(Share.id == share.id)
+            .values(download_count=Share.download_count + 1)
+        )
+
+
 def _guard(key: str) -> None:
     now = time.time()
+    _prune_guard(_unlock_failures, now, _UNLOCK_WINDOW)
     q = _unlock_failures[key]
     while q and now - q[0] > _UNLOCK_WINDOW:
         q.popleft()

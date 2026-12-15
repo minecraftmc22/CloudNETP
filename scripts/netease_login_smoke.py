@@ -181,6 +181,48 @@ try:
     check("库里没有明文 token", "smoke-token-123456" not in stored, stored[:24])
     check("取歌词用内存里的 Cookie", ng.current_cookie() == cookie, ng.current_cookie())
 
+    print("\nB2. 直接填写 Cookie")
+    ng.clear_cookie(db)
+    check("空内容被拒", _err_code(ng.save_cookie_text, db, "") == 400)
+    check(
+        "没有 MUSIC_U 被拒",
+        _err_code(ng.save_cookie_text, db, "os=pc; appver=2.10.13") == 400,
+    )
+    check(
+        "只贴值按 MUSIC_U 处理",
+        ng.normalize_cookie("smoke-token-123456") == "MUSIC_U=smoke-token-123456",
+        ng.normalize_cookie("smoke-token-123456"),
+    )
+    pasted = "MUSIC_U=smoke-token-123456; __csrf=csrf-abc; os=pc; NMTID=drop-me"
+    check(
+        "完整请求头只留两项",
+        ng.normalize_cookie(pasted) == "MUSIC_U=smoke-token-123456; __csrf=csrf-abc",
+        ng.normalize_cookie(pasted),
+    )
+    profile_direct = ng.save_cookie_text(db, pasted)
+    check("填写后验证通过", profile_direct.get("nickname") == "半仙", profile_direct)
+    check(
+        "填写后立刻生效",
+        ng.current_cookie() == "MUSIC_U=smoke-token-123456; __csrf=csrf-abc",
+        ng.current_cookie(),
+    )
+    check(
+        "填写也加密落库",
+        get_value(db, ng.STORE_COOKIE).startswith("enc:"),
+        get_value(db, ng.STORE_COOKIE)[:12],
+    )
+    before_store = get_value(db, ng.STORE_COOKIE)
+    check(
+        "失效 Cookie 验证被拒",
+        _err_code(ng.save_cookie_text, db, "MUSIC_U=expired-token-999") == 400,
+    )
+    check("验证失败不覆盖原 Cookie", get_value(db, ng.STORE_COOKIE) == before_store)
+    check(
+        "失败后仍用原 Cookie",
+        ng.current_cookie().startswith("MUSIC_U=smoke-token-123456"),
+        ng.current_cookie(),
+    )
+
     print("\nC. 状态（不能泄露 Cookie）")
     st = ng.status(db)
     payload = json.dumps(st, ensure_ascii=False)

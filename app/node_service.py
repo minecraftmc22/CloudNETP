@@ -816,7 +816,11 @@ def trash_list(db: Session, user_id: int, limit: int = 500, *, is_admin: bool = 
 
 
 def purge_expired(db: Session, days: int) -> int:
-    """清理超过保留期的回收站条目。"""
+    """清理超过保留期的回收站条目。
+
+    物理删除后必须按 node 表重算一次 used_bytes：这里不走用户手动删除的路径，
+    少了这一步，超期清理掉的几百 MB 会一直算在配额里（文件没了却传不进新文件）。
+    """
     if days <= 0:
         return 0
     from datetime import timedelta
@@ -826,6 +830,7 @@ def purge_expired(db: Session, days: int) -> int:
         select(Node).where(Node.deleted_at.is_not(None), Node.deleted_at < cutoff).limit(500)
     ).all()
     removed = 0
+    touched: set[int] = set()
     for node in rows:
         # 父节点也在回收站里的交给父的 purge 递归带走，否则同一个文件被数两遍
         parent = db.get(Node, node.parent_id) if node.parent_id else None
@@ -835,6 +840,11 @@ def purge_expired(db: Session, days: int) -> int:
         if not user:
             continue
         removed += purge_node(db, user, node)
+        touched.add(user.id)
+    for user_id in touched:
+        owner = db.get(User, user_id)
+        if owner is not None:
+            recalc_usage(db, owner)
     return removed
 
 

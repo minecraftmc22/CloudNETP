@@ -57,6 +57,7 @@ from ..schemas import (
     AdminLyricsTestIn,
     AdminSettingsIn,
     AdminUserPatchIn,
+    NeteaseCookieIn,
 )
 from ..security import check_origin, email_problem, hash_password
 from ..settings_store import set_value
@@ -684,6 +685,27 @@ def db_reconnect(payload: AdminDbReconnectIn, request: Request, me: AdminUser) -
 def netease_status(db: DbSession, _: AdminUser) -> dict:
     """当前网易云连接状态。只回昵称/头像/时间，**不回 Cookie**。"""
     return {"account": ng.status(db)}
+
+
+@router.put("/netease/cookie")
+def netease_cookie(
+    payload: NeteaseCookieIn, request: Request, db: DbSession, me: SuperUser
+) -> dict:
+    """直接填写 Cookie（扫码之外的入口）：先验证，再加密保存。"""
+    check_origin(request)
+    try:
+        profile = ng.save_cookie_text(db, payload.cookie)
+    except ng.NeteaseError as exc:
+        raise HTTPException(exc.status or status.HTTP_400_BAD_REQUEST, exc.message) from None
+    log_action(
+        db,
+        "admin_netease_login",
+        me.id,
+        {"nickname": profile.get("nickname", ""), "via": "cookie"},
+        request,
+    )
+    db.commit()
+    return {"account": ng.status(db, verify=False)}
 
 
 @router.post("/netease/qr")

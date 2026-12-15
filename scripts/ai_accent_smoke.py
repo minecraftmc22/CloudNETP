@@ -120,6 +120,10 @@ def configured_cfg(**extra):
 
 
 def main() -> int:
+    # 假上游跑在本机：先放行「用户自填地址必须是公网」的守卫，
+    # 守卫本身在 [12] 换回真实实现单独验证。
+    real_base_allowed = ai.base_url_allowed
+    ai.base_url_allowed = lambda _url: True
     with SessionLocal() as db:
         ai.save_config(
             db,
@@ -280,6 +284,23 @@ def main() -> int:
             check("空图 → 400", False)
         except HTTPException as exc:
             check("空图 → 400", exc.status_code == 400, str(exc.status_code))
+
+        print("[12] 路由：用户自填内网地址被拒（SSRF）")
+        # 前面用 lambda 放行了本机假上游；这里换回真实实现，确认路由自己会拦
+        ai.base_url_allowed = real_base_allowed
+        try:
+            ai_router.pick_accent(
+                AiAccentIn.model_validate({"mode": "solid", "image": small}),
+                fake_request(),
+                db,
+                user,
+            )
+            check("内网地址取色被拒", False)
+        except HTTPException as exc:
+            check("内网地址取色被拒", exc.status_code == 400, str(exc.status_code))
+            check("提示换公网地址", "公网" in str(exc.detail), str(exc.detail))
+        finally:
+            ai.base_url_allowed = real_base_allowed
 
     SERVER.shutdown()
     print(f"\n结果：{PASS} 通过，{FAIL} 失败")

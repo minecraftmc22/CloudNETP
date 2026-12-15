@@ -372,19 +372,23 @@ LYRICS_API_COOKIE=session=xxxxx
 接口：`GET /api/lyrics/providers`（可用来源与默认项）、`GET /api/lyrics/search?q=&provider=`、
 `GET /api/lyrics?songId=&provider=`。
 
-### 网易云：后台上扫码登录（不用手抄 Cookie）
+### 网易云：后台上扫码登录或直接填写 Cookie
 
-管理后台 → **系统设置 → 网易云歌词 → 扫码登录**，用网易云音乐 App 扫一下并确认，服务端会自己把
-`MUSIC_U` / `__csrf` 取回来，加密存进 `system_settings`。之后取歌词直接用它，无需重启。
+管理后台 → **系统设置 → 网易云歌词**：可以点「扫码登录」用网易云音乐 App 扫一下并确认，服务端会自己把
+`MUSIC_U` / `__csrf` 取回来，加密存进 `system_settings`；也可以在「直接填写 Cookie」里粘贴浏览器里的
+Cookie（完整请求头、`MUSIC_U=...` 一项或只贴值都认），服务端会先拿账号信息验证，通过了才保存。
+之后取歌词直接用它，无需重启。
 
-- **Cookie 不进浏览器**：所有接口（状态/二维码/轮询）只回「是否已连接 + 昵称/头像/更新时间」，
+- **Cookie 不进浏览器**：所有接口（状态/二维码/轮询/填写）只回「是否已连接 + 昵称/头像/更新时间」，
   任何响应都不含 Cookie 原文或名字；前端也拿不到，歌词请求全部由后端代发。
+- **验证失败不覆盖**：手动填写的 Cookie 验证不过（失效 / 不是登录态 / 连不上网易云）会直接报错，
+  原来能用的登录态保持不变。
 - **优先级**：后台上登录的 > `.env` 的 `NETEASE_COOKIE`。两者都有时用后台的；点「退出登录」只清后台那份，
   会自动回退到 `.env`（卡片上会写明当前用的是哪一个）。
 - **登录态**：`system_settings.netease_cookie`（Fernet 加密，密钥由 `SECRET_KEY` 派生）、
-  `netease_cookie_at`、`netease_profile`。`SECRET_KEY` 变了就要重新扫码。
+  `netease_cookie_at`、`netease_profile`。`SECRET_KEY` 变了就要重新扫码或重新填写。
 - **二维码**：服务端用 `qrcode` 画成 SVG，有效期 3 分钟；过期/失效会提示重新获取。
-- 登录与退出都记审计（`admin_netease_login` / `admin_netease_logout`）。
+- 登录与退出都记审计（`admin_netease_login` / `admin_netease_logout`，手动填写的记录里带 `via=cookie`）。
 
 ## 数据库（主库 / 次库）
 

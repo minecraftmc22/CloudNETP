@@ -1040,6 +1040,23 @@ def _file_snapshot(db: Session, me: User, node_ids: list[int]) -> dict[str, Any]
     return {"nodes": items, "count": len(items), "size": total}
 
 
+def _mute_error(member: "ChatMember | None") -> HTTPException | None:
+    """群成员被禁言时给出剩余时间；没禁言 / 已到期返回 None。"""
+    if member is None or not member.mute_until:
+        return None
+    left = (member.mute_until - utcnow()).total_seconds()
+    if left <= 0:
+        return None
+    mins = int(left // 60) + 1
+    if mins >= 1440:
+        span = f"{mins // 1440} 天"
+    elif mins >= 60:
+        span = f"{mins // 60} 小时"
+    else:
+        span = f"{mins} 分钟"
+    return HTTPException(status.HTTP_403_FORBIDDEN, f"你已被禁言，还有 {span}")
+
+
 def send_message(
     db: Session,
     me: User,
@@ -1068,17 +1085,10 @@ def send_message(
             raise HTTPException(status.HTTP_403_FORBIDDEN, "对方拒收了你的消息")
 
     # 禁言：到期时间已过就当作没禁言，不需要谁去解
-    if conv.kind == "group" and member is not None and member.mute_until:
-        left = (member.mute_until - utcnow()).total_seconds()
-        if left > 0:
-            mins = int(left // 60) + 1
-            if mins >= 1440:
-                span = f"{mins // 1440} 天"
-            elif mins >= 60:
-                span = f"{mins // 60} 小时"
-            else:
-                span = f"{mins} 分钟"
-            raise HTTPException(status.HTTP_403_FORBIDDEN, f"你已被禁言，还有 {span}")
+    if conv.kind == "group":
+        denied = _mute_error(member)
+        if denied:
+            raise denied
 
     kind = (kind or "text").strip()
     text = ""
@@ -1285,7 +1295,12 @@ def forward(db: Session, me: User, message_id: int, conversation_ids: list[int])
 
     created: list[int] = []
     for conv_id in targets:
-        conv, _ = require_member(db, conv_id, me)
+        conv, member = require_member(db, conv_id, me)
+        # 转发也是一条新消息：禁言的人不能靠转发绕过去刷屏
+        if conv.kind == "group":
+            denied = _mute_error(member)
+            if denied:
+                raise denied
         if conv.kind == "direct":
             rows = members_of(db, conv.id)
             peer_id = next((r.user_id for r in rows if r.user_id != me.id), None)
