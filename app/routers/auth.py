@@ -590,13 +590,18 @@ _2FA_MAX_TRIES = 5
 _2fa_lock = threading.Lock()
 _2fa_used: dict[str, float] = {}   # nonce → 失效时间，防同一张票据被重放
 _2fa_tries: dict[str, int] = {}    # nonce → 已失败次数
+_2fa_tries_exp: dict[str, float] = {}  # nonce → 失败计数最晚保留到何时
 
 
 def _purge_2fa(now: float) -> None:
-    for store in (_2fa_used,):
+    for store in (_2fa_used, _2fa_tries_exp):
         for key, exp in list(store.items()):
             if exp <= now:
                 store.pop(key, None)
+    # 没有过期记录的失败计数属于历史遗留 / 异常路径，一并清掉，别让它无限长
+    for key in list(_2fa_tries):
+        if key not in _2fa_tries_exp:
+            _2fa_tries.pop(key, None)
 
 
 def _pending_user(payload_ticket: str, db: Session) -> tuple[User, str]:
@@ -627,6 +632,7 @@ def _burn_nonce(nonce: str) -> None:
     with _2fa_lock:
         _2fa_used[nonce] = time.time() + 900
         _2fa_tries.pop(nonce, None)
+        _2fa_tries_exp.pop(nonce, None)
 
 
 def _fail_nonce(nonce: str) -> int:
@@ -634,6 +640,9 @@ def _fail_nonce(nonce: str) -> int:
     with _2fa_lock:
         count = _2fa_tries.get(nonce, 0) + 1
         _2fa_tries[nonce] = count
+        if count == 1:
+            # pending 票据寿命 600s，这里给 900s 上限；到期由 _purge_2fa 统一清掉
+            _2fa_tries_exp[nonce] = time.time() + 900
         return max(_2FA_MAX_TRIES - count, 0)
 
 

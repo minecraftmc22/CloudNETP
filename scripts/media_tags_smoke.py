@@ -494,5 +494,26 @@ if sample_dir and Path(sample_dir).is_dir():
             check(f"{path.name} 解析", False, str(exc))
 
 print()
+print("[X] 截断的 Xing 头不崩")
+data = bytearray(65536)
+data[65511:65515] = bytes([0xFF, 0xFB, 0x90, 0xC0])  # MPEG1 L3 / 44.1kHz / mono
+data[65532:65536] = b"Xing"  # 正好贴到 64 KiB 窗口末尾，后面没有 flags
+crafted = _TMP / "truncated-xing.mp3"
+crafted.write_bytes(data)
+try:
+    info = media_tags.parse(crafted)
+    check("截断 Xing 按无标签/无 VBR 处理", info is not None, info.container)
+except media_tags.MediaTagError as exc:
+    check("截断 Xing 抛可捕获的 MediaTagError", True, exc)
+except Exception as exc:  # noqa: BLE001 - 这里就是要证明它不再是未捕获异常
+    check("截断 Xing 不再抛 struct.error", False, f"{type(exc).__name__}: {exc}")
+
+try:
+    media_tags._u32be(b"abc", 2)
+    check("整数读取有边界守卫", False)
+except media_tags.MediaTagError:
+    check("整数读取有边界守卫", True)
+
+print()
 print(f"通过 {PASS} / {PASS + FAIL}")
 sys.exit(1 if FAIL else 0)

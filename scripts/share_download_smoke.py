@@ -47,7 +47,15 @@ from sqlalchemy import select  # noqa: E402
 from app import node_service as ns, storage  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, engine, ensure_schema  # noqa: E402
-from app.models import BlockedBlob, Node, Share, User, utcnow  # noqa: E402
+from app.models import (  # noqa: E402
+    BlockedBlob,
+    Node,
+    QuickPickupItem,
+    QuickTransfer,
+    Share,
+    User,
+    utcnow,
+)
 from app.security import create_token, hash_password  # noqa: E402
 
 PASS = FAIL = 0
@@ -55,6 +63,7 @@ BASE = ""
 COOKIE = ""
 FILE_ID = 0
 FOLDER_ID = 0
+EXTRA_ID = 0
 PAYLOAD = b"share-download-smoke-body-" * 64
 
 
@@ -152,10 +161,13 @@ def download(token: str, *, range_header: str = "", cookie: str = ""):
 
 
 def seed() -> None:
-    global COOKIE, FILE_ID, FOLDER_ID
+    global COOKIE, FILE_ID, FOLDER_ID, EXTRA_ID
     ensure_schema(engine)
     digest = hashlib.sha256(PAYLOAD).hexdigest()
     storage.ensure_blob_dirs(digest).write_bytes(PAYLOAD)
+    extra = b"share-download-smoke-extra-" * 40
+    extra_sha = hashlib.sha256(extra).hexdigest()
+    storage.ensure_blob_dirs(extra_sha).write_bytes(extra)
     bad = b"blocked-content-" * 32
     bad_sha = hashlib.sha256(bad).hexdigest()
     storage.ensure_blob_dirs(bad_sha).write_bytes(bad)
@@ -173,6 +185,9 @@ def seed() -> None:
         file_node = ns.create_file(
             db, user, None, "demo.bin", digest, len(PAYLOAD), "application/octet-stream"
         )
+        extra_node = ns.create_file(
+            db, user, None, "extra.bin", extra_sha, len(extra), "application/octet-stream"
+        )
         # 干净的文件夹（可以正常分享）与带黑名单文件的文件夹（分享要被拒）分开
         folder = ns.create_folder(db, user, None, "clean-folder")
         ns.create_file(db, user, folder.id, "inner.bin", digest, len(PAYLOAD), "application/octet-stream")
@@ -181,6 +196,7 @@ def seed() -> None:
         db.add(BlockedBlob(sha256=bad_sha, reason="smoke", blocked_by=user.id))
         db.commit()
         FILE_ID, FOLDER_ID = file_node.id, folder.id
+        EXTRA_ID = extra_node.id
         COOKIE = f"{settings.COOKIE_NAME}={create_token(user.id, user.token_version)}"
 
 
@@ -316,6 +332,49 @@ def main() -> int:
         check("新取件码第一次下载 200", code == 200, code)
         code, _h, _b, _r = pickup_dl(range_header="bytes=0-")
         check("第二次换 Range 也被拒 410", code == 410, code)
+
+        print("\n[F2] 多文件取件码：转存要扣每个文件的次数")
+        code, _h, body, _r = http(
+            "/api/quick/pickups",
+            method="POST",
+            body={"nodeIds": [FILE_ID, EXTRA_ID], "days": 7, "maxUses": 1},
+            headers={"Origin": BASE},
+            cookie=COOKIE,
+        )
+        multi = json.loads(body or b"{}").get("pickup") or {}
+        multi_code = multi.get("code", "")
+        saved = 0
+        if code == 200 and multi_code:
+            code2, _h, body2, _r = http(
+                f"/api/quick/pickups/code/{multi_code}/save",
+                method="POST",
+                body={"parentId": None},
+                headers={"Origin": BASE},
+                cookie=COOKIE,
+            )
+            saved = int(json.loads(body2 or b"{}").get("saved") or 0)
+        check("两个文件都转存成功", code == 200 and saved == 2, f"{code} {saved}")
+        with SessionLocal() as db:
+            qt = db.scalars(
+                select(QuickTransfer).where(QuickTransfer.code == multi_code)
+            ).first()
+            rows = (
+                db.scalars(
+                    select(QuickPickupItem).where(QuickPickupItem.quick_id == qt.id)
+                ).all()
+                if qt
+                else []
+            )
+            uses = sorted(int(row.uses) for row in rows)
+        check("每个文件的次数都扣了", uses == [1, 1], uses)
+        code, _h, _b, _r = http(
+            f"/api/quick/pickups/code/{multi_code}/save",
+            method="POST",
+            body={"parentId": None},
+            headers={"Origin": BASE},
+            cookie=COOKIE,
+        )
+        check("次数用完后不能再转存", code == 410, code)
 
         print("\n[G] 模块级函数不重名")
         dups = []

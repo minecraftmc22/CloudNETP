@@ -1233,6 +1233,7 @@ def pickup_save(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "你的空间不够存放这些文件，先清理一下")
 
     created: list[Node] = []
+    consumed: list[Node] = []
     for entry in entries:
         node = entry["node"]
         if not node.blob_sha256:
@@ -1242,9 +1243,12 @@ def pickup_save(
         created.append(
             ns.create_file(db, user, parent_id, node.name, node.blob_sha256, int(node.size or 0), node.mime)
         )
+        consumed.append(node)
     if created:
-        # 转存也算一次取件：max_uses=1 的码不能通过「保存到网盘」无限复用
-        consume_pickup(db, qt, entries[0]["node"])
+        # 转存也算一次取件：每个被转存的文件各自扣一次；
+        # 只扣第一个的话，后面文件的 max_uses 永远用不掉，可以反复领取
+        for node in consumed:
+            consume_pickup(db, qt, node)
     ns.recalc_usage(db, user)
     return created
 

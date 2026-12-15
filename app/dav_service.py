@@ -66,6 +66,8 @@ def child_by_name(db: Session, user_id: int, parent_id: int | None, name: str) -
     stmt = select(Node).where(
         Node.user_id == user_id,
         Node.deleted_at.is_(None),
+        # 快传暂存节点不属于「我的文件」：WebDAV 里也不能看到 / 改删
+        Node.quick_owned.is_(False),
         func.lower(Node.name) == name.lower(),
     )
     if parent_id is None:
@@ -110,7 +112,12 @@ def require_collection(db: Session, user_id: int, segments: list[str]) -> Node |
 
 
 def children(db: Session, user_id: int, parent_id: int | None) -> list[Node]:
-    stmt = select(Node).where(Node.user_id == user_id, Node.deleted_at.is_(None))
+    stmt = select(Node).where(
+        Node.user_id == user_id,
+        Node.deleted_at.is_(None),
+        # 快传暂存节点不属于「我的文件」：WebDAV 目录列表里也不显示
+        Node.quick_owned.is_(False),
+    )
     if parent_id is None:
         stmt = stmt.where(Node.parent_id.is_(None))
     else:

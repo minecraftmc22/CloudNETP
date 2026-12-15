@@ -113,15 +113,28 @@ def _read_at(f, offset: int, size: int) -> bytes:
     return f.read(size)
 
 
+def _need_bytes(b: bytes, off: int, size: int) -> None:
+    """整数读取的边界守卫：截断文件读到一半时抛可捕获的 MediaTagError。
+
+    直接用 struct.unpack_from 越界会抛 struct.error，调用方的
+    ``except (MediaTagError, OSError, ValueError)`` 接不住，最后变成 500。
+    """
+    if off < 0 or size < 0 or off + size > len(b):
+        raise MediaTagError("文件结构不完整，读不到标签")
+
+
 def _u32be(b: bytes, off: int = 0) -> int:
+    _need_bytes(b, off, 4)
     return struct.unpack_from(">I", b, off)[0]
 
 
 def _u64be(b: bytes, off: int = 0) -> int:
+    _need_bytes(b, off, 8)
     return struct.unpack_from(">Q", b, off)[0]
 
 
 def _u32le(b: bytes, off: int = 0) -> int:
+    _need_bytes(b, off, 4)
     return struct.unpack_from("<I", b, off)[0]
 
 
@@ -405,10 +418,11 @@ def _mp3_audio_info(f, info: MediaInfo, audio_start: int, file_size: int) -> Non
     info.tech["采样率"] = f"{frame['sample_rate']} Hz"
     info.tech["声道"] = str(frame["channels"])
 
-    # Xing / Info 头：帧头 + CRC(可选) + 边信息之后，标志位 & 1 表示带总帧数
+    # Xing / Info 头：帧头 + CRC(可选) + 边信息之后，标志位 & 1 表示带总帧数。
+    # 先确认窗口里够 8 字节（Xing 4 + flags 4）再读，贴到窗口末尾时不越界。
     xing_at = pos + 4 + (2 if frame["crc"] else 0) + frame["side_info"]
     vbr_frames = None
-    if window[xing_at : xing_at + 4] in (b"Xing", b"Info"):
+    if xing_at + 8 <= len(window) and window[xing_at : xing_at + 4] in (b"Xing", b"Info"):
         flags = _u32be(window, xing_at + 4)
         if flags & 0x01 and xing_at + 12 <= len(window):
             vbr_frames = _u32be(window, xing_at + 8)

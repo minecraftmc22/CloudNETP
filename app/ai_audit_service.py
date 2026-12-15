@@ -240,20 +240,33 @@ def call_model(cfg: dict, system: str, user: str) -> str:
 
 
 def _extract_response_text(obj: dict, protocol: str) -> str:
-    """从 OpenAI / Anthropic 非流式响应中取出消息正文。"""
+    """从 OpenAI / Anthropic 非流式响应中取出消息正文。
+
+    上游返回的结构不可信：可能是畸形 JSON、``choices`` 里不是对象、
+    甚至最外层不是 dict。这里全部先做类型判断，解析不出来就返回空串，
+    交给上层按「模型没给结论」处理，不能让 AttributeError 冒到 500。
+    """
+    if not isinstance(obj, dict):
+        return ""
     if protocol == "anthropic":
+        blocks = obj.get("content")
         parts = [
-            block.get("text", "")
-            for block in obj.get("content") or []
-            if isinstance(block, dict) and block.get("type") == "text"
+            block.get("text")
+            for block in (blocks if isinstance(blocks, list) else [])
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
         ]
         return "\n".join(parts)
-    choices = obj.get("choices") or []
-    message = (choices[0] or {}).get("message") if choices else {}
+    choices = obj.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices else None
+    message = first.get("message") if isinstance(first, dict) else {}
     content = message.get("content") if isinstance(message, dict) else ""
     if isinstance(content, list):
         return "".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
         )
     return str(content or "")
 

@@ -540,6 +540,18 @@ def main() -> int:
         check("自动处置动作有中文名", audit.describe("ai_audit_auto_apply")["label"] == "AI 自动处置")
         check("安全入口动作有中文名", audit.describe("admin_security_entry")["label"] == "修改后台安全入口")
 
+        print("\n[H2] 畸形上游响应不崩")
+        extract = ai_audit_service._extract_response_text
+        check("choices 里不是对象", extract({"choices": ["oops"]}, "openai") == "")
+        check("choices 不是数组", extract({"choices": {"0": "x"}}, "openai") == "")
+        check("message 不是对象", extract({"choices": [{"message": "x"}]}, "openai") == "")
+        check("最外层不是对象", extract(["x"], "openai") == "")
+        check("anthropic 内容块不是对象", extract({"content": ["x"]}, "anthropic") == "")
+        check(
+            "正常结构仍能取正文",
+            extract({"choices": [{"message": {"content": "ok"}}]}, "openai") == "ok",
+        )
+
     server.shutdown()
     shutil.rmtree(TMP, ignore_errors=True)
     print(f"\n===== {PASS} 通过 / {FAIL} 失败 =====")

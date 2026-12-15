@@ -291,7 +291,11 @@ def _rollback(key: str, dev: str, code: str, sent_at: float, ip_key: str = "") -
 
 
 def verify(scene: str, target: str, code: str) -> tuple[bool, str]:
-    """核验验证码。通过后立即作废。"""
+    """核验验证码。通过后立即作废。
+
+    先比对、后计数：输对不算一次失败；第 MAX_ATTEMPTS 次输错就立即销毁，
+    不给「还能再试一次」的错觉（以前是第 6 次才锁）。
+    """
     now = time.time()
     key = _key(scene, target)
     with _lock:
@@ -302,17 +306,16 @@ def verify(scene: str, target: str, code: str) -> tuple[bool, str]:
             _codes.pop(key, None)
             return False, "验证码已过期，请重新获取"
 
+        if secrets.compare_digest(item.code, (code or "").strip()):
+            _codes.pop(key, None)
+            return True, ""
+
         item.attempts += 1
-        if item.attempts > MAX_ATTEMPTS:
+        if item.attempts >= MAX_ATTEMPTS:
             _codes.pop(key, None)
             return False, "尝试次数过多，请重新获取"
-
-        if not secrets.compare_digest(item.code, (code or "").strip()):
-            left = MAX_ATTEMPTS - item.attempts
-            return False, f"验证码不正确，还可尝试 {max(left, 0)} 次"
-
-        _codes.pop(key, None)
-        return True, ""
+        left = MAX_ATTEMPTS - item.attempts
+        return False, f"验证码不正确，还可尝试 {left} 次"
 
 
 def pending_targets() -> int:
