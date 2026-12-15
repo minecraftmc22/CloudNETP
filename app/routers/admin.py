@@ -12,6 +12,7 @@ from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import admin_service as admin
@@ -59,7 +60,13 @@ from ..schemas import (
     AdminUserPatchIn,
     NeteaseCookieIn,
 )
-from ..security import check_origin, email_problem, hash_password
+from ..security import (
+    check_origin,
+    email_problem,
+    hash_password,
+    normalize_email,
+    username_problem,
+)
 from ..settings_store import set_value
 from ..user_service import log_action
 
@@ -147,6 +154,102 @@ def patch_user(
         )
         changed.append("quota")
 
+    # 修改用户资料：用户名是登录标识，只有超管能动；昵称/简介/邮箱所有管理员都能改
+    profile_fields = (
+        payload.username,
+        payload.display_name,
+        payload.bio,
+        payload.email,
+        payload.email_verified,
+    )
+    if any(value is not None for value in profile_fields):
+        if target.role == 1 and not me.is_super:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "只有超级管理员能修改管理员 / 超管的资料"
+            )
+        touched: list[str] = []
+        if payload.username is not None:
+            if not me.is_super:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能修改用户名")
+            if target.id == me.id:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能在这里修改自己的用户名")
+            name = payload.username.strip()
+            problem = username_problem(name)
+            if problem:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
+            if name.lower() != target.username.lower():
+                other = db.scalar(
+                    select(User.id).where(
+                        func.lower(User.username) == name.lower(), User.id != target.id
+                    )
+                )
+                if other:
+                    raise HTTPException(status.HTTP_409_CONFLICT, "这个用户名已被占用")
+                target.username = name
+                # 用户名参与 WebDAV Digest 的 HA1 计算；没有明文密码，只能置空，
+                # 让用户下次网页登录时自动补齐。旧会话也全部失效。
+                target.dav_ha1 = None
+                target.token_version += 1
+                session_service.revoke_all(db, target.id)
+                touched.append("username")
+        if payload.display_name is not None:
+            if target.name_banned:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST, "该用户的昵称已被封禁，请先在封禁设置里解禁"
+                )
+            raw = " ".join(str(payload.display_name).split())
+            if len(raw) > ps.DISPLAY_NAME_MAX:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"昵称最多 {ps.DISPLAY_NAME_MAX} 个字符",
+                )
+            if any(ord(ch) < 32 for ch in raw):
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "昵称不能包含控制字符")
+            target.display_name = raw or None
+            touched.append("displayName")
+        if payload.bio is not None:
+            bio = str(payload.bio).strip()
+            if len(bio) > ps.BIO_MAX:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST, f"简介最多 {ps.BIO_MAX} 个字符"
+                )
+            target.bio = bio or None
+            touched.append("bio")
+        if payload.email is not None:
+            email = normalize_email(str(payload.email))
+            if email:
+                problem = email_problem(email)
+                if problem:
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
+                other = db.scalar(
+                    select(User.id).where(
+                        func.lower(User.email) == email, User.id != target.id
+                    )
+                )
+                if other:
+                    raise HTTPException(status.HTTP_409_CONFLICT, "该邮箱已被其它账号绑定")
+            rebind = (target.email or "").lower() != email
+            target.email = email or None
+            # 管理员改邮箱默认不替用户认证；只有显式勾了「已验证」才置 True
+            target.email_verified = bool(email) and bool(
+                payload.email_verified
+                if payload.email_verified is not None
+                else (not rebind and target.email_verified)
+            )
+            touched.append("email")
+        elif payload.email_verified is not None:
+            target.email_verified = bool(target.email) and bool(payload.email_verified)
+            touched.append("emailVerified")
+        if touched:
+            log_action(
+                db,
+                "admin_user_profile",
+                me.id,
+                {"target": target.username, "fields": touched},
+                request,
+            )
+            changed.append("profile")
+
     # 已经是封禁状态时，再提交原因/时长视为「改判」，允许刷新封禁详情
     reban = bool(
         payload.banned
@@ -174,12 +277,21 @@ def patch_user(
             until = utcnow() + timedelta(days=days) if days > 0 else None
             reason = (payload.ban_reason or "").strip()[:200]
             ban_service.apply_ban(db, target, reason=reason, until=until, by_id=me.id)
+            # 封禁弹窗里的两个可选项：连头像 / 昵称一起封（原值暂存，解封恢复）
+            ban_service.set_profile_ban(
+                db,
+                target,
+                avatar=payload.avatar_banned,
+                name=payload.name_banned,
+            )
             # 故意不踢会话：让还在线的用户马上看到「你已被封禁」弹窗，而不是被静默登出
             detail = {
                 "target": target.username,
                 "reason": reason,
                 "days": days,
                 "until": until.isoformat(timespec="seconds") + "Z" if until else None,
+                "avatarBanned": bool(payload.avatar_banned),
+                "nameBanned": bool(payload.name_banned),
             }
         else:
             ban_service.clear_ban(db, target)
@@ -192,6 +304,25 @@ def patch_user(
             request,
         )
         changed.append("banned")
+    elif payload.banned is None and (
+        payload.avatar_banned is not None or payload.name_banned is not None
+    ):
+        # 单独调整「封禁头像/昵称」（不改封禁时长）：仍在封禁中的用户也能改
+        ban_service.set_profile_ban(
+            db, target, avatar=payload.avatar_banned, name=payload.name_banned
+        )
+        log_action(
+            db,
+            "admin_user_profile_ban",
+            me.id,
+            {
+                "target": target.username,
+                "avatarBanned": bool(target.avatar_banned),
+                "nameBanned": bool(target.name_banned),
+            },
+            request,
+        )
+        changed.append("profileBan")
 
     # 角色与超管标记都属于「成员权限」，只有超管能动（普通管理员只能看）
     if payload.role is not None and int(target.role) != payload.role:
@@ -297,9 +428,12 @@ def delete_user(user_id: int, request: Request, db: DbSession, me: AdminUser) ->
 
     name = target.username
     avatar = target.avatar
+    saved_avatar = target.ban_avatar_saved
     cover = target.profile_cover
     result = admin.purge_user(db, target)
     ps.drop_avatar(avatar)  # 数据库行没了，头像文件也别留在盘上
+    if saved_avatar and saved_avatar != avatar:
+        ps.drop_avatar(saved_avatar)
     ps.drop_cover(cover)
     log_action(
         db,
@@ -641,7 +775,7 @@ def db_state(_: AdminUser) -> dict:
 
 
 @router.post("/db/refresh")
-def db_refresh(request: Request, me: AdminUser) -> dict:
+def db_refresh(request: Request, me: SuperUser) -> dict:
     """重读 .env 的数据库配置，重建连接池并按容灾规则落回可用的库。"""
     check_origin(request)
     result = db_failover.reload_config()
@@ -655,7 +789,7 @@ def db_refresh(request: Request, me: AdminUser) -> dict:
 
 
 @router.post("/db/roles")
-def db_roles(payload: AdminDbRolesIn, request: Request, me: AdminUser) -> dict:
+def db_roles(payload: AdminDbRolesIn, request: Request, me: SuperUser) -> dict:
     """选择主库 / 次库的数据库类型；换主库时自动把当前数据搬过去。"""
     check_origin(request)
     try:
@@ -667,7 +801,7 @@ def db_roles(payload: AdminDbRolesIn, request: Request, me: AdminUser) -> dict:
 
 
 @router.post("/db/reconnect")
-def db_reconnect(payload: AdminDbReconnectIn, request: Request, me: AdminUser) -> dict:
+def db_reconnect(payload: AdminDbReconnectIn, request: Request, me: SuperUser) -> dict:
     """手动重连并切到指定库；连不上直接报错，保持当前库不动。"""
     check_origin(request)
     try:

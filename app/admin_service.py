@@ -279,6 +279,11 @@ def list_users(
                 "banReason": user.ban_reason or "",
                 "banUntil": iso(user.ban_until),
                 "bannedAt": iso(user.banned_at),
+                "avatarBanned": bool(user.avatar_banned),
+                "nameBanned": bool(user.name_banned),
+                "email": user.email or "",
+                "emailVerified": bool(user.email_verified),
+                "bio": user.bio or "",
                 "createdAt": iso(user.created_at),
                 "lastLoginAt": iso(user.last_login_at),
             }
@@ -333,6 +338,11 @@ def user_row(db: Session, user: User) -> dict:
         "banReason": user.ban_reason or "",
         "banUntil": iso(user.ban_until),
         "bannedAt": iso(user.banned_at),
+        "avatarBanned": bool(user.avatar_banned),
+        "nameBanned": bool(user.name_banned),
+        "email": user.email or "",
+        "emailVerified": bool(user.email_verified),
+        "bio": user.bio or "",
         "createdAt": iso(user.created_at),
         "lastLoginAt": iso(user.last_login_at),
     }

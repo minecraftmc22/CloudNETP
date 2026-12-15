@@ -265,12 +265,20 @@ def _asf_picture(raw: bytes) -> bytes:
         return b""
 
 
+_COVER_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp"}
+
+
 def _norm_image_mime(mime: str, data: bytes) -> str:
-    """把各容器里的封面 mime 归一化；可疑/缺失时按文件头嗅探。"""
+    """把各容器里的封面 mime 归一化；只认位图，可疑/缺失时按文件头嗅探。
+
+    SVG 不能作为封面下发：它允许内联脚本，同源返回就是存储型 XSS。
+    """
     mime = (mime or "").strip().lower()
     if mime in {"png", "jpg", "jpeg", "jpe", "gif", "bmp"}:
         mime = f"image/{'jpeg' if mime in {'jpg', 'jpeg', 'jpe'} else mime}"
-    if not mime.startswith("image/"):
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    if mime not in _COVER_MIMES:
         return _sniff_image_mime(data)
     return mime
 

@@ -235,6 +235,11 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "banned_at": "DATETIME NULL",
         "ban_until": "DATETIME NULL",
         "banned_by": "BIGINT NULL",
+        # 封禁时可选「连头像/昵称一起封」：原值暂存，解封后恢复
+        "avatar_banned": "BOOLEAN NOT NULL DEFAULT 0",
+        "name_banned": "BOOLEAN NOT NULL DEFAULT 0",
+        "ban_avatar_saved": "VARCHAR(64) NULL",
+        "ban_name_saved": "VARCHAR(32) NULL",
         # 两步验证开关；凭证本身在 passkeys 表里（新表由 create_all 建）
         "two_factor_enabled": "BOOLEAN NOT NULL DEFAULT 0",
         # 个人主页扩展资料（JSON）；老库补列后为 NULL，读取处按空对象处理

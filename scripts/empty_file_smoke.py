@@ -88,6 +88,7 @@ sys.path.insert(0, str(ROOT))
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 
 from app import db_failover  # noqa: E402
+from app import node_service as ns  # noqa: E402
 from app.models import User  # noqa: E402
 from app.security import create_token, hash_password  # noqa: E402
 
@@ -125,7 +126,10 @@ def main():
     admin.password_hash = hash_password(PASSWORD)
     db.commit()
     username, token = admin.username, create_token(admin.id, admin.token_version)
-    used_before = admin.used_bytes
+    # 副本库可能带着历史配额漂移；先按节点重算一次，再比较空文件是否改变用量。
+    # 否则一次正常的 recalc 会被误判成「空文件占空间」。
+    used_before = ns.recalc_usage(db, admin)
+    db.commit()
     db.close()
 
     auth = "Basic " + base64.b64encode(f"{username}:{PASSWORD}".encode()).decode()

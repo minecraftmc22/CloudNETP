@@ -26,10 +26,13 @@ from .config import settings
 STORE_KEY = "admin_entry_path"
 PUBLIC_STORE_KEY = "admin_public_url"
 
-# 只允许单词字符和连字符；长度 3-32。路径会直接进 URL，不能带斜杠/点/空格。
-_ENTRY_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
+# 路径按 ``/`` 分段（如 ``alpha/beta/gamma``）：每段只允许字母数字、
+# 下划线和连字符，不能有 . / ..、空段或反斜杠；总长与段数都有上限。
+_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+MAX_SEGMENTS = 6
+MAX_PATH_LENGTH = 128
 
-# 这些前缀/路径已经被站点占用，不能拿来当后台入口。
+# 这些前缀/路径已经被站点占用，不能拿来当后台入口的第一段。
 _RESERVED = {
     "api",
     "static",
@@ -49,15 +52,24 @@ _RESERVED = {
 
 
 def normalize(value: str | None) -> str:
-    """清洗入口路径；非法值返回空串（空串 = 不启用自定义入口）。"""
-    text = (value or "").strip().strip("/")
+    """清洗入口路径；非法值返回空串（空串 = 不启用自定义入口）。
+
+    支持多段路径（``a/b/c``）。首尾斜杠会去掉，反斜杠当分隔符处理；
+    连续斜杠、``.`` / ``..``、超长、超过 6 段、首段撞保留路径都算非法。
+    """
+    text = (value or "").strip().replace("\\", "/").strip("/")
     if not text:
         return ""
-    if not _ENTRY_RE.fullmatch(text):
+    if len(text) > MAX_PATH_LENGTH:
         return ""
-    if text.lower() in _RESERVED:
+    segments = text.split("/")
+    if len(segments) > MAX_SEGMENTS:
         return ""
-    return text
+    if any(not _SEGMENT_RE.fullmatch(segment) for segment in segments):
+        return ""
+    if segments[0].lower() in _RESERVED:
+        return ""
+    return "/".join(segments)
 
 
 def env_value() -> str:
@@ -149,7 +161,10 @@ def save(db: Session, path: str) -> str:
     raw = (path or "").strip()
     text = normalize(raw)
     if raw not in ("", "/") and not text:
-        raise ValueError("入口路径只允许 3-32 位字母、数字、下划线或连字符，且不能使用保留路径")
+        raise ValueError(
+            "入口路径只允许 1-6 段、每段 1-32 位字母/数字/下划线/连字符，"
+            "用 / 分隔，且首段不能使用保留路径"
+        )
     settings_store.set_value(db, STORE_KEY, text)
     return text
 

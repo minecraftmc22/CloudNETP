@@ -327,7 +327,12 @@ def audio_cover(node_id: int, db: DbSession, user: CurrentUser) -> Response:
     return Response(
         content=meta["cover"],
         media_type=meta["coverMime"] or "image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400"},
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            # 双保险：即使将来又混进 SVG/HTML，也不允许脚本与外部资源
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

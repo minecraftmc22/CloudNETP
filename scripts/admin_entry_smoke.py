@@ -8,6 +8,7 @@
   4. 超管可通过 /api/admin/security 修改入口，旧路径立即失效
   5. 绑定后台域名后 entryUrl / adminEntryUrl 拼出完整地址，非法地址被拒绝
   6. 普通管理员只能看不能改；.env 覆盖时 save / save_public 被拒绝
+  7. 入口路径支持多段：只有完整路径可用，前缀与更深路径都 404；非法段被拒绝
 
     ./.venv/Scripts/python.exe scripts/admin_entry_smoke.py
 """
@@ -123,6 +124,20 @@ def main() -> int:
     admin2_cookie = f"{settings.COOKIE_NAME}={create_token(admin2_id, admin2_ver)}"
     user_cookie = f"{settings.COOKIE_NAME}={create_token(normal_id, normal_ver)}"
 
+    print("\n[A0] 入口路径清洗")
+    for raw, want in [
+        ("alpha/beta/gamma", "alpha/beta/gamma"),
+        ("/alpha/beta/", "alpha/beta"),
+        ("alpha\\beta", "alpha/beta"),
+        ("alpha//beta", ""),
+        ("alpha/../beta", ""),
+        ("api/panel", ""),
+        ("a" * 33, ""),
+        ("/".join(["a"] * 7), ""),
+    ]:
+        got = admin_entry.normalize(raw)
+        check(f"清洗 {raw[:20]!r}", got == want, f"{got!r} != {want!r}")
+
     front_port, admin_port = free_port(), free_port()
     front = f"http://127.0.0.1:{front_port}"
     back = f"http://127.0.0.1:{admin_port}"
@@ -199,6 +214,39 @@ def main() -> int:
         check("旧入口立即 404", code == 404, str(code))
         code, _ = call(f"{back}/manage-new7")
         check("新入口立即可用", code == 200, str(code))
+
+        print("\n[C1] 多段入口")
+        code, body = call(
+            f"{back}/api/admin/security",
+            admin_cookie,
+            "PUT",
+            {"path": "alpha/beta"},
+        )
+        entry = json.loads(body or "{}").get("entry") or {}
+        check("多段路径保存成功", code == 200 and entry.get("path") == "alpha/beta", f"{code} {entry.get('path')}")
+        code, html = call(f"{back}/alpha/beta")
+        check("完整路径 200", code == 200 and "__CLOUDNETP_ADMIN__" in html, str(code))
+        code, _ = call(f"{back}/alpha/beta/")
+        check("带尾斜杠 200", code == 200, str(code))
+        code, _ = call(f"{back}/alpha")
+        check("前缀路径 404", code == 404, str(code))
+        code, _ = call(f"{back}/alpha/beta/extra")
+        check("更深路径 404", code == 404, str(code))
+        code, _ = call(f"{back}/")
+        check("设置入口后根路径 404", code == 404, str(code))
+        code, body = call(f"{front}/api/me", admin_cookie)
+        me = json.loads(body or "{}").get("user") or {}
+        check("前台载荷带多段入口", me.get("adminEntry") == "alpha/beta", str(me.get("adminEntry")))
+        for bad_path in ("api/panel", "alpha//beta", "alpha/../beta"):
+            code, body = call(
+                f"{back}/api/admin/security", admin_cookie, "PUT", {"path": bad_path}
+            )
+            check(f"非法路径被拒 {bad_path!r}", code == 400, f"{code} {body[:60]}")
+        # 还原成单段，后面的域名拼接用例沿用 manage-new7
+        code, body = call(
+            f"{back}/api/admin/security", admin_cookie, "PUT", {"path": "manage-new7"}
+        )
+        check("还原单段入口", code == 200, str(code))
 
         print("\n[C2] 绑定后台域名")
         code, body = call(

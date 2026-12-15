@@ -33,6 +33,7 @@ MIN_CHUNK = 256 * 1024          # 256 KiB
 MAX_CHUNK = 32 * 1024 * 1024    # 32 MiB
 MAX_CHUNKS = 20000
 DEFAULT_CHUNKS = 4 * 1024 * 1024  # 4 MiB，前端可覆盖
+MAX_ACTIVE_SESSIONS = 50         # 同一账号同时进行的上传会话上限
 
 
 # --------------------------------------------------------------------------- #
@@ -122,6 +123,76 @@ def quick_bytes(db: Session, user_id: int) -> int:
     )
 
 
+def pending_bytes(
+    db: Session, user_id: int, *, quick: bool, exclude: str | None = None
+) -> int:
+    """未完成上传会话预占的字节数。
+
+    配额只看 ``used_bytes`` 时，可以同时 init 多个会话、每个都在配额内，
+    合起来却写到几倍配额；分片落盘后再被 complete 的配额检查 413，分片还留在
+    盘上（GC 只在启动时跑）。所以 init 就要把「还没入库、但已经承诺会写」的
+    文件大小算进来，按账号配额做一道总账。
+    """
+    rows = db.scalars(
+        select(UploadSession).where(
+            UploadSession.user_id == user_id,
+            UploadSession.status == "uploading",
+            UploadSession.quick_owned.is_(bool(quick)),
+        )
+    ).all()
+    total = 0
+    for row in rows:
+        if exclude and row.id == exclude:
+            continue
+        # 目录都没了（比如手工清理过）就不占额度，下次 init 会复用/新建
+        try:
+            if not storage.session_dir(row.id).is_dir():
+                continue
+        except ValueError:
+            continue
+        total += max(int(row.size or 0), 0)
+    return total
+
+
+def _discard_session(db: Session, session: UploadSession) -> None:
+    """把会话作废并清掉分片：配额不足时不能留一堆半截文件在盘上。"""
+    session.status = "aborted"
+    session.updated_at = utcnow()
+    db.execute(delete(UploadChunk).where(UploadChunk.session_id == session.id))
+    try:
+        storage.drop_session_dir(session.id)
+    except ValueError:
+        pass
+    # 413 会沿异常路径返回，路由层的 commit 不会执行；这里自己提交，
+    # 否则作废状态与分片 DELETE 会被整体回滚，只剩物理目录被删掉。
+    db.commit()
+
+
+def _check_quota(
+    db: Session,
+    user: User,
+    *,
+    size: int,
+    quick: bool,
+    exclude: str | None = None,
+) -> None:
+    """配额总账 = 已入库 + 未完成会话预占 + 本次要写的。"""
+    pending = pending_bytes(db, user.id, quick=quick, exclude=exclude)
+    if quick:
+        # 快传文件不占网盘配额，但不能变成「无限暂存」：按账号配额再算一道总账，
+        # 否则任何登录用户都能用 quick=true 把服务器磁盘写满。
+        if quick_bytes(db, user.id) + pending + size > user.quota_bytes:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                "快传暂存空间已满，请先清理过期的取件码或稍后再试",
+            )
+        return
+    if int(user.used_bytes or 0) + pending + size > user.quota_bytes:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
+        )
+
+
 def init_upload(
     db: Session,
     user: User,
@@ -147,18 +218,6 @@ def init_upload(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             f"文件超过单文件上限（{max_size // 1024 // 1024} MB）",
         )
-    if not quick and user.used_bytes + size > user.quota_bytes:
-        raise HTTPException(
-            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
-        )
-    if quick:
-        # 快传文件不占网盘配额，但不能变成「无限暂存」：按账号配额再算一道总账，
-        # 否则任何登录用户都能用 quick=true 把服务器磁盘写满。
-        if quick_bytes(db, user.id) + size > user.quota_bytes:
-            raise HTTPException(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                "快传暂存空间已满，请先清理过期的取件码或稍后再试",
-            )
 
     digest = (sha256 or "").strip().lower() or None
     if digest is not None and len(digest) != 64:
@@ -166,34 +225,7 @@ def init_upload(
 
     mime = (mime or "").strip()[:127] or None
 
-    # 0) 空文件：没有分片可传，直接建节点（和秒传同一个出口）。
-    #    以前这里直接拒，前端拿到 400/422 甚至被代理折成 500，看着像"服务器炸了"。
-    if size == 0:
-        node = ns.create_file(
-            db, user, parent_id, name, storage.ensure_empty_blob(), 0, mime, quick=quick
-        )
-        if not quick:
-            ns.recalc_usage(db, user)
-        return {
-            "instant": True,
-            "node": ns.node_payload(node),
-            "sessionId": None,
-            "uploadedBytes": 0,
-        }
-
-    # 1) 秒传：盘上已有同内容且大小一致
-    if digest and storage.blob_exists(digest, size):
-        node = ns.create_file(db, user, parent_id, name, digest, size, mime, quick=quick)
-        if not quick:
-            ns.recalc_usage(db, user)
-        return {
-            "instant": True,
-            "node": ns.node_payload(node),
-            "sessionId": None,
-            "uploadedBytes": size,
-        }
-
-    # 2) 断点续传：同一份内容 + 同一个目标目录的未完成会话直接复用
+    # 0) 断点续传：同一份内容 + 同一个目标目录的未完成会话直接复用
     existing = db.scalars(
         select(UploadSession)
         .where(
@@ -210,9 +242,57 @@ def init_upload(
         .order_by(UploadSession.updated_at.desc())
         .limit(1)
     ).first()
-    if existing is not None and storage.session_dir(existing.id).is_dir():
+    reusable = existing is not None and storage.session_dir(existing.id).is_dir()
+
+    instant = size == 0 or bool(digest and storage.blob_exists(digest, size))
+    if instant:
+        # 内容已经落盘（空文件/秒传），还挂着的旧会话没有意义了：先作废，
+        # 否则它的预占额度会一直占着，和这次直接建节点重复算两遍。
+        if existing is not None:
+            _discard_session(db, existing)
+        _check_quota(db, user, size=size, quick=quick)
+        node = ns.create_file(
+            db,
+            user,
+            parent_id,
+            name,
+            storage.ensure_empty_blob() if size == 0 else digest,
+            0 if size == 0 else size,
+            mime,
+            quick=quick,
+        )
+        if not quick:
+            ns.recalc_usage(db, user)
+        return {
+            "instant": True,
+            "node": ns.node_payload(node),
+            "sessionId": None,
+            "uploadedBytes": 0 if size == 0 else size,
+        }
+
+    # 可复用会话在 init 时就已经占过额度了，不必重复预留
+    if reusable and existing is not None:
         existing.updated_at = utcnow()
         return session_payload(db, existing)
+
+    _check_quota(db, user, size=size, quick=quick, exclude=existing.id if existing else None)
+    # 同时进行的上传会话太多，光是分片目录的元数据就能把配额撑爆
+    active = int(
+        db.scalar(
+            select(func.count())
+            .select_from(UploadSession)
+            .where(
+                UploadSession.user_id == user.id,
+                UploadSession.status == "uploading",
+                UploadSession.quick_owned == bool(quick),
+            )
+        )
+        or 0
+    )
+    if active >= MAX_ACTIVE_SESSIONS:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "同时进行的上传太多了，请等其它文件传完或取消"
+        )
 
     # 3) 新会话
     chunk = chunk_size_for(size, chunk_size)
@@ -287,13 +367,16 @@ def complete_upload(
     抛异常即放弃合并，临时文件由 finally 清掉，不会留下半个 blob。
     """
     session = get_session(db, user_id=user.id, session_id=session_id)
-    # init 到 complete 之间可能又传了别的文件：落库前按当前用量再查一次
+    # init 到 complete 之间可能又传了别的文件：落库前按当前用量再查一次。
+    # 这时会话的分片已经全在盘上，配额不够就作废并清掉，不能留下没人收的分片。
     if session.quick_owned:
         if quick_bytes(db, user.id) + int(session.size or 0) > user.quota_bytes:
+            _discard_session(db, session)
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "快传暂存空间已满，请先清理后再试"
             )
-    elif user.used_bytes + int(session.size or 0) > user.quota_bytes:
+    elif int(user.used_bytes or 0) + int(session.size or 0) > user.quota_bytes:
+        _discard_session(db, session)
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
         )

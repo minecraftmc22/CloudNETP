@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -32,10 +33,32 @@ from . import image_guard  # noqa: F401 - 导入即设置 Pillow 全局像素上
 # 非上传接口的请求体上限。Pydantic 会把整个 JSON 读进来再校验，chunked 请求
 # 又没有 Content-Length，不在 ASGI 层挡一道的话，一个超大 JSON 就能把进程内存打满。
 MAX_JSON_BODY = 32 * 1024 * 1024
-_BODY_SKIP_PREFIXES = ("/api/uploads/", "/api/nodes/upload", "/dav/")
+# 只有「裸字节流」上传接口能绕过这个上限，且必须是精确路由：
+# 以前整个 /api/uploads/ 前缀都跳过，结果 /api/uploads/init 这种 JSON 接口
+# 也能收 32 MiB+ 的 body（未登录就会先被完整读进来）。
+_UPLOAD_CHUNK_RE = re.compile(r"^/api/uploads/[^/]+/\d+$")
+_DROP_CHUNK_RE = re.compile(r"^/api/public/quick/drop/[^/]+/[^/]+/\d+$")
+_GROUP_FILE_RE = re.compile(r"^/api/conversations/\d+/files$")
 # 申诉附件的裸 body 上传：体积由 appeal_attach_service 里按类型配置的上限控制，
 # 不能套 32 MiB 的 JSON 上限（视频默认就允许 100 MiB）。
 _BODY_SKIP_EXACT = ("/api/ban/appeal/attachment",)
+
+
+def _skip_body_limit(method: str, path: str) -> bool:
+    """这些路由自己边读边限流（文件大小/配额），不能套 JSON 的 32 MiB 上限。"""
+    if path == "/dav" or path.startswith("/dav/"):
+        return True
+    if path in _BODY_SKIP_EXACT:
+        return True
+    if method != "PUT":
+        return False
+    if path == "/api/nodes/upload":
+        return True
+    return bool(
+        _UPLOAD_CHUNK_RE.match(path)
+        or _DROP_CHUNK_RE.match(path)
+        or _GROUP_FILE_RE.match(path)
+    )
 
 
 class BodyLimitMiddleware:
@@ -49,11 +72,7 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        if (
-            path == "/dav"
-            or path in _BODY_SKIP_EXACT
-            or any(path.startswith(prefix) for prefix in _BODY_SKIP_PREFIXES)
-        ):
+        if _skip_body_limit(scope.get("method", ""), path):
             await self.app(scope, receive, send)
             return
         headers = {key.lower(): value for key, value in scope.get("headers", [])}

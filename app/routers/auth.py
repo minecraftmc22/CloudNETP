@@ -92,6 +92,15 @@ def _rate_key(request: Request, account: str) -> str:
     return f"{client_ip(request)}|{account.strip().lower()}"
 
 
+def _login_rate_key(request: Request, user: User | None, ident: str) -> str:
+    """登录失败计数按账号 ID 分桶：用户名和邮箱是同一个人的两种写法。
+
+    账号不存在时退回规范化后的输入；存在时一律用 uid，避免「用户名试 5 次、
+    邮箱再试 5 次」把总尝试次数翻倍。
+    """
+    return _rate_key(request, f"uid:{user.id}" if user is not None else ident)
+
+
 _FAIL_PRUNE_AT = 2000
 
 
@@ -405,7 +414,16 @@ def login(
     payload: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)
 ):
     check_origin(request)
-    key = _rate_key(request, payload.username)
+    account = payload.username.strip()
+    ident = account.lower()
+    user = db.scalar(
+        select(User).where(
+            or_(func.lower(User.username) == ident, func.lower(User.email) == ident)
+        )
+    )
+    # 限流按账号 ID 分桶：同一个账号用用户名或邮箱登录共享一份失败计数，
+    # 以前按提交的原始字符串分桶，两种写法各算一套，尝试次数实际翻倍。
+    key = _login_rate_key(request, user, ident)
     _guard_rate(key)
 
     failures = _recent_failures(key)
@@ -416,13 +434,6 @@ def login(
             # 验证码错不算密码失败，但照样要换一张新的
             return _auth_error(reason, True, failures)
 
-    account = payload.username.strip()
-    ident = account.lower()
-    user = db.scalar(
-        select(User).where(
-            or_(func.lower(User.username) == ident, func.lower(User.email) == ident)
-        )
-    )
     if user is None or not verify_password(payload.password, user.password_hash):
         _record_failure(key)
         count = _recent_failures(key)
@@ -578,7 +589,9 @@ def send_me_email_code(
 def verify_email_code(payload: EmailVerifyIn, request: Request) -> dict:
     """核验邮箱验证码。通过即销毁，前端无法伪造。"""
     check_origin(request)
-    passed, reason = email_code.verify(payload.scene, payload.target, payload.code)
+    passed, reason = email_code.verify(
+        payload.scene, payload.target, payload.code, requester=client_ip(request)
+    )
     if not passed:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
     return {"ok": True}
@@ -904,11 +917,45 @@ def passkey_login_verify(
     _failures.pop(key, None)
     row.sign_count = result["sign_count"]
     row.last_used_at = utcnow()
+    # 通行密钥登录不能绕过两步验证：密钥只是「一把钥匙」，2FA 开着就必须再走
+    # 一步。这里只给邮箱因子——刚用过的这张通行密钥再验一次不算第二因子。
+    if user.two_factor_enabled:
+        if not twofa.email_factor_ready(user):
+            log_action(
+                db,
+                "login_2fa_blocked",
+                user.id,
+                {"reason": "passkey_only_factor", "method": "passkey"},
+                request,
+            )
+            db.commit()
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "该账号开启了两步验证，请改用「密码 + 通行密钥」登录",
+            )
+        ticket = sign_pending(user.id, user.token_version)
+        log_action(
+            db,
+            "login_2fa_required",
+            user.id,
+            {"account": user.username, "methods": ["email"], "method": "passkey"},
+            request,
+        )
+        db.commit()
+        return {
+            "twoFactor": {
+                "required": True,
+                "ticket": ticket,
+                "methods": ["email"],
+            },
+            "username": user.username,
+        }
+
     log_action(
         db,
         "passkey_login",
         user.id,
-        {"passkeyId": row.id, "twoFactor": bool(user.two_factor_enabled)},
+        {"passkeyId": row.id, "twoFactor": False},
         request,
     )
     _finish_login(db, user, request, "passkey")
@@ -1309,6 +1356,10 @@ def update_profile(
     changed: list[str] = []
 
     if payload.display_name is not None:
+        if user.name_banned:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "昵称已被管理员封禁，暂时不能修改"
+            )
         user.display_name = _clean_display_name(payload.display_name)
         changed.append("displayName")
 
@@ -1333,6 +1384,8 @@ async def upload_avatar(
 ) -> dict:
     """头像走原始字节上传（不走 multipart，省一个依赖）；服务端裁方图 + 缩到 256px。"""
     check_origin(request)
+    if user.avatar_banned:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "头像已被管理员封禁，暂时不能修改")
 
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
@@ -1368,6 +1421,8 @@ def remove_avatar(
     db: Session = Depends(get_db),
 ) -> dict:
     check_origin(request)
+    if user.avatar_banned:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "头像已被管理员封禁，暂时不能修改")
     old = user.avatar
     if old:
         user.avatar = None

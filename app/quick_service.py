@@ -24,8 +24,10 @@ from fastapi import HTTPException, Request, Response, status
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from . import dl_ticket
 from . import node_service as ns
 from . import notice_service
+from . import storage
 from .models import (
     BlockedBlob,
     Node,
@@ -581,6 +583,11 @@ def _purge_staging(db: Session, qt: QuickTransfer) -> int:
     for sha in {s for s in shas if s}:
         ns.release_blob(db, sha)
     db.flush()
+    # 历史数据里可能有普通文件被存进过暂存目录：删掉后把接收方的用量重算一遍，
+    # 别让已经不存在的数据继续占配额（正常路径下这里不会改变 used_bytes）。
+    receiver = db.get(User, qt.peer_id)
+    if receiver is not None:
+        ns.recalc_usage(db, receiver)
     return len(ids)
 
 
@@ -1205,11 +1212,49 @@ def has_download_ticket(request: Request, qt: QuickTransfer, node: Node) -> bool
     )
 
 
+def _request_used(request: Request, node: Node) -> int:
+    """本次响应会下发多少字节（无 Range = 整文件；非法 Range 按整文件算）。"""
+    size = max(int(node.size or 0), 0)
+    if size <= 0:
+        return 0
+    span = storage.request_span(request, size)
+    if span is None:
+        return size
+    start, end = span
+    return max(0, end - start + 1)
+
+
+def is_download_continuation(request: Request, qt: QuickTransfer, node: Node) -> bool:
+    """带着续传票据、从中间开始，且这张票据的字节预算还够 → 同一次下载的后续分段。"""
+    raw = (request.headers.get("range") or "").strip().lower()
+    if not raw.startswith("bytes="):
+        return False
+    size = max(int(node.size or 0), 0)
+    if size <= 0:
+        return False
+    span = storage.request_span(request, size)
+    if span is None:
+        return False
+    start, end = span
+    if start == 0:
+        return False
+    ticket = request.cookies.get(dl_cookie_name(qt.code))
+    if not ticket or not verify_resource("pickup-dl", qt.id, ticket, _dl_extra(request, qt, node)):
+        return False
+    return dl_ticket.claim(ticket, end - start + 1, DL_TICKET_TTL)
+
+
 def set_download_cookie(
-    response: Response, request: Request, qt: QuickTransfer, node: Node
+    response: Response, request: Request, qt: QuickTransfer, node: Node, used: int | None = None
 ) -> None:
     value = sign_resource(
         "pickup-dl", qt.id, ttl=DL_TICKET_TTL, extra=_dl_extra(request, qt, node)
+    )
+    dl_ticket.grant(
+        value,
+        int(node.size or 0),
+        _request_used(request, node) if used is None else used,
+        DL_TICKET_TTL,
     )
     response.set_cookie(
         key=dl_cookie_name(qt.code),
@@ -1219,16 +1264,6 @@ def set_download_cookie(
         samesite="lax",
         path=f"/api/public/quick/pickup/{qt.code}",
     )
-
-
-def is_download_continuation(request: Request, qt: QuickTransfer, node: Node) -> bool:
-    raw = (request.headers.get("range") or "").strip().lower()
-    if not raw.startswith("bytes="):
-        return False
-    start = raw[6:].split(",")[0].split("-", 1)[0].strip()
-    if start.isdigit() and int(start) == 0:
-        return False
-    return has_download_ticket(request, qt, node)
 
 
 def pickup_save(

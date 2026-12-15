@@ -13,7 +13,7 @@ order: 12
 | --- | --- |
 | `HOST` / `PORT` | 监听地址与端口；`0.0.0.0` 允许局域网 / 公网访问 |
 | `ADMIN_PORT` | 管理后台独立端口。留空或与 `PORT` 相同 = 不分离；填不同值 = 前后台分开监听（见下节）。`start.sh` / `start.bat` / Docker 默认带 `--split`，会自动用 `PORT+1` |
-| `ADMIN_ENTRY_PATH` | 分离部署时的后台入口路径（3–32 位字母 / 数字 / 下划线 / 连字符）。填了就是硬覆盖，忘记路径时改这里重启恢复 |
+| `ADMIN_ENTRY_PATH` | 分离部署时的后台入口路径：可用 `/` 分最多 6 段、每段 1–32 位字母 / 数字 / 下划线 / 连字符。填了就是硬覆盖，忘记路径时改这里重启恢复 |
 | `ADMIN_PUBLIC_URL` | 分离部署时的后台对外域名，例如 `https://admin.example.com`；填了之后前台「管理后台」按钮直接跳这里。要解析并反向代理到 `ADMIN_PORT` |
 | `SITE_URL` | 对外站点地址（绑域名 / 反向代理时填），分享链接与 WebDAV 地址会用它 |
 | `SECRET_KEY` | 会话签名密钥；改了会让所有旧会话失效 |
@@ -201,6 +201,11 @@ Windows 上可以用 [NSSM](https://nssm.cc/) 把 `run.py` 注册成服务，并
   所以改完 `.env` 要 `docker compose up -d` **重建容器**；`docker compose restart` 不会重读它。
 - 容器里不是 root。宿主机 `./data` 属主对不上就上传失败，先
   `sudo chown -R 10001:10001 data`，或打开 compose 里 `user: "1000:1000"` 改成 `id -u` / `id -g`。
+- 基础镜像固定 `python:3.12-slim-trixie`，构建时先 `apt-get dist-upgrade` 再装运行期依赖，
+  装完依赖后卸掉 `setuptools` / `wheel`。Docker Hub 重新扫描时，Debian 已发安全更新的
+  glibc / openssl / perl / tar 等会随之消失；仍标 `N/A` 的低危项是 Debian 还没发布修复的
+  base 包，等上游更新后 `docker compose build --pull` 重建即可，不需要改应用代码。
+  发布工作流每周一 03:17 UTC 会自动重建一次 `latest`，专门用来带走这类 base 包安全更新。
 
 ### 反向代理 / HTTPS
 

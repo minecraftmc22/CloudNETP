@@ -2,7 +2,9 @@
 
 # CloudNETP 运行镜像：只带 Python 与运行期依赖，代码直接进镜像；
 # 数据库与上传内容统一落在 /data（宿主机挂一个目录进来即可持久化）。
-FROM python:3.12-slim
+# 固定到 trixie（当前 stable）而不是浮动的 slim：Debian 版本可预期，
+# 构建时再做一次安全升级，把 base image 发布后新出的 CVE 修复装进来。
+FROM python:3.12-slim-trixie
 
 # 构建期可换源：默认阿里云，海外构建可传 --build-arg PIP_INDEX_URL=https://pypi.org/simple
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
@@ -11,18 +13,31 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    DEBIAN_FRONTEND=noninteractive \
     TZ=Asia/Shanghai
 
-RUN apt-get update \
+# 1) 先把 base image 自带的 Debian 包升到安全仓库里的最新版（glibc / openssl /
+#    perl / tar 等 CVE 由 Debian 安全更新修复；dist-upgrade 才能装上需要连带
+#    依赖变更的包）。2) 只装运行期确实需要的 ca-certificates / tzdata。
+#    policy-rc.d 让升级过程中不要尝试启动 systemd 服务。
+RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
+    && chmod +x /usr/sbin/policy-rc.d \
+    && apt-get update \
+    && apt-get -y dist-upgrade -o Dpkg::Options::="--force-confold" \
     && apt-get install -y --no-install-recommends ca-certificates tzdata \
+    && rm -f /usr/sbin/policy-rc.d \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# 依赖单独一层：requirements.txt 没变时重建不会重新装包
+# 依赖单独一层：requirements.txt 没变时重建不会重新装包。
+# pip / setuptools / wheel 先升到最新（base image 里的旧 setuptools 会被扫描出
+# CVE-2025-47273 等）；装完运行期依赖后把 setuptools / wheel 卸掉——应用不 import
+# pkg_resources，留着只会增加扫描面和镜像体积。
 COPY requirements.txt ./
-RUN python -m pip install --upgrade pip --index-url "$PIP_INDEX_URL" \
-    && python -m pip install -r requirements.txt --index-url "$PIP_INDEX_URL"
+RUN python -m pip install --upgrade pip setuptools wheel --index-url "$PIP_INDEX_URL" \
+    && python -m pip install -r requirements.txt --index-url "$PIP_INDEX_URL" \
+    && python -m pip uninstall -y setuptools wheel
 
 COPY . .
 

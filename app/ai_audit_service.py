@@ -502,8 +502,13 @@ def _apply_appeal(
         reply=reply or "根据 AI 审核建议处理",
         actor_id=getattr(admin, "id", None),
     )
-    # 驳回时 AI 可以改封禁时间：0 = 永久；N = 从今天起 N 天；None = 保持原样
-    if not approve and ban_days is not None:
+    # 驳回时 AI 可以改封禁时间：0 = 永久；N = 从今天起 N 天；None = 保持原样。
+    # 但只在「当前仍在封禁中」时生效：申诉挂着的这段时间封禁可能已到期自动解除，
+    # 此时再按 AI 建议写 banned=True 会把已经恢复的用户重新永久封禁。
+    still_banned = bool(target.banned) and (
+        target.ban_until is None or target.ban_until > utcnow()
+    )
+    if not approve and ban_days is not None and still_banned:
         days = max(0, min(3650, int(ban_days)))
         target.banned = True
         target.banned_at = utcnow()
@@ -517,7 +522,8 @@ def _apply_appeal(
             "target": target.username,
             "appealId": row.id,
             "via": "ai",
-            "banDays": ban_days if not approve else None,
+            "banDays": ban_days if (not approve and still_banned) else None,
+            "banDaysIgnored": bool(not approve and ban_days is not None and not still_banned),
         },
     )
 

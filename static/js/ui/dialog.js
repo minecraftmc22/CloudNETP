@@ -85,6 +85,15 @@ function buildMarkup({ title, message, tone, fields, confirmText, cancelText, sh
           </span>
           <span class="field__error" data-error hidden></span>
         </label>`
+            : f.type === "checkbox"
+            ? `
+        <label class="field field--check" data-field="${f.name}">
+          <span class="dialog-check">
+            <input type="checkbox" name="${f.name}" ${f.value ? "checked" : ""}>
+            <span>${t(f.label || "")}</span>
+          </span>
+          <span class="field__error" data-error hidden></span>
+        </label>`
             : `
         <label class="field" data-field="${f.name}">
           ${f.label ? `<span class="field__label">${t(f.label)}</span>` : ""}
@@ -125,7 +134,8 @@ function open(options) {
         const wrap = input.closest("[data-field]");
         const errEl = wrap?.querySelector("[data-error]");
         const field = options.fields.find((f) => f.name === input.name);
-        const problem = field?.validate ? field.validate(input.value) : null;
+        const value = input.type === "checkbox" ? input.checked : input.value;
+        const problem = field?.validate ? field.validate(value) : null;
         if (problem) {
           if (errEl) {
             errEl.textContent = t(problem);
@@ -135,7 +145,7 @@ function open(options) {
         } else if (errEl) {
           errEl.hidden = true;
         }
-        values[input.name] = input.value;
+        values[input.name] = value;
       }
       if (firstInvalid) {
         firstInvalid.focus();

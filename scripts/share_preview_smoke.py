@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import subprocess
 import sys
@@ -21,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 
 from app import db_failover  # noqa: E402
+from app import node_service as ns  # noqa: E402
+from app import storage  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.models import Share, User  # noqa: E402
 from app.security import create_token  # noqa: E402
@@ -68,11 +71,36 @@ def main():
         db_failover.startup()
     db = db_failover.current_sessionmaker()()
     admin = db.query(User).filter(User.role == 1).order_by(User.id).first()
+
+    def seed_node(name: str, data: bytes, mime: str) -> int:
+        """测试库里现造预览素材，不再依赖某个真实库里恰好存在的 node id。"""
+        sha = hashlib.sha256(data).hexdigest()
+        tmp = storage.new_tmp_path()
+        tmp.write_bytes(data)
+        storage.commit_tmp(tmp, sha)
+        node = ns.create_file(db, admin, None, name, sha, len(data), mime)
+        db.commit()
+        return node.id
+
+    png_id = seed_node(
+        "preview-probe.png",
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2Z8sAAAAASUVORK5CYII="
+        ),
+        "image/png",
+    )
+    pdf_id = seed_node(
+        "preview-probe.pdf", b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n", "application/pdf"
+    )
+    md_id = seed_node(
+        "preview-probe.md",
+        "# 预览\n\n这是一段用于分享页预览回归的 Markdown 正文，长度足够触发渲染。".encode(),
+        "text/markdown",
+    )
     cookie = f"{settings.COOKIE_NAME}={create_token(admin.id, admin.token_version)}"
     db.close()
 
-    # 47=小图 png、12=pdf、99=markdown，都是现有真实文件
-    st, d = http("POST", "/api/shares", {"nodeIds": [47, 12, 99], "expiresDays": 1}, cookie=cookie)
+    st, d = http("POST", "/api/shares", {"nodeIds": [png_id, pdf_id, md_id], "expiresDays": 1}, cookie=cookie)
     check("创建合集分享 200", st == 200, st)
     share = d.get("share", {})
     share_id = share.get("id")
@@ -235,7 +263,7 @@ def main():
         })()""")
         print("PDF 预览:", json.dumps(pdf_state, ensure_ascii=False))
         check("PDF iframe 存在", pdf_state.get("hasFrame") is True, "")
-        check("PDF 预览带 nodeId", "nodeId=12" in (pdf_state.get("src") or ""), pdf_state.get("src"))
+        check("PDF 预览带 nodeId", f"nodeId={pdf_id}" in (pdf_state.get("src") or ""), pdf_state.get("src"))
 
         js("document.querySelector('.share-preview-modal [data-close]').click()")
         time.sleep(0.4)

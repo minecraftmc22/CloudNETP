@@ -555,8 +555,12 @@ def pickup_download(
     qs.pickup_hit(ip)
     node = qs.pickup_node(db, qt, node_id, allow_used_up=True)
 
+    # 先确认 Range 合法（非法直接 416，不扣次数），再决定这是不是续传。
+    resp = storage.file_response(
+        storage.blob_path(node.blob_sha256), node.name, node.mime, request
+    )
     # 不带续传票据的请求（含 Range: bytes=0- / bytes=1-）都算一次下载；
-    # 只有带票据、从中间字节开始的分段才按续传处理。
+    # 只有带票据、预算还够的中间分段才按续传处理。
     continuation = qs.is_download_continuation(request, qt, node)
     if not continuation:
         qs.consume_pickup(db, qt, node)
@@ -568,11 +572,6 @@ def pickup_download(
             request,
         )
         db.commit()
-
-    resp = storage.file_response(
-        storage.blob_path(node.blob_sha256), node.name, node.mime, request
-    )
-    if not continuation:
         qs.set_download_cookie(resp, request, qt, node)
     return resp
 

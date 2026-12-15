@@ -74,6 +74,12 @@ class User(Base):
     banned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ban_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     banned_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 封禁时可选「连头像/昵称一起封」：先把原值存到 ban_*_saved 并清空展示，
+    # 解封（含到期自动解封）时再恢复；封禁期间用户也不能自己改这两项。
+    avatar_banned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    name_banned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ban_avatar_saved: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ban_name_saved: Mapped[str | None] = mapped_column(String(32), nullable=True)
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     # 两步验证：开启后密码登录还要再过一次邮箱验证码或通行密钥。
     # 放 users 而不是 user_settings —— 登录阶段只加载 User，settings 行是懒创建的

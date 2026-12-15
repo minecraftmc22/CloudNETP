@@ -175,8 +175,12 @@ function dbCardMarkup(db) {
   const held = w.held ? H`<span class="chip">已暂停自动回切</span>` : "";
   const activeChip = `${t(active.role === "fallback" ? "次库" : "主库")} · ${dbKind(active.kind)}`;
   const primarySqlite = roles.primary === "sqlite";
+  // 换库/重连会整库迁移，只有超管能操作（后端同样校验）
+  const canEdit = Boolean((store.get().user || {}).isSuper);
+  const lock = canEdit ? "" : " disabled";
 
   return H`<section class="settings-card" data-card="db" data-role-primary="${roles.primary}" data-role-secondary="${roles.secondary}">${head}
+    ${canEdit ? "" : H`<div class="admin-hint">${t("只有超级管理员能切换主库 / 次库或重连数据库；你可以查看当前状态。")}</div>`}
     <div class="setting-row">
       <div class="setting-row__main">
         <div class="setting-row__label">当前服务库
@@ -197,7 +201,7 @@ function dbCardMarkup(db) {
         }</div>
       </div>
       <span class="selectbox">
-        <select data-db-role="primary">${dbKindOptions(roles, roles.primary)}</select>
+        <select data-db-role="primary"${lock}>${dbKindOptions(roles, roles.primary)}</select>
         <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
       </span>
     </div>
@@ -212,7 +216,7 @@ function dbCardMarkup(db) {
         }</div>
       </div>
       <span class="selectbox">
-        <select data-db-role="secondary">${dbSecondaryOptions(roles, roles.secondary)}</select>
+        <select data-db-role="secondary"${lock}>${dbSecondaryOptions(roles, roles.secondary)}</select>
         <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
       </span>
     </div>
@@ -226,7 +230,7 @@ function dbCardMarkup(db) {
             : t("还没配置 MySQL 连接信息（.env 的 DATABASE_URL 或 DB_HOST / DB_USER / DB_PASSWORD / DB_NAME），暂时只能选 SQLite")
         }</div>
       </div>
-      <button class="btn btn--accent" type="button" data-db-act="roles">保存并切换</button>
+      <button class="btn btn--accent" type="button" data-db-act="roles"${lock}>保存并切换</button>
     </div>
 
     <div class="admin-facts">
@@ -249,7 +253,7 @@ function dbCardMarkup(db) {
         <div class="setting-row__label">刷新配置</div>
         <div class="setting-row__desc">${t("重读 <code>.env</code> 里的数据库与容灾参数，重建连接池并重新探活，不用重启服务")}</div>
       </div>
-      <button class="btn" type="button" data-db-act="refresh">刷新配置</button>
+      <button class="btn" type="button" data-db-act="refresh"${lock}>刷新配置</button>
     </div>
 
     <div class="setting-row">
@@ -259,7 +263,7 @@ function dbCardMarkup(db) {
           "丢弃旧连接池重新握手；当前跑在次库时会先把本地数据回迁到主库，成功才切回"
         )}</div>
       </div>
-      <button class="btn" type="button" data-db-act="primary">${t(
+      <button class="btn" type="button" data-db-act="primary"${lock}>${t(
         roles.primary === "mysql" ? "重新连接 MySQL" : "重新连接主库"
       )}</button>
     </div>
@@ -273,7 +277,7 @@ function dbCardMarkup(db) {
             : t("还没有设置次库，先在上面选一个类型再切")
         }</div>
       </div>
-      <button class="btn btn--subtle" type="button" data-db-act="fallback" ${f.enabled ? "" : "disabled"}>切到次库</button>
+      <button class="btn btn--subtle" type="button" data-db-act="fallback" ${f.enabled && canEdit ? "" : "disabled"}>切到次库</button>
     </div>
 
     <p class="admin-hint">连接串只显示到库名，密码在服务端已脱敏；换库、手动切换与刷新都会记进审计日志。</p>
@@ -525,8 +529,8 @@ function securityCardMarkup(info) {
         </label>
         <label class="field">
           <span class="field__label">${t("入口路径")}</span>
-          <span class="textbox"><input data-key="adminEntryPath" maxlength="32"
-            value="${escapeHtml(path)}" placeholder="manage-9f3k"
+          <span class="textbox"><input data-key="adminEntryPath" maxlength="128"
+            value="${escapeHtml(path)}" placeholder="manage-9f3k/part-2"
             ${canEditPath ? "" : "disabled"}></span>
         </label>
         <label class="field field--wide">
@@ -534,6 +538,9 @@ function securityCardMarkup(info) {
           <span class="textbox"><input readonly value="${escapeHtml(preview)}"></span>
         </label>
       </div>
+      <p class="admin-hint">${t(
+        "入口路径可以用 / 分层，每段 1–32 位字母 / 数字 / 下划线 / 连字符，最多 6 段；设置后只有这个完整路径能打开后台，旧路径立即 404。"
+      )}</p>
       <p class="admin-hint">${t(
         "域名需要解析并反向代理到管理后台端口（ADMIN_PORT）；与主站不同域名时，后台需要单独登录一次（会话 Cookie 不跨域名）。"
       )}</p>
@@ -1029,6 +1036,11 @@ export function renderAdmin(root, { tab } = {}) {
     const status = user.banned
       ? H`<span class="admin-badge is-banned" title="${escapeHtml(banTip)}">${t("已封禁")}</span>`
       : H`<span class="admin-badge is-ok">${t("正常")}</span>`;
+    // 封禁时勾了「连头像/昵称一起封」，列表里标一下，省得管理员以为没生效
+    const profileBan = [
+      user.avatarBanned ? H`<span class="admin-badge is-banned">${t("头像已隐藏")}</span>` : "",
+      user.nameBanned ? H`<span class="admin-badge is-banned">${t("昵称已隐藏")}</span>` : "",
+    ].join("");
     // 名称优先用昵称（display_name），登录名只在两者不同时作为次要标识
     const shownName = user.displayName || user.username;
     const alias = shownName !== user.username ? H`@${user.username} · ` : "";
@@ -1051,7 +1063,7 @@ export function renderAdmin(root, { tab } = {}) {
           user.trashCount ? t(" · 回收站 {n}", { n: user.trashCount }) : ""
         }</div>
         <div class="admin-cell">${formatTime(user.lastLoginAt)}</div>
-        <div>${status}</div>
+        <div>${status}${profileBan}</div>
         <div class="admin-actions" style="text-align:right">
           <button class="icon-btn" type="button" data-menu title="更多操作">
             <svg class="icon"><use href="#i-menu"/></svg>
@@ -1081,6 +1093,12 @@ export function renderAdmin(root, { tab } = {}) {
 
     const items = [
       { label: "查看审计日志", icon: "i-clock", onClick: () => openUserLogs(user) },
+      {
+        label: roleLock("修改用户资料"),
+        icon: "i-user",
+        disabled: lockedMember,
+        onClick: () => editProfile(user, reload),
+      },
       { label: "调整配额", icon: "i-cloud", onClick: () => changeQuota(user, reload) },
       {
         label: roleLock("重置密码"),
@@ -1154,6 +1172,78 @@ export function renderAdmin(root, { tab } = {}) {
       },
       items,
     });
+  }
+
+  async function editProfile(user, reload) {
+    const me = store.get().user || {};
+    const self = me.id === user.id;
+    // 用户名是登录标识，只有超管能动，而且不能在这里改自己（会把自己踢下线）
+    const canRename = Boolean(me.isSuper) && !self;
+    const fields = [];
+    if (canRename) {
+      fields.push({
+        name: "username",
+        label: t("用户名（登录名）"),
+        value: user.username,
+        maxlength: 32,
+        validate: (v) => (String(v || "").trim().length < 4 ? t("用户名至少 4 个字符") : null),
+      });
+    }
+    fields.push(
+      {
+        name: "displayName",
+        label: t("昵称"),
+        value: user.displayName === user.username ? "" : user.displayName || "",
+        placeholder: t("留空则显示用户名"),
+        maxlength: 32,
+      },
+      {
+        name: "email",
+        label: t("邮箱"),
+        value: user.email || "",
+        placeholder: t("留空表示解绑"),
+        maxlength: 254,
+      },
+      {
+        name: "emailVerified",
+        type: "checkbox",
+        label: t("标记邮箱为已验证"),
+        value: Boolean(user.emailVerified),
+      },
+      {
+        name: "bio",
+        type: "textarea",
+        label: t("个人简介"),
+        value: user.bio || "",
+        maxlength: 200,
+        rows: 3,
+      }
+    );
+    const values = await Dialog.form({
+      title: t("修改用户资料 · {name}", { name: user.username }),
+      message: t(
+        "直接修改该用户的昵称、邮箱与简介。用户名改动会让该用户退出所有已登录设备，WebDAV 需要重新网页登录一次后恢复；昵称 / 邮箱 / 简介立即生效。"
+      ),
+      confirmText: "保存",
+      fields,
+    });
+    if (!values) return;
+    const payload = {
+      displayName: String(values.displayName || "").trim(),
+      email: String(values.email || "").trim(),
+      emailVerified: Boolean(values.emailVerified),
+      bio: String(values.bio || "").trim(),
+    };
+    if (canRename && String(values.username || "").trim() !== user.username) {
+      payload.username = String(values.username || "").trim();
+    }
+    try {
+      await api.patch(`/api/admin/users/${user.id}`, payload);
+      Toast.success(t("用户资料已更新"));
+      reload();
+    } catch (err) {
+      Toast.error(err.message);
+    }
   }
 
   async function changeQuota(user, reload) {
@@ -1323,6 +1413,18 @@ export function renderAdmin(root, { tab } = {}) {
           value: reban ? "0" : "7",
           options: BAN_DAYS,
         },
+        {
+          name: "avatarBanned",
+          type: "checkbox",
+          label: t("同时封禁头像（解封后恢复原头像）"),
+          value: reban ? Boolean(user.avatarBanned) : false,
+        },
+        {
+          name: "nameBanned",
+          type: "checkbox",
+          label: t("同时封禁昵称（解封后恢复原昵称）"),
+          value: reban ? Boolean(user.nameBanned) : false,
+        },
       ],
     });
     if (!values) return;
@@ -1331,6 +1433,8 @@ export function renderAdmin(root, { tab } = {}) {
         banned: true,
         banReason: values.reason.trim(),
         banDays: Number(values.days),
+        avatarBanned: Boolean(values.avatarBanned),
+        nameBanned: Boolean(values.nameBanned),
       });
       Toast.success(t("账号已封禁"));
       reload();

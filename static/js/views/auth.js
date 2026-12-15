@@ -1022,6 +1022,11 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         credential: assertion,
         username: account,
       });
+      // 开了两步验证：通行密钥验完还只算第一步，继续走邮箱验证码
+      if (data?.twoFactor?.required) {
+        enterTwoFactor(data.twoFactor);
+        return;
+      }
       onSuccess?.(data.user);
     } catch (err) {
       if (err instanceof ApiError) showError(err.message);

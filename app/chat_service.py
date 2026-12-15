@@ -1367,6 +1367,9 @@ def _inbox_folder(db: Session, me: User) -> Node:
             Node.type == "folder",
             Node.name == name,
             Node.deleted_at.is_(None),
+            # 快传暂存副本不能当收件目录：否则别人发一个同名空文件夹过来，
+            # 聊天里「保存到我的文件」就会存进这个待删目录，拒绝/过期时被一起清掉
+            Node.quick_owned.is_(False),
         )
         .limit(1)
     )

@@ -149,8 +149,15 @@ def _check_remote() -> dict:
     return payload
 
 
+_fetch_lock = threading.Lock()
+
+
 def check(force: bool = False) -> dict:
-    """返回检查结果；force 仅管理员可用（由路由层限制）。"""
+    """返回检查结果；force 仅管理员可用（由路由层限制）。
+
+    远端请求放在单飞锁里：普通用户同时点「检查更新」时只发一次 GitHub 请求，
+    后到的等前一个写完缓存后直接读结果，不再各自打上游。
+    """
     global _last_force
     now = time.time()
     with _lock:
@@ -168,24 +175,32 @@ def check(force: bool = False) -> dict:
         if force:
             _last_force = now
 
-    try:
-        payload = _check_remote()
-        ttl = CACHE_TTL
-    except Exception as exc:  # noqa: BLE001
-        payload = {
-            "ok": False,
-            "current": settings.VERSION,
-            "latest": None,
-            "hasUpdate": False,
-            "commit": None,
-            "checkedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "cached": False,
-            "error": _friendly_error(exc),
-        }
-        ttl = FAIL_TTL
+    with _fetch_lock:
+        # 排队期间可能已经有别的请求刷新过缓存了
+        with _lock:
+            cached = _cache["payload"]
+            if cached and time.time() - _cache["at"] < _cache["ttl"]:
+                result = dict(cached)
+                result["cached"] = True
+                return result
+        try:
+            payload = _check_remote()
+            ttl = CACHE_TTL
+        except Exception as exc:  # noqa: BLE001
+            payload = {
+                "ok": False,
+                "current": settings.VERSION,
+                "latest": None,
+                "hasUpdate": False,
+                "commit": None,
+                "checkedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "cached": False,
+                "error": _friendly_error(exc),
+            }
+            ttl = FAIL_TTL
 
-    with _lock:
-        _cache.update({"at": now, "ttl": ttl, "payload": payload})
+        with _lock:
+            _cache.update({"at": time.time(), "ttl": ttl, "payload": payload})
     return payload
 
 
@@ -408,28 +423,33 @@ def _auto_due(at_time: tuple[int, int] | None, interval_hours: int, last_run: fl
     return now - last_run >= interval_hours * 3600
 
 
+def _auto_once(last_run: float) -> float:
+    """跑一轮自动更新判断，返回新的 last_run。
+
+    「已是最新」也返回当前时间：以前只在更新成功/失败时记时间，结果已是最新时
+    每个 60 秒循环都会再 git fetch 一次。拆成函数是为了回归脚本能直接调。
+    """
+    from . import db_failover
+
+    db = db_failover.current_sessionmaker()()
+    try:
+        enabled, interval, at_time = _schedule_config(db)
+    finally:
+        db.close()
+    now = time.time()
+    if enabled and _auto_due(at_time, interval, last_run, now):
+        # 直接 git fetch + 快进即可判断并更新，不依赖 GitHub API 令牌
+        apply_update(restart=True, trigger="auto")
+        return time.time()
+    return last_run
+
+
 def _auto_loop() -> None:
     time.sleep(300)  # 启动后先稳 5 分钟，避免开机就折腾
     last_run = 0.0
     while True:
         try:
-            from . import db_failover
-
-            db = db_failover.current_sessionmaker()()
-            try:
-                enabled, interval, at_time = _schedule_config(db)
-            finally:
-                db.close()
-            now = time.time()
-            if enabled and _auto_due(at_time, interval, last_run, now):
-                # 直接 git fetch + 快进即可判断并更新，不依赖 GitHub API 令牌
-                result = apply_update(restart=True, trigger="auto")
-                if result.get("updated"):
-                    last_run = time.time()
-                elif not result.get("ok"):
-                    # 失败也别疯狂重试：按当前节奏推迟一轮
-                    last_run = now
-                # 「已经是最新版本」不动 last_run：下个间隔/明天再试
+            last_run = _auto_once(last_run)
         except Exception:  # noqa: BLE001 - 后台任务不能把服务带崩
             pass
         time.sleep(60)

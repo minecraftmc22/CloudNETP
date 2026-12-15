@@ -62,12 +62,51 @@ def apply_ban(
     db.add(user)
 
 
+PROFILE_BAN_NAME = "已封禁用户"
+
+
+def set_profile_ban(
+    db: Session, user: User, *, avatar: bool | None = None, name: bool | None = None
+) -> list[str]:
+    """封禁/解禁头像与昵称（管理后台封禁弹窗里的两个可选项）。
+
+    封禁 = 从展示字段上摘下来并暂存原值；解封 = 原样放回。用户名（username）
+    不动，它仍是登录标识，后台列表也靠它定位账号。
+    """
+    changed: list[str] = []
+    if avatar is not None and bool(avatar) != bool(user.avatar_banned):
+        if avatar:
+            user.ban_avatar_saved = user.avatar
+            user.avatar = None
+            user.avatar_banned = True
+        else:
+            user.avatar = user.ban_avatar_saved
+            user.ban_avatar_saved = None
+            user.avatar_banned = False
+        changed.append("avatar")
+    if name is not None and bool(name) != bool(user.name_banned):
+        if name:
+            user.ban_name_saved = user.display_name
+            user.display_name = PROFILE_BAN_NAME
+            user.name_banned = True
+        else:
+            user.display_name = user.ban_name_saved
+            user.ban_name_saved = None
+            user.name_banned = False
+        changed.append("name")
+    if changed:
+        db.add(user)
+    return changed
+
+
 def clear_ban(db: Session, user: User) -> None:
     user.banned = False
     user.ban_reason = None
     user.banned_at = None
     user.ban_until = None
     user.banned_by = None
+    # 解封（含到期自动解封）把封禁期间摘下来的头像/昵称一起恢复
+    set_profile_ban(db, user, avatar=False, name=False)
     db.add(user)
 
 

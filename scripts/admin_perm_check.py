@@ -147,6 +147,9 @@ def main() -> int:
                 "captchaId": "", "captcha": "0000", "agree": True,
             })
             check(f"注册 {name}", st == 201, str(st))
+            if st != 201:
+                log_file.flush()
+                print((work / "server.log").read_text(encoding="utf-8", errors="replace")[-2500:])
 
         con = sqlite3.connect(db_path)
         con.execute("UPDATE users SET role=1, is_super=1 WHERE username=?", (names["super"],))
@@ -204,6 +207,106 @@ def main() -> int:
         check("超管可以封禁管理员", st == 200, str(st))
         st, body = sup.call("PATCH", f"/api/admin/users/{ids[names['other']]}", {"banned": False})
         check("超管可以解封管理员", st == 200, str(st))
+
+        # ---------------- 数据库切换：只有超管 ----------------
+        st, body = admin.call("GET", "/api/admin/db")
+        check("普通管理员可以看数据库状态", st == 200, str(st))
+        for label, path, data in (
+            ("刷新数据库配置", "/api/admin/db/refresh", {}),
+            ("切换主库/次库", "/api/admin/db/roles", {"primary": "sqlite", "secondary": "none"}),
+            ("重连数据库", "/api/admin/db/reconnect", {"target": "primary"}),
+        ):
+            st, body = admin.call("POST", path, data)
+            check(f"普通管理员被拦：{label}", st == 403, str(st))
+
+        # ---------------- 修改用户资料 + 封禁头像/昵称 ----------------
+        target_name = f"tg{stamp}"
+        st, _ = Client(base).call("POST", "/api/auth/register", {
+            "username": target_name, "password": "abc12345",
+            "captchaId": "", "captcha": "0000", "agree": True,
+        })
+        check("注册被管理的普通用户", st == 201, str(st))
+        con = sqlite3.connect(db_path)
+        target_id = con.execute(
+            "SELECT id FROM users WHERE username=?", (target_name,)
+        ).fetchone()[0]
+        # 造一个头像文件名，验证封禁时从展示字段摘下来、解封后原样恢复
+        con.execute("UPDATE users SET avatar='fake-avatar.webp' WHERE id=?", (target_id,))
+        con.commit()
+        con.close()
+
+        st, body = admin.call("PATCH", f"/api/admin/users/{target_id}", {
+            "displayName": "回归昵称", "bio": "回归简介",
+            "email": "target@example.test", "emailVerified": True,
+        })
+        row = (body or {}).get("user", {}) if isinstance(body, dict) else {}
+        check(
+            "普通管理员可以改昵称/简介/邮箱",
+            st == 200 and row.get("displayName") == "回归昵称" and row.get("emailVerified") is True,
+            f"{st} {row.get('displayName')}",
+        )
+        st, _ = admin.call("PATCH", f"/api/admin/users/{target_id}", {"username": "hacked_name"})
+        check("普通管理员不能改用户名", st == 403, str(st))
+        renamed = f"rn{stamp}"
+        st, body = sup.call("PATCH", f"/api/admin/users/{target_id}", {"username": renamed})
+        check("超管可以改用户名", st == 200, str(st))
+        st, _ = Client(base).call("POST", "/api/auth/login", {
+            "username": renamed, "password": "abc12345", "captchaId": "", "captcha": "0000"})
+        check("改完用户名能用新名字登录", st == 200, str(st))
+
+        st, body = sup.call("PATCH", f"/api/admin/users/{target_id}", {
+            "avatarBanned": True, "nameBanned": True})
+        row = (body or {}).get("user", {}) if isinstance(body, dict) else {}
+        check(
+            "封禁头像/昵称立即隐藏",
+            st == 200
+            and row.get("avatarUrl") is None
+            and row.get("displayName") == "已封禁用户",
+            f"{st} {row.get('displayName')} {row.get('avatarUrl')}",
+        )
+        st, body = admin.call("GET", f"/api/admin/users?query={renamed}")
+        items = ((body or {}).get("items") or []) if isinstance(body, dict) else []
+        item = next((u for u in items if u.get("id") == target_id), {})
+        check(
+            "列表里标记头像/昵称已封禁",
+            item.get("avatarBanned") is True and item.get("nameBanned") is True,
+            str(item.get("avatarBanned")) + "/" + str(item.get("nameBanned")),
+        )
+        target_client = Client(base)
+        st, _ = target_client.call("POST", "/api/auth/login", {
+            "username": renamed, "password": "abc12345", "captchaId": "", "captcha": "0000"})
+        check("只封资料不封账号仍能登录", st == 200, str(st))
+        st, _ = target_client.call("PATCH", "/api/me/profile", {"displayName": "我要改回来"})
+        check("昵称封禁期间用户改不了昵称", st == 403, str(st))
+        st, _ = target_client.call("DELETE", "/api/me/avatar")
+        check("头像封禁期间用户删不了头像", st == 403, str(st))
+
+        st, body = sup.call("PATCH", f"/api/admin/users/{target_id}", {
+            "avatarBanned": False, "nameBanned": False})
+        row = (body or {}).get("user", {}) if isinstance(body, dict) else {}
+        check(
+            "解禁后头像/昵称恢复",
+            st == 200
+            and row.get("displayName") == "回归昵称"
+            and row.get("avatarUrl") == "/api/avatar/fake-avatar.webp",
+            f"{st} {row.get('displayName')} {row.get('avatarUrl')}",
+        )
+
+        # 随封禁一起勾选，解封时自动恢复
+        st, _ = sup.call("PATCH", f"/api/admin/users/{target_id}", {
+            "banned": True, "banReason": "资料封禁回归", "banDays": 1,
+            "avatarBanned": True, "nameBanned": True})
+        check("封禁账号并同时封资料", st == 200, str(st))
+        st, body = sup.call("PATCH", f"/api/admin/users/{target_id}", {"banned": False})
+        row = (body or {}).get("user", {}) if isinstance(body, dict) else {}
+        check(
+            "解封后资料自动恢复",
+            st == 200
+            and row.get("displayName") == "回归昵称"
+            and row.get("avatarBanned") is False
+            and row.get("nameBanned") is False,
+            f"{st} {row.get('displayName')}",
+        )
 
         # 管理员自己仍然碰不到自己的角色，删不掉自己
         st, _ = admin.call("PATCH", f"/api/admin/users/{ids[names['admin']]}", {"role": 0})

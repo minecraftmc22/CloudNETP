@@ -39,6 +39,8 @@ _started = False
 _lock = threading.Lock()
 # 上次回收「未提交的申诉附件」的时间戳，tick 每分钟跑一次，这里限到每小时一次
 _attach_purged_at = 0.0
+# 上传会话 GC：以前只在启动时跑，过配额被 413 的会话分片会一直躺在盘上
+_uploads_gc_at = 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -311,6 +313,20 @@ def tick() -> None:
             except Exception:  # noqa: BLE001 - 附属任务失败不能挡住正常清理
                 session.rollback()
                 log.exception("回收申诉附件失败")
+        # 过期上传会话同样按小时收：启动时那次管不到长期运行的进程
+        global _uploads_gc_at
+        if time.time() - _uploads_gc_at >= 3600:
+            _uploads_gc_at = time.time()
+            from . import upload_service as us
+
+            try:
+                stale = us.gc_stale_sessions(session)
+                session.commit()
+                if stale:
+                    log.info("回收过期上传会话 %s 个", stale)
+            except Exception:  # noqa: BLE001
+                session.rollback()
+                log.exception("回收上传会话失败")
         cfg = config(session)
         if not cfg["enabled"]:
             return

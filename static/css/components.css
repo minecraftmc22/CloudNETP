@@ -122,6 +122,23 @@
   font-weight: 500;
 }
 
+/* 对话框里的复选框行（如封禁时「连头像一起封」） */
+.dialog-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: calc(13px * var(--font-scale));
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.dialog-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .textbox {
   display: flex;
   align-items: center;

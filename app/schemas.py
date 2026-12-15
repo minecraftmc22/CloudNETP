@@ -492,6 +492,15 @@ class AdminUserPatchIn(CamelModel):
     # 封禁原因（最多 200 字）与时长：0 / 不传 = 永久
     ban_reason: str | None = Field(default=None, max_length=200)
     ban_days: int | None = Field(default=None, ge=0, le=3650)
+    # 封禁时是否连头像 / 昵称一起封（解封时自动恢复）
+    avatar_banned: bool | None = None
+    name_banned: bool | None = None
+    # 修改资料：传空串表示清空（昵称回落到用户名、邮箱解绑）
+    username: str | None = Field(default=None, max_length=32)
+    display_name: str | None = Field(default=None, max_length=32)
+    bio: str | None = Field(default=None, max_length=200)
+    email: str | None = Field(default=None, max_length=254)
+    email_verified: bool | None = None
 
 
 class AdminSettingsIn(CamelModel):
@@ -624,7 +633,8 @@ class AiAuditApplyIn(CamelModel):
 
 
 class AdminSecurityIn(CamelModel):
-    path: str | None = Field(default=None, max_length=64)
+    # 入口路径支持多段（a/b/c）；细节与长度上限由 admin_entry.normalize 统一校验
+    path: str | None = Field(default=None, max_length=128)
     # 后台对外域名：http(s)://host[:port][/path]
     public_url: str | None = Field(default=None, max_length=300)
 

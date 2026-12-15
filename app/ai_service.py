@@ -47,6 +47,7 @@ from . import (
     settings_store,
     storage,
     theme_color,
+    upload_service,
 )
 from .config import settings
 from .models import Node, User, utcnow
@@ -174,6 +175,12 @@ HARD_MAX_TOOL_ROUNDS = 200
 # 每个都会真的落到数据库上。
 MAX_TOOL_CALLS_PER_ROUND = 8
 MAX_TOOL_CALLS_PER_REQUEST = 40
+# 上游（可能是用户自己填的 baseUrl）同样不可信：SSE 分片可以无限长，工具参数
+# 与文本缓冲必须在服务端设上限，否则 16MB 分片就能把进程内存打到几十 MB 以上。
+MAX_TOOL_INDEX = 64
+MAX_TOOL_ARGS_CHARS = 4 * 1024 * 1024
+MAX_TOOL_ARGS_TOTAL_CHARS = 8 * 1024 * 1024
+MAX_STREAM_TEXT_CHARS = 2 * 1024 * 1024
 HTTP_TIMEOUT = 180
 PROBE_TIMEOUT = 20
 
@@ -1339,6 +1346,8 @@ def _resolve_path(db: Session, user_id: int, path: str) -> Node | None:
             Node.user_id == user_id,
             Node.parent_id.is_(None) if parent_id is None else Node.parent_id == parent_id,
             Node.deleted_at.is_(None),
+            # 快传暂存副本不属于「我的文件」，AI 不能看见、更不能借着路径改它们
+            Node.quick_owned.is_(False),
             func.lower(Node.name) == name.lower(),
         )
         node = db.scalars(stmt).first()
@@ -1357,6 +1366,7 @@ def _find_child(db: Session, user_id: int, parent_id: int | None, name: str) -> 
         Node.user_id == user_id,
         Node.parent_id.is_(None) if parent_id is None else Node.parent_id == parent_id,
         Node.deleted_at.is_(None),
+        Node.quick_owned.is_(False),
         func.lower(Node.name) == name.lower(),
     )
     return db.scalars(stmt).first()
@@ -1645,7 +1655,10 @@ def _run_tool(
         data = content.encode("utf-8")
         old_size = int(existing.size or 0) if existing is not None else 0
         delta = len(data) - old_size
-        if delta > 0 and (user.used_bytes or 0) + delta > (user.quota_bytes or 0):
+        # 快传副本虽然不计 used_bytes，但同样占磁盘；写文件要把它一起算进配额，
+        # 否则反复覆盖写能把 quick 节点越写越大而网盘用量一直是 0。
+        reserved = int(user.used_bytes or 0) + upload_service.quick_bytes(db, user.id)
+        if delta > 0 and reserved + delta > (user.quota_bytes or 0):
             raise ToolError("存储空间不够了，先清一清回收站或者扩容吧")
         sha, size = _store_bytes(data)
         mime = mimetypes.guess_type(file_name)[0] or "text/plain"
@@ -2230,6 +2243,7 @@ def _stream_openai(
             payload["reasoning_effort"] = "medium"
 
         calls: dict[int, dict] = {}
+        args_total = 0
         text_seen = False
         while True:
             try:
@@ -2275,16 +2289,26 @@ def _stream_openai(
                         if isinstance(piece, str) and piece:
                             text_seen = True
                             yield ("delta", {"text": piece})
-                        for call in delta.get("tool_calls") or []:
-                            index = int(call.get("index") or 0)
-                            slot = calls.setdefault(index, {"id": "", "name": "", "args": ""})
-                            if call.get("id"):
-                                slot["id"] = call["id"]
-                            fn = call.get("function") or {}
-                            if fn.get("name"):
-                                slot["name"] = fn["name"]
-                            if fn.get("arguments"):
-                                slot["args"] += fn["arguments"]
+                        if use_tools:
+                            for call in delta.get("tool_calls") or []:
+                                index = int(call.get("index") or 0)
+                                if index < 0 or index >= MAX_TOOL_INDEX:
+                                    raise AiError("上游返回的工具调用过多，已中止")
+                                slot = calls.setdefault(index, {"id": "", "name": "", "args": ""})
+                                if call.get("id"):
+                                    slot["id"] = str(call["id"])[:200]
+                                fn = call.get("function") or {}
+                                if fn.get("name"):
+                                    slot["name"] = str(fn["name"])[:100]
+                                piece = fn.get("arguments")
+                                if piece:
+                                    piece = str(piece)
+                                    if len(slot["args"]) + len(piece) > MAX_TOOL_ARGS_CHARS:
+                                        raise AiError("上游返回的工具参数过大，已中止")
+                                    args_total += len(piece)
+                                    if args_total > MAX_TOOL_ARGS_TOTAL_CHARS:
+                                        raise AiError("上游返回的工具参数过大，已中止")
+                                    slot["args"] += piece
                 break
             except AiError as exc:
                 # 服务商不认 stream_options：去掉这个参数把同一轮再发一次。
@@ -2477,9 +2501,11 @@ def _stream_anthropic(
             payload["max_tokens"] = max(max_tokens, budget + 512)
 
         blocks: dict[int, dict] = {}
+        args_total = 0
         stop_reason = ""
         text_seen = False
         text_buffer: list[str] = []
+        text_chars = 0
 
         with _response(
             chat_url,
@@ -2517,10 +2543,12 @@ def _stream_anthropic(
                 if kind == "content_block_start":
                     block = obj.get("content_block") or {}
                     index = int(obj.get("index") or 0)
-                    if block.get("type") == "tool_use":
+                    if use_tools and block.get("type") == "tool_use":
+                        if index < 0 or index >= MAX_TOOL_INDEX:
+                            raise AiError("上游返回的工具调用过多，已中止")
                         blocks[index] = {
-                            "id": block.get("id") or "",
-                            "name": block.get("name") or "",
+                            "id": str(block.get("id") or "")[:200],
+                            "name": str(block.get("name") or "")[:100],
                             "args": "",
                         }
                     continue
@@ -2528,14 +2556,26 @@ def _stream_anthropic(
                     index = int(obj.get("index") or 0)
                     delta = obj.get("delta") or {}
                     if delta.get("type") == "text_delta" and delta.get("text"):
+                        piece = str(delta["text"])
+                        text_chars += len(piece)
+                        if text_chars > MAX_STREAM_TEXT_CHARS:
+                            raise AiError("上游返回的文本过长，已中止")
                         text_seen = True
-                        text_buffer.append(delta["text"])
-                        yield ("delta", {"text": delta["text"]})
+                        text_buffer.append(piece)
+                        yield ("delta", {"text": piece})
                     elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
                         yield ("think", {"text": delta["thinking"]})
-                    elif delta.get("type") == "input_json_delta":
+                    elif delta.get("type") == "input_json_delta" and use_tools:
+                        partial = str(delta.get("partial_json") or "")
+                        if index < 0 or index >= MAX_TOOL_INDEX:
+                            raise AiError("上游返回的工具调用过多，已中止")
                         slot = blocks.setdefault(index, {"id": "", "name": "", "args": ""})
-                        slot["args"] += delta.get("partial_json") or ""
+                        if len(slot["args"]) + len(partial) > MAX_TOOL_ARGS_CHARS:
+                            raise AiError("上游返回的工具参数过大，已中止")
+                        args_total += len(partial)
+                        if args_total > MAX_TOOL_ARGS_TOTAL_CHARS:
+                            raise AiError("上游返回的工具参数过大，已中止")
+                        slot["args"] += partial
                     continue
                 if kind == "message_delta":
                     stop_reason = (obj.get("delta") or {}).get("stop_reason") or stop_reason

@@ -20,7 +20,9 @@ from fastapi import HTTPException, Request, Response, status
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from . import dl_ticket
 from . import node_service as ns
+from . import storage
 from .models import BlockedBlob, Node, Share, User, utcnow
 from .profile_service import author_payload
 from .security import (
@@ -541,11 +543,51 @@ def has_download_ticket(request: Request, share: Share, node: Node) -> bool:
     )
 
 
+def _request_used(request: Request, node: Node) -> int:
+    """本次响应会下发多少字节（无 Range = 整文件；非法 Range 按整文件算）。"""
+    size = max(int(node.size or 0), 0)
+    if size <= 0:
+        return 0
+    span = storage.request_span(request, size)
+    if span is None:
+        return size
+    start, end = span
+    return max(0, end - start + 1)
+
+
+def is_download_continuation(request: Request, share: Share, node: Node) -> bool:
+    """带着续传票据、从中间开始，且这张票据的字节预算还够 → 同一次下载的后续分段。"""
+    raw = (request.headers.get("range") or "").strip().lower()
+    if not raw.startswith("bytes="):
+        return False
+    size = max(int(node.size or 0), 0)
+    if size <= 0:
+        return False
+    span = storage.request_span(request, size)
+    if span is None:
+        return False
+    start, end = span
+    if start == 0:
+        return False
+    ticket = request.cookies.get(dl_cookie_name(share.token))
+    if not ticket or not verify_resource("share-dl", share.id, ticket, _dl_extra(request, share, node)):
+        return False
+    # 票据只能覆盖一份文件的传输量：重放 bytes=1- 会很快把预算花光
+    return dl_ticket.claim(ticket, end - start + 1, DL_TICKET_TTL)
+
+
 def set_download_cookie(
-    response: Response, request: Request, share: Share, node: Node
+    response: Response, request: Request, share: Share, node: Node, used: int | None = None
 ) -> None:
     value = sign_resource(
         "share-dl", share.id, ttl=DL_TICKET_TTL, extra=_dl_extra(request, share, node)
+    )
+    # 新票据的预算 = 文件大小 - 本次已经发出去的字节；后续续传从这里扣
+    dl_ticket.grant(
+        value,
+        int(node.size or 0),
+        _request_used(request, node) if used is None else used,
+        DL_TICKET_TTL,
     )
     response.set_cookie(
         key=dl_cookie_name(share.token),
@@ -555,17 +597,6 @@ def set_download_cookie(
         samesite="lax",
         path=f"/api/public/shares/{share.token}",
     )
-
-
-def is_download_continuation(request: Request, share: Share, node: Node) -> bool:
-    """带着续传票据、不是从头开始的 Range → 同一次下载的后续分段。"""
-    raw = (request.headers.get("range") or "").strip().lower()
-    if not raw.startswith("bytes="):
-        return False
-    start = raw[6:].split(",")[0].split("-", 1)[0].strip()
-    if start.isdigit() and int(start) == 0:
-        return False
-    return has_download_ticket(request, share, node)
 
 
 def count_download(db: Session, share: Share) -> None:

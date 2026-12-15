@@ -286,18 +286,31 @@ def main() -> int:
         print("\n[E] 续传票据")
         status, data = create_share(nodeId=FILE_ID, maxDownloads=5)
         token = (data.get("share") or {}).get("token", "")
-        code, headers, body, raw = download(token, range_header="bytes=0-")
+        # 用一个小分段开头：首段计次后剩下的字节才是这张票据的预算
+        code, headers, body, raw = download(token, range_header="bytes=0-7")
         ticket_name = f"cn_dl_{token[:12]}"
         ticket = set_cookie_value(raw, ticket_name)
-        check("第一段下发续传票据", code == 206 and bool(ticket), f"{code} {ticket[:16]}")
+        check("第一段下发续传票据", code == 206 and body == PAYLOAD[:8] and bool(ticket), f"{code} {ticket[:16]}")
         code, _h, body, _r = download(token, range_header="bytes=8-", cookie=f"{ticket_name}={ticket}")
-        check("带票据的中间段不计次", code == 206 and share_count(token) == 1, share_count(token))
+        check("带票据的中间段不计次", code == 206 and body == PAYLOAD[8:] and share_count(token) == 1, share_count(token))
         code, _h, _b, _r = download(token, range_header="bytes=8-")
         check("没票据的中间段照样计次", code == 206 and share_count(token) == 2, share_count(token))
 
+        print("\n[E2] 票据不能重放整包（bytes=1- 无限下载）")
+        status, data = create_share(nodeId=FILE_ID, maxDownloads=2)
+        token = (data.get("share") or {}).get("token", "")
+        code, headers, _body, raw = download(token, range_header="bytes=0-7")
+        ticket_name = f"cn_dl_{token[:12]}"
+        ticket = set_cookie_value(raw, ticket_name)
+        # 重放整包：票据预算只剩 len-8，bytes=1- 要 len-1，扣不动 → 必须重新计次
+        code, _h, body, _r = download(token, range_header="bytes=1-", cookie=f"{ticket_name}={ticket}")
+        check("票据 + bytes=1- 计第二次", code == 206 and body == PAYLOAD[1:] and share_count(token) == 2, f"{code} {share_count(token)}")
+        code, _h, _b, _r = download(token, range_header="bytes=1-", cookie=f"{ticket_name}={ticket}")
+        check("额度用完后再重放整包 410", code == 410, code)
+
         status, data = create_share(nodeId=FILE_ID, maxDownloads=1)
         token = (data.get("share") or {}).get("token", "")
-        code, headers, body, raw = download(token, range_header="bytes=0-")
+        code, headers, body, raw = download(token, range_header="bytes=0-7")
         ticket_name = f"cn_dl_{token[:12]}"
         ticket = set_cookie_value(raw, ticket_name)
         code, _h, _b, _r = download(token, range_header="bytes=8-", cookie=f"{ticket_name}={ticket}")
@@ -319,9 +332,13 @@ def main() -> int:
         pickup_code = pickup.get("code", "")
         check("生成取件码", code == 200 and bool(pickup_code), f"{code} {pickup_code}")
 
-        def pickup_dl(*, range_header: str = ""):
+        def pickup_dl(*, range_header: str = "", cookie: str = ""):
             headers = {"Range": range_header} if range_header else {}
-            return http(f"/api/public/quick/pickup/{pickup_code}/download?nodeId={FILE_ID}", headers=headers)
+            return http(
+                f"/api/public/quick/pickup/{pickup_code}/download?nodeId={FILE_ID}",
+                headers=headers,
+                cookie=cookie,
+            )
 
         code, _h, body, _r = pickup_dl(range_header="bytes=0-")
         check("取件码 Range: bytes=0- 计一次", code == 206 and body == PAYLOAD, code)
@@ -340,6 +357,24 @@ def main() -> int:
         check("新取件码第一次下载 200", code == 200, code)
         code, _h, _b, _r = pickup_dl(range_header="bytes=0-")
         check("第二次换 Range 也被拒 410", code == 410, code)
+
+        print("\n[F3] 取件码票据不能重放整包")
+        code, _h, body, _r = http(
+            "/api/quick/pickups",
+            method="POST",
+            body={"nodeIds": [FILE_ID], "days": 7, "maxUses": 2},
+            headers={"Origin": BASE},
+            cookie=COOKIE,
+        )
+        pickup_code = (json.loads(body or b"{}").get("pickup") or {}).get("code", "")
+        code, _h, body, raw = pickup_dl(range_header="bytes=0-7")
+        ticket_name = f"cn_dl_pickup_{pickup_code}"
+        ticket = set_cookie_value(raw, ticket_name)
+        check("取件码首段下发票据", code == 206 and bool(ticket), f"{code} {ticket[:16]}")
+        code, _h, body, _r = pickup_dl(range_header="bytes=1-", cookie=f"{ticket_name}={ticket}")
+        check("取件码票据 + bytes=1- 计第二次", code == 206 and body == PAYLOAD[1:], f"{code} {pickup_code}")
+        code, _h, _b, _r = pickup_dl(range_header="bytes=1-", cookie=f"{ticket_name}={ticket}")
+        check("取件码额度用完后再重放 410", code == 410, code)
 
         print("\n[F2] 多文件取件码：转存要扣每个文件的次数")
         code, _h, body, _r = http(

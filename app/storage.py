@@ -154,6 +154,18 @@ def _iter_slice(path: Path, start: int, length: int) -> Iterator[bytes]:
             yield block
 
 
+def request_span(request: Request, size: int) -> tuple[int, int] | None:
+    """本次请求实际会下发的字节区间；无 Range = 整个文件，非法 Range = None。
+
+    只用于下载计次/续传预算，真正切流仍由 ``file_response`` 做；两边共用
+    ``_parse_range``，不会出现「按 A 区间算钱、发的是 B 区间」。
+    """
+    header = request.headers.get("range")
+    if not header:
+        return (0, max(size - 1, 0))
+    return _parse_range(header, size)
+
+
 def file_response(
     path: Path,
     filename: str,

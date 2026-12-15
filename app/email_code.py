@@ -63,6 +63,9 @@ class Challenge:
     code: str
     expires_at: float
     sent_at: float
+    # 发码时的来源 IP：匿名核验接口只允许同一来源核验，防止拿别人的邮箱
+    # 反复试错把验证码销毁，或据此探测「有没有正在进行的流程」。
+    issued_ip: str = ""
     attempts: int = field(default=0)
 
 
@@ -240,7 +243,9 @@ def issue(scene: str, target: str, device: str, ip: str = "") -> int:
             raise SendError("当前网络发送验证码太频繁，请明天再试", DEVICE_COOLDOWN)
 
         code = "".join(secrets.choice("0123456789") for _ in range(CODE_LENGTH))
-        _codes[key] = Challenge(code=code, expires_at=now + CODE_TTL_SECONDS, sent_at=now)
+        _codes[key] = Challenge(
+            code=code, expires_at=now + CODE_TTL_SECONDS, sent_at=now, issued_ip=ip_key
+        )
         _last_sent[key] = now
         sends.append(now)
         _device_log[dev] = sends
@@ -290,17 +295,25 @@ def _rollback(key: str, dev: str, code: str, sent_at: float, ip_key: str = "") -
                     _ip_log.pop(ip_key, None)
 
 
-def verify(scene: str, target: str, code: str) -> tuple[bool, str]:
+def verify(
+    scene: str, target: str, code: str, requester: str | None = None
+) -> tuple[bool, str]:
     """核验验证码。通过后立即作废。
 
     先比对、后计数：输对不算一次失败；第 MAX_ATTEMPTS 次输错就立即销毁，
     不给「还能再试一次」的错觉（以前是第 6 次才锁）。
+
+    ``requester`` 给匿名接口用：只有发码时的来源 IP 才能消耗尝试次数。
+    别人拿同一个邮箱乱试时直接当「已失效」处理，既不销毁验证码，也不暴露
+    「这个邮箱正在走流程」——返回的文案和没有验证码时完全一样。
     """
     now = time.time()
     key = _key(scene, target)
     with _lock:
         item = _codes.get(key)
         if item is None:
+            return False, "验证码已失效，请重新获取"
+        if requester is not None and item.issued_ip and item.issued_ip != requester:
             return False, "验证码已失效，请重新获取"
         if item.expires_at <= now:
             _codes.pop(key, None)

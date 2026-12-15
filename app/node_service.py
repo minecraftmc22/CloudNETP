@@ -292,11 +292,15 @@ def get_node(db: Session, user_id: int, node_id: int, *, allow_deleted: bool = F
 
 
 def require_parent(db: Session, user_id: int, parent_id: int | None) -> Node | None:
-    """校验目标文件夹：必须存在、属于自己、是文件夹、不在回收站。"""
+    """校验目标文件夹：必须存在、属于自己、是文件夹、不在回收站。
+
+    快传暂存副本（quick_owned）对外不可见，也不能被当成上传/复制/建目录的目标：
+    它们会在接收/拒绝/过期时整棵删除，往里写东西等于把文件放进定时炸弹。
+    """
     if parent_id is None:
         return None
     parent = get_node(db, user_id, parent_id)
-    if parent.type != "folder":
+    if parent.type != "folder" or parent.quick_owned:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "目标不是文件夹")
     return parent
 

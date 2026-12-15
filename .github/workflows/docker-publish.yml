@@ -28,6 +28,10 @@ on:
     tags:
       - "v*"          # v0.3.67
       - "[0-9]*"      # 0.3.67（不带 v 也认）
+  # 每周一 03:17 UTC 无条件重建一次：即使应用代码没变，也把 Debian base image
+  # 新发布的安全更新带进 latest（Docker Hub 扫描到的 glibc / openssl 等 CVE 多半靠这个消掉）
+  schedule:
+    - cron: "17 3 * * 1"
   workflow_dispatch:
     inputs:
       tag:
@@ -92,6 +96,10 @@ jobs:
               *-*) latest=false ;;
               *) latest=true ;;
             esac
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            # 定时安全重建：版本号不变也重发同名镜像，并更新 latest
+            tag="$version"
+            latest=true
           else
             tag="${INPUT_TAG:-$version}"
             if [ "${INPUT_LATEST:-false}" = "true" ]; then latest=true; else latest=false; fi

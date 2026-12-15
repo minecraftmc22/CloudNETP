@@ -35,6 +35,8 @@ def purge_account(db: Session, user: User, *, drop_avatar_file: bool = True) -> 
     """删除该账号及其全部数据，返回删掉了多少东西（给审计和前端提示用）。"""
     uid = user.id
     avatar = user.avatar
+    # 封禁头像时原文件暂存在这里，删号时也要一起清掉
+    saved_avatar = user.ban_avatar_saved
     cover = user.profile_cover
 
     node_ids = select(Node.id).where(Node.user_id == uid)
@@ -81,5 +83,7 @@ def purge_account(db: Session, user: User, *, drop_avatar_file: bool = True) -> 
     result = admin_service.purge_user(db, user)
     if drop_avatar_file:
         profile_service.drop_avatar(avatar)
+        if saved_avatar and saved_avatar != avatar:
+            profile_service.drop_avatar(saved_avatar)
         profile_service.drop_cover(cover)
     return {**result, "chats": counts["chats"], "quick": counts["quick"], "feedback": counts["feedback"]}
