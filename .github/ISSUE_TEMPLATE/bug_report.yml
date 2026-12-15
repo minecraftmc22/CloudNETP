@@ -1,0 +1,82 @@
+name: Bug 报告
+description: 功能异常、报错、界面问题或部署问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先搜索现有 Issue，并确认使用的是最新版本。
+        **安全问题不要发在这里**，请按 [SECURITY.md](https://github.com/minecraftmc22/CloudNETP/blob/main/SECURITY.md) 私密报告。
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已经搜索过现有 Issue，没有找到相同问题
+          required: true
+        - label: 我使用的是最新版本（或 main 分支 / 最新 Docker 镜像）
+          required: true
+        - label: 这不是安全漏洞（安全漏洞走 SECURITY.md 的私密渠道）
+          required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: 部署方式
+      options:
+        - Docker Compose
+        - 本地 Python（run.py）
+        - 其它 / 自己改过的部署
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 关于页、`/api/version` 或 Docker 镜像 tag
+      placeholder: 例如 0.6.64 / 镜像 0.6.64
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 操作系统、浏览器、Python、SQLite / MySQL、是否在反向代理后
+      placeholder: Windows 11 / Chrome 140 / Python 3.14 / SQLite / nginx
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从哪个页面、点了什么、输入了什么；能稳定复现最好
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 报错文案、HTTP 状态码、控制台异常都可以
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: 请先删掉 SECRET_KEY、Cookie、邮箱、数据库密码等敏感信息
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 是否只在某个浏览器 / 手机 / 特定文件上出现；最近改过什么配置

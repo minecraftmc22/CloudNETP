@@ -509,6 +509,12 @@ Cookie（完整请求头、`MUSIC_U=...` 一项或只贴值都认），服务端
 以上项目均按其各自许可证使用，完整条款见各项目仓库；Live2D Cubism SDK 不是开源软件，
 使用时请遵守 Live2D 的 SDK 许可。若这份列表漏掉了你正在使用的项目，欢迎提 Issue / PR 补上。
 
+### 参与贡献
+
+- 提交代码或文档前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)；
+- 安全漏洞请走 [SECURITY.md](SECURITY.md) 里的私密渠道，不要在公开 Issue 里贴利用细节；
+- 参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
 ### 贡献者
 
 感谢每一位提交代码、反馈问题、改进文档的人：

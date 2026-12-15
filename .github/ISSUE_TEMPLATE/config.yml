@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用文档
+    url: https://minecraftmc22.github.io/CloudNETP/
+    about: 部署、配置、反向代理、Docker 与常见问题
+  - name: 私密报告安全漏洞
+    url: https://github.com/minecraftmc22/CloudNETP/security/advisories/new
+    about: 不要在公开 Issue 里贴漏洞细节或利用代码，请走 GitHub 私密报告
+  - name: 查看更新日志
+    url: https://github.com/minecraftmc22/CloudNETP/releases
+    about: 每个版本改了什么、是否已修复你遇到的问题
