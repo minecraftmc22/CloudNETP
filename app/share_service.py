@@ -587,6 +587,22 @@ def count_download(db: Session, share: Share) -> None:
         )
 
 
+def count_content_access(db: Session, request: Request, share: Share, node: Node) -> bool:
+    """预览 / 读文本也算一次访问。
+
+    有次数上限的分享不能靠 ``/preview``、``/text`` 无限取全文（审计发现：
+    只调这两个接口时 download_count 永远是 0）。没有上限的分享不计次，
+    ``downloadCount`` 保持「下载」语义。返回这次是否计了次，调用方据此下发
+    续传票据，视频分段 / 后续请求不重复扣。
+    """
+    if share.max_downloads is None:
+        return False
+    if is_download_continuation(request, share, node):
+        return False
+    count_download(db, share)
+    return True
+
+
 def _guard(key: str) -> None:
     now = time.time()
     _prune_guard(_unlock_failures, now, _UNLOCK_WINDOW)

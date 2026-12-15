@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
@@ -453,11 +454,14 @@ def purge_user(db: Session, user: User) -> dict:
         db.scalar(select(func.count()).select_from(Share).where(Share.user_id == uid)) or 0
     )
 
-    # 分享先删：node_id 不是外键，留着会变成指向空气的记录
+# 分享先删：node_id 不是外键，留着会变成指向空气的记录
     db.execute(delete(Share).where(Share.user_id == uid))
     db.execute(delete(Node).where(Node.user_id == uid))
-    for sha in set(shas):
-        ns.release_blob(db, sha)
+    # 同一份内容可能出现在多个节点里：按出现次数递减，去重只减一次会让 ref_count 偏高、
+    # blob 永远删不掉（purge_node 里用的是同一套 Counter 口径）
+    counts = Counter(shas)
+    for sha, times in counts.items():
+        ns.release_blob(db, sha, times)
     db.execute(delete(UploadSession).where(UploadSession.user_id == uid))
     db.execute(delete(UserSetting).where(UserSetting.user_id == uid))
     # 好友关系与消息：外键 CASCADE 大多能带走，SQLite 下显式删更稳

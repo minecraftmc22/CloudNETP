@@ -319,8 +319,16 @@ def staged(db: Session, user_id: int) -> list[dict]:
 
 
 def _release(db: Session, row: AppealAttachment) -> None:
-    ns.release_blob(db, row.sha256)
+    """删附件并释放 blob 引用。
+
+    顺序很重要：先删行并 flush，再 release_blob。反过来时 release_blob 的
+    「归零兜底」会查到自己这行附件，把 ref_count 又加回 1 —— 附件没了，blob
+    和磁盘文件却永远留着。
+    """
+    sha256 = row.sha256
     db.delete(row)
+    db.flush()
+    ns.release_blob(db, sha256)
 
 
 def drop_staged(db: Session, user: User, attachment_id: int) -> None:

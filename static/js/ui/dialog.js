@@ -222,7 +222,9 @@ export const Dialog = {
     return result;
   },
 
-  /** 输入框 → Promise<string|null> */
+  /** 输入框 → Promise<string|null>
+   *  ``type`` 可以传 "password"（绑定第三方账号这类需要再输一次密码的场景）。
+   */
   async prompt({
     title = "输入",
     message = "",
@@ -231,6 +233,7 @@ export const Dialog = {
     placeholder = "",
     confirmText = "确定",
     validate,
+    type = "text",
   } = {}) {
     const result = await open({
       title,
@@ -239,7 +242,7 @@ export const Dialog = {
       confirmText,
       cancelText: "取消",
       showCancel: true,
-      fields: [{ name: "value", label, value, placeholder, validate }],
+      fields: [{ name: "value", label, value, placeholder, validate, type }],
     });
     if (!result) return null;
     return result.value;

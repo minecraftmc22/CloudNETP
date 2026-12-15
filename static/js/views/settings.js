@@ -1489,9 +1489,7 @@ export function renderSettings(root, { tab } = {}) {
             info.linked
               ? H`<button class="btn btn--subtle" type="button" data-oauth-unlink="${provider}">${t("解绑")}</button>`
               : info.ready
-                ? H`<a class="btn btn--subtle" href="/api/auth/oauth/${provider}/start?mode=bind&amp;next=${encodeURIComponent(
-                    "/#/settings"
-                  )}">${t("绑定")}</a>`
+                ? H`<button class="btn btn--subtle" type="button" data-oauth-bind="${provider}">${t("绑定")}</button>`
                 : H`<span class="chip">${t("未启用")}</span>`
           }
         </div>`;
@@ -1511,6 +1509,36 @@ export function renderSettings(root, { tab } = {}) {
   }
 
   q("[data-oauth-list]")?.addEventListener("click", async (event) => {
+    const bindBtn = event.target.closest("[data-oauth-bind]");
+    if (bindBtn) {
+      // 绑定前再验一次账号密码：偷到会话的人不知道密码，就绑不了自己的第三方账号
+      const provider = bindBtn.dataset.oauthBind;
+      const password = await Dialog.prompt({
+        title: t("绑定第三方账号"),
+        message: t(
+          "为保护账号安全，绑定前需要输入当前账号的密码；验证通过后才会跳转到 {provider}。",
+          { provider: OAUTH_LABELS[provider] || provider }
+        ),
+        label: t("当前密码"),
+        type: "password",
+        confirmText: t("验证并绑定"),
+      });
+      if (!password) return;
+      bindBtn.disabled = true;
+      try {
+        const data = await api.post(
+          `/api/auth/oauth/${encodeURIComponent(provider)}/bind`,
+          { password }
+        );
+        location.href = data.url;
+        return;
+      } catch (err) {
+        Toast.error(err.message || t("验证失败"));
+      } finally {
+        if (document.contains(bindBtn)) bindBtn.disabled = false;
+      }
+      return;
+    }
     const btn = event.target.closest("[data-oauth-unlink]");
     if (!btn) return;
     const provider = btn.dataset.oauthUnlink;

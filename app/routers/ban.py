@@ -281,13 +281,22 @@ def delete_attachment(
 
 
 def _can_view_attachment(request: Request, db: Session, row: AppealAttachment, ticket: str) -> bool:
-    """管理员看全部；附件主人用票据 / 封禁会话看自己的。"""
+    """管理员看全部；附件主人用票据 / 封禁会话看自己的。
+
+    cookie 直通也要走和 ``get_current_user`` 一样的会话校验：被设备下线（sid 撤销）
+    或已封禁的旧 cookie 不能在 /api/me 401、却还能在这里按 id 枚举附件。
+    """
     token = request.cookies.get(settings.COOKIE_NAME)
     payload = decode_token(token) if token else None
     if payload:
         user = db.get(User, int(payload.get("u", 0)))
         if user is not None and int(payload.get("v", 0)) == user.token_version:
-            if user.role == 1 or user.is_super or user.id == row.user_id:
+            alive = not user.banned
+            sid = payload.get("s")
+            if alive and sid:
+                sess = session_service.find_by_sid(db, str(sid))
+                alive = bool(sess and sess.user_id == user.id and sess.revoked_at is None)
+            if alive and (user.role == 1 or user.is_super or user.id == row.user_id):
                 return True
     viewer = _from_ticket(db, ticket or request.cookies.get(BAN_COOKIE, ""))
     if viewer is None:

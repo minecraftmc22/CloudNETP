@@ -110,7 +110,9 @@ export async function openGroupPanel(convId, { onChanged, onInvite } = {}) {
             <span class="grow"></span>
             ${conv.isOwner ? H`<button class="btn btn--subtle btn--danger" type="button" data-act="dissolve">${t("解散群聊")}</button>` : ""}
           </div>`
-            : H`<p class="muted">${conv.description || t("这个群还没有简介")}</p>`
+            : H`<p class="muted">${
+                conv.description ? escapeHtml(conv.description) : t("这个群还没有简介")
+              }</p>`
         }
       </div>`;
   }

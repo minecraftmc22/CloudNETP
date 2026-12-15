@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
@@ -37,9 +38,13 @@ from ..security import (
     hash_password,
     normalize_email,
     sign_oauth_state,
+    sign_resource,
     username_problem,
     verify_oauth_state,
+    verify_password,
+    verify_resource,
 )
+from ..schemas import OAuthBindIn
 from ..user_service import ensure_settings, log_action
 from .auth import _finish_login, _set_session
 
@@ -108,12 +113,38 @@ def _request_base(request: Request) -> str | None:
     return str(request.base_url).rstrip("/")
 
 
+@router.post("/auth/oauth/{provider}/bind")
+def oauth_bind_prepare(
+    provider: str,
+    payload: OAuthBindIn,
+    request: Request,
+    user: User = Depends(get_current_user),
+) -> dict:
+    """绑定前再认证：验一次当前账号密码，返回带短期证明的授权地址。
+
+    绑定后对方就能用第三方登录长期进入这个账号，属于高危操作，不能只凭会话；
+    证明只有 5 分钟，且绑定发起人与回调会话仍要一致（见 ``_bind``）。
+    """
+    check_origin(request)
+    if provider not in oauth_config.PROVIDERS:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "不支持的第三方登录方式")
+    if not user.password_hash or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "账号密码不正确")
+    proof = sign_resource("oauth-bind", user.id, ttl=300, extra=provider)
+    url = (
+        f"/api/auth/oauth/{provider}/start?mode=bind"
+        f"&proof={quote(proof, safe='')}&next={quote(SETTINGS_PATH, safe='')}"
+    )
+    return {"url": url}
+
+
 @router.get("/auth/oauth/{provider}/start")
 def oauth_start(
     provider: str,
     request: Request,
     next: str = "/",
     mode: str = "login",
+    proof: str = "",
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
     cfg = oauth_config.resolved()
@@ -127,6 +158,10 @@ def oauth_start(
         me = _optional_user(request, db)
         if me is None:
             return _fail("not_linked", "未登录却请求绑定")
+        # 绑定等于给账号加一把长期钥匙：光有会话不够，必须先验过账号密码。
+        # 偷到 cookie 的人不知道密码，也就没法把自己的第三方账号绑上来。
+        if not proof or not verify_resource("oauth-bind", me.id, proof, provider):
+            return _fail("state", "绑定需要先验证账号密码")
         uid = me.id
 
     state = sign_oauth_state(provider, "bind" if bind else "login", uid, next)
@@ -212,16 +247,9 @@ def _bind(
         return _ok(SETTINGS_PATH)  # 重复绑定当成功，别报错吓人
 
     setattr(me, column, ident["subject"])
-    # 顺手补一个已验证邮箱：第三方证明了邮箱归属，本地就不用再走一遍验证码
-    if ident["emailVerified"] and ident["email"] and not me.email:
-        taken = db.scalar(
-            select(User.id).where(
-                func.lower(User.email) == ident["email"], User.id != me.id
-            )
-        )
-        if not taken:
-            me.email = ident["email"]
-            me.email_verified = True
+    # 绑定只写 provider 侧的稳定 ID，**不碰账号邮箱**：第三方账号的邮箱是否已验证
+    # 我们无法完全信任，写进现有账号（还置成已验证）等于给了「换绑邮箱 → 找回密码」
+    # 的接管路径。要改邮箱请走「设置 → 账号」里带密码 + 邮箱验证码的流程。
     db.commit()
     log_action(db, "oauth_bind", me.id, {"provider": provider}, request)
     db.commit()

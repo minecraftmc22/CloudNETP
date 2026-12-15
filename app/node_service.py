@@ -305,9 +305,9 @@ def breadcrumb(db: Session, user_id: int, parent_id: int | None) -> list[dict]:
     """从根到当前目录的路径，第一项固定是根。"""
     trail: list[dict] = []
     current = parent_id
-    guard = 0
-    while current is not None and guard < MAX_DEPTH:
-        guard += 1
+    seen: set[int] = set()
+    while current is not None and current not in seen:
+        seen.add(current)
         node = db.get(Node, current)
         if not node or node.user_id != user_id:
             break
@@ -578,33 +578,41 @@ def move_node(db: Session, user: User, node: Node, target_parent: int | None) ->
 
 
 def ancestor_ids(db: Session, user_id: int, node_id: int | None) -> set[int]:
-    """自身 + 所有上级 id。"""
+    """自身 + 所有上级 id。
+
+    用 visited 集合防环，而不是 MAX_DEPTH 截断：截断会把 64 层以上的祖先漏掉，
+    「把顶层目录移进自己的深层子目录」就查不出环了。环上走到重复节点即停。
+    """
     result: set[int] = set()
     current = node_id
-    guard = 0
-    while current is not None and guard < MAX_DEPTH:
-        guard += 1
+    while current is not None and current not in result:
         result.add(current)
         parent = db.scalar(select(Node.parent_id).where(Node.id == current, Node.user_id == user_id))
         current = int(parent) if parent is not None else None
     return result
 
 
-def subtree_ids(db: Session, user_id: int, root_id: int) -> list[int]:
-    """广度优先收集整棵子树（含自身）。"""
+def subtree_ids(
+    db: Session, user_id: int, root_id: int, *, include_deleted: bool = False
+) -> list[int]:
+    """广度优先收集整棵子树（含自身）。
+
+    visited 集合既防环也免掉了 MAX_DEPTH 截断：正常但很深的目录树不会被漏掉，
+    异常数据里的环也能停下来。``include_deleted`` 给彻底删除用（活跃节点也要带走）。
+    """
     collected = [root_id]
+    seen = {root_id}
     frontier = [root_id]
-    guard = 0
-    while frontier and guard < MAX_DEPTH:
-        guard += 1
-        children = db.scalars(
-            select(Node.id).where(
-                Node.user_id == user_id,
-                Node.parent_id.in_(frontier),
-                Node.deleted_at.is_(None),
-            )
-        ).all()
-        frontier = [int(i) for i in children]
+    while frontier:
+        stmt = select(Node.id).where(
+            Node.user_id == user_id,
+            Node.parent_id.in_(frontier),
+        )
+        if not include_deleted:
+            stmt = stmt.where(Node.deleted_at.is_(None))
+        children = [int(i) for i in db.scalars(stmt).all()]
+        frontier = [i for i in children if i not in seen]
+        seen.update(frontier)
         collected.extend(frontier)
     return collected
 
@@ -674,28 +682,35 @@ def trash_subtree_ids(db: Session, user_id: int, root_id: int) -> list[int]:
     不能复用 ``subtree_ids``：那个函数筛 ``deleted_at IS NULL``，而进了回收站的子树
     每一层都带着删除标记，用它只会收集到根节点自己，深层文件行被落下 —— 父行没了、
     子行还在，变成永远清不掉的幽灵（还占配额）。
+
+    visited 集合防环；不做 MAX_DEPTH 截断，否则很深的回收站子树会漏删。
     """
     collected = [root_id]
+    seen = {root_id}
     frontier = [root_id]
-    guard = 0
-    while frontier and guard < MAX_DEPTH:
-        guard += 1
-        children = db.scalars(
+    while frontier:
+        children = [int(i) for i in db.scalars(
             select(Node.id).where(
                 Node.user_id == user_id,
                 Node.parent_id.in_(frontier),
                 # 只收回收站里的：万一有活跃子节点（不该出现）也绝不牵连
                 Node.deleted_at.is_not(None),
             )
-        ).all()
-        frontier = [int(i) for i in children]
+        ).all()]
+        frontier = [i for i in children if i not in seen]
+        seen.update(frontier)
         collected.extend(frontier)
     return collected
 
 
 def purge_node(db: Session, user: User, node: Node) -> int:
-    """彻底删除：整棵子树的节点行一起删，并按实际引用次数递减 blob 计数。"""
-    ids = trash_subtree_ids(db, user.id, node.id)
+    """彻底删除：整棵子树的节点行一起删，并按实际引用次数递减 blob 计数。
+
+    这里必须收**整棵子树（含活跃节点）**，不能像回收站还原那样只看 deleted_at：
+    「关闭回收站后普通删除」和「对活跃目录调 /purge」都会走到这里，
+    只删根行会把子节点变成父级指向空气的孤儿（列表看不到、配额照算、blob 不释放）。
+    """
+    ids = subtree_ids(db, user.id, node.id, include_deleted=True)
     blobs = db.scalars(
         select(Node.blob_sha256).where(Node.id.in_(ids), Node.blob_sha256.is_not(None))
     ).all()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import secrets
 import threading
 import time
@@ -1553,11 +1554,15 @@ def update_settings(
                     if k in value
                 }
             elif field == "surface_opacity":
-                # 只收白名单里的模块键，值夹到 0-100 的整数
+                # 只收白名单里的模块键，值夹到 0-100 的整数。
+                # 1e309 / Infinity / NaN 这类非有限浮点会让 round() 抛 OverflowError，
+                # 先 isfinite 过滤掉（JSON 里的 1e309 会解析成 inf，是能打过来的）
                 value = {
                     k: max(0, min(100, int(round(v))))
                     for k in ("nav", "titlebar", "panel", "dialog", "card")
-                    if isinstance((v := value.get(k)), (int, float)) and not isinstance(v, bool)
+                    if isinstance((v := value.get(k)), (int, float))
+                    and not isinstance(v, bool)
+                    and math.isfinite(v)
                 }
             elif field == "accent_style":
                 value = _clean_accent_style(value)

@@ -435,6 +435,23 @@ def main() -> int:
         except HTTPException as exc:
             check("内容哈希对不上被拒", exc.status_code == 409, str(exc.status_code))
 
+        # 附件删掉后 blob 引用要真的归零：只有附件这一份引用时，行和磁盘文件都该消失
+        lone = b"lone-attachment-bytes" * 12
+        lone_sha = hashlib.sha256(lone).hexdigest()
+        lone_res = raw_upload(lone, lone_sha, "单独附件.bin")
+        lone_id = int((lone_res.get("attachment") or {}).get("id") or 0)
+        check("单独附件已入库", bool(lone_id))
+        lone_blob = db.get(Blob, lone_sha)
+        check(
+            "blob 只有附件这一份引用",
+            lone_blob is not None and lone_blob.ref_count == 1,
+            getattr(lone_blob, "ref_count", None),
+        )
+        ban_router.delete_attachment(lone_id, carol_req, db, ticket=carol_ticket)
+        db.expire_all()
+        check("删附件后 blob 记录清掉", db.get(Blob, lone_sha) is None)
+        check("磁盘文件也回收", not storage.blob_exists(lone_sha))
+
         # 名额上限：每条申诉最多 5 个（含刚上传的这条）
         for i in range(4):
             db.add(
@@ -514,6 +531,26 @@ def main() -> int:
             check("别人不能取附件", False)
         except HTTPException as exc:
             check("别人不能取附件", exc.status_code == 403, str(exc.status_code))
+
+        # 被设备下线（sid 撤销）后的管理员 cookie：不能再按 id 枚举附件
+        from app import session_service
+
+        admin_sess = session_service.start_session(db, sup, carol_req)
+        db.commit()
+        revoked_admin = req(cookie=create_token(sup.id, sup.token_version, sid=admin_sess.sid))
+        code = getattr(
+            ban_router.get_attachment(uploaded["id"], revoked_admin, db, ticket=""),
+            "status_code",
+            0,
+        )
+        check("撤销前管理员能取附件", code == 200, code)
+        session_service.revoke_sid(db, sup.id, admin_sess.sid)
+        db.commit()
+        try:
+            ban_router.get_attachment(uploaded["id"], revoked_admin, db, ticket="")
+            check("撤销后管理员取附件被拒", False)
+        except HTTPException as exc:
+            check("撤销后管理员取附件被拒", exc.status_code == 403, str(exc.status_code))
 
         stale = AppealAttachment(
             user_id=carol.id,

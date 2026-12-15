@@ -312,7 +312,15 @@ def create_pickup(body: QuickPickupIn, request: Request, db: DbSession, user: Cu
         entries = []
         for item in body.items:
             node = _pickup_nodes(db, user, [item.node_id])[0]
-            entries.append({"node": node, "days": item.days, "maxUses": item.max_uses})
+            # items 里没填的字段回落到顶层设置。不能直接写 item.days / item.max_uses：
+            # 键存在但值是 None，会让 create_pickup 里的 entry.get(..., 外层值) 永远取到 None
+            entries.append(
+                {
+                    "node": node,
+                    "days": item.days if item.days is not None else body.days,
+                    "maxUses": item.max_uses if item.max_uses is not None else body.max_uses,
+                }
+            )
     else:
         nodes = _pickup_nodes(db, user, body.node_ids)
         entries = [

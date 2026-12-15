@@ -95,6 +95,29 @@ def main() -> int:
         check("清掉窗口外的 IP", "203.0.113.9" not in captcha._issue_log, list(captcha._issue_log))
         check("保留窗口内的 IP", "198.51.100.7" in captcha._issue_log, list(captcha._issue_log))
 
+    print("\n[D] 取件码限流：输对不清空试错桶")
+    from collections import deque
+
+    from fastapi import HTTPException
+
+    from app import quick_service as qs
+
+    ip = "203.0.113.200"
+    qs._pickup_tries.pop(ip, None)
+    stamp = time.time()
+    qs._pickup_tries[ip] = deque([stamp - i for i in range(qs._PICKUP_LIMIT)])
+    try:
+        qs.pickup_guard(ip)
+        check("打满后立即 429", False)
+    except HTTPException as exc:
+        check("打满后立即 429", exc.status_code == 429, exc.status_code)
+    qs.pickup_hit(ip)  # 命中一条合法取件码
+    try:
+        qs.pickup_guard(ip)
+        check("命中合法码后仍然限流", False)
+    except HTTPException as exc:
+        check("命中合法码后仍然限流", exc.status_code == 429, exc.status_code)
+
     print(f"\n结果：{PASS} 通过，{FAIL} 失败")
     return 1 if FAIL else 0
 

@@ -64,6 +64,7 @@ COOKIE = ""
 FILE_ID = 0
 FOLDER_ID = 0
 EXTRA_ID = 0
+TEXT_ID = 0
 PAYLOAD = b"share-download-smoke-body-" * 64
 
 
@@ -161,7 +162,7 @@ def download(token: str, *, range_header: str = "", cookie: str = ""):
 
 
 def seed() -> None:
-    global COOKIE, FILE_ID, FOLDER_ID, EXTRA_ID
+    global COOKIE, FILE_ID, FOLDER_ID, EXTRA_ID, TEXT_ID
     ensure_schema(engine)
     digest = hashlib.sha256(PAYLOAD).hexdigest()
     storage.ensure_blob_dirs(digest).write_bytes(PAYLOAD)
@@ -171,6 +172,9 @@ def seed() -> None:
     bad = b"blocked-content-" * 32
     bad_sha = hashlib.sha256(bad).hexdigest()
     storage.ensure_blob_dirs(bad_sha).write_bytes(bad)
+    text_body = b"share text preview line\n" * 40
+    text_sha = hashlib.sha256(text_body).hexdigest()
+    storage.ensure_blob_dirs(text_sha).write_bytes(text_body)
     with SessionLocal() as db:
         user = User(
             username="dlsmoke",
@@ -188,6 +192,9 @@ def seed() -> None:
         extra_node = ns.create_file(
             db, user, None, "extra.bin", extra_sha, len(extra), "application/octet-stream"
         )
+        text_node = ns.create_file(
+            db, user, None, "note.txt", text_sha, len(text_body), "text/plain"
+        )
         # 干净的文件夹（可以正常分享）与带黑名单文件的文件夹（分享要被拒）分开
         folder = ns.create_folder(db, user, None, "clean-folder")
         ns.create_file(db, user, folder.id, "inner.bin", digest, len(PAYLOAD), "application/octet-stream")
@@ -197,6 +204,7 @@ def seed() -> None:
         db.commit()
         FILE_ID, FOLDER_ID = file_node.id, folder.id
         EXTRA_ID = extra_node.id
+        TEXT_ID = text_node.id
         COOKIE = f"{settings.COOKIE_NAME}={create_token(user.id, user.token_version)}"
 
 
@@ -375,6 +383,47 @@ def main() -> int:
             cookie=COOKIE,
         )
         check("次数用完后不能再转存", code == 410, code)
+
+        print("\n[F3] items 模式缺省值回落到顶层设置")
+        code, _h, body, _r = http(
+            "/api/quick/pickups",
+            method="POST",
+            body={"items": [{"nodeId": FILE_ID}], "days": 30, "maxUses": 3},
+            headers={"Origin": BASE},
+            cookie=COOKIE,
+        )
+        pickup = json.loads(body or b"{}").get("pickup") or {}
+        with SessionLocal() as db:
+            qt = db.scalars(
+                select(QuickTransfer).where(QuickTransfer.code == pickup.get("code"))
+            ).first()
+            row = (
+                db.scalars(
+                    select(QuickPickupItem).where(QuickPickupItem.quick_id == qt.id)
+                ).first()
+                if qt
+                else None
+            )
+            days_left = (qt.expires_at - utcnow()).days if qt and qt.expires_at else -1
+            max_uses = int(row.max_uses) if row and row.max_uses is not None else None
+        check("日期按顶层 30 天落库", code == 200 and days_left >= 29, f"{code} {days_left}")
+        check("次数按顶层 3 落库", max_uses == 3, max_uses)
+
+        print("\n[H] 在线预览 / 读文本也计次")
+        status, data = create_share(nodeId=TEXT_ID, maxDownloads=1)
+        token = (data.get("share") or {}).get("token", "")
+        code, _h, body, _r = http(f"/api/public/shares/{token}/text")
+        check("第一次读文本 200", code == 200 and b"share text preview" in body, code)
+        check("读了就算一次", share_count(token) == 1, share_count(token))
+        code, _h, _b, _r = http(f"/api/public/shares/{token}/text")
+        check("第二次读文本被拒 410", code == 410, code)
+
+        status, data = create_share(nodeId=TEXT_ID, maxDownloads=1)
+        token = (data.get("share") or {}).get("token", "")
+        code, _h, body, _r = http(f"/api/public/shares/{token}/preview")
+        check("第一次预览 200", code == 200 and b"share text preview" in body, code)
+        code, _h, _b, _r = http(f"/api/public/shares/{token}/preview")
+        check("第二次预览被拒 410", code == 410, code)
 
         print("\n[G] 模块级函数不重名")
         dups = []

@@ -564,6 +564,12 @@ class AdminQuickCleanupIn(CamelModel):
     days: int | None = Field(default=None, ge=0, le=365)
 
 
+class OAuthBindIn(CamelModel):
+    """绑定第三方账号前的再认证：验证当前账号密码。"""
+
+    password: str = Field(min_length=1, max_length=128)
+
+
 class BanAppealIn(CamelModel):
     message: str = Field(min_length=1, max_length=1000)
     # 登录被拒时拿到的短期票据；有会话 cookie 时可以不带

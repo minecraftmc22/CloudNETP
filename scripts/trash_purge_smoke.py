@@ -30,9 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import select  # noqa: E402
 
-from app import node_service as ns, storage  # noqa: E402
+from app import admin_service, node_service as ns, storage  # noqa: E402
 from app.db import SessionLocal, engine, ensure_schema  # noqa: E402
-from app.models import Node, User, utcnow  # noqa: E402
+from app.models import Blob, Node, User, utcnow  # noqa: E402
 from app.security import hash_password  # noqa: E402
 
 PASS = FAIL = 0
@@ -95,6 +95,44 @@ def main() -> int:
         db.refresh(user)
         check("used_bytes 降到只剩正常文件", user.used_bytes == keep_size, f"{user.used_bytes} != {keep_size}")
         check("被删文件不再占配额", user.used_bytes < old_size + keep_size)
+
+        print("\n[D] 彻底删除活跃目录：整棵子树一起走")
+        child_sha, child_size = blob(b"active-child-" * 200)
+        parent = ns.create_folder(db, user, None, "active-dir")
+        child = ns.create_file(
+            db, user, parent.id, "child.bin", child_sha, child_size, "application/octet-stream"
+        )
+        db.commit()
+        parent_id, child_id = parent.id, child.id
+        check("子树里有两个节点", db.get(Node, child_id) is not None)
+        removed = ns.purge_node(db, user, parent)
+        db.commit()
+        db.expire_all()
+        check("父与子都删掉", removed == 2, removed)
+        check("父节点已删", db.get(Node, parent_id) is None)
+        check("子节点也删了（不再变成孤儿）", db.get(Node, child_id) is None)
+        check("blob 引用释放", db.get(Blob, child_sha) is None)
+        check("磁盘文件也回收", not storage.blob_exists(child_sha))
+
+        print("\n[E] 删号：同一份内容两份也要把引用减够")
+        victim = User(
+            username="purgevictim",
+            password_hash=hash_password("Smoke12345"),
+            quota_bytes=10 * 1024**2,
+            created_at=utcnow(),
+        )
+        db.add(victim)
+        db.commit()
+        db.refresh(victim)
+        dup_sha, dup_size = blob(b"duplicated-content-" * 300)
+        ns.create_file(db, victim, None, "a.bin", dup_sha, dup_size, "application/octet-stream")
+        ns.create_file(db, victim, None, "b.bin", dup_sha, dup_size, "application/octet-stream")
+        db.commit()
+        check("两行各持一份引用", db.get(Blob, dup_sha).ref_count == 2, db.get(Blob, dup_sha).ref_count)
+        admin_service.purge_user(db, victim)
+        db.commit()
+        check("删号后 blob 记录清掉", db.get(Blob, dup_sha) is None)
+        check("磁盘文件也清掉", not storage.blob_exists(dup_sha))
 
     print(f"\n结果：{PASS} 通过，{FAIL} 失败")
     return 1 if FAIL else 0

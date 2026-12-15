@@ -1044,7 +1044,18 @@ def pickup_miss(ip: str) -> None:
 
 
 def pickup_hit(ip: str) -> None:
-    _pickup_tries.pop(ip, None)
+    """输对时**不清空**试错桶。
+
+    清空意味着：攻击者拿自己的一条合法取件码输一次，就能把 IP 的失败计数归零，
+    然后继续猜别人的码（实测能无限 404 不触发 429）。合法用户偶尔打错几次也在
+    12 次以内，不需要这个豁免；这里只顺手把窗口外的旧记录裁掉。
+    """
+    now = time.time()
+    q = _pickup_tries.get(ip)
+    if q is None:
+        return
+    while q and now - q[0] > _PICKUP_WINDOW:
+        q.popleft()
 
 
 def normalize(code: str | None) -> str:

@@ -307,6 +307,32 @@ def main() -> int:
         )
         check("改密 200", status == 200, str(body)[:120])
 
+        # ---- 5b. 非有限浮点（1e309 → inf）不能把设置接口打成 500 ----
+        raw_patch = urllib.request.Request(
+            f"{base}/api/me/settings",
+            data=b'{"surfaceOpacity":{"nav":1e309,"card":50}}',
+            method="PATCH",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with anon.opener.open(raw_patch, timeout=20) as res:
+                status, body = res.status, _parse(res.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            status, body = exc.code, _parse(exc.read().decode("utf-8"))
+        check("非有限浮点不 500", status == 200, f"{status} {str(body)[:120]}")
+        opacity = (
+            (body.get("settings") or {}).get("surfaceOpacity")
+            if isinstance(body, dict)
+            else None
+        )
+        check(
+            "非法值丢弃、合法值保留",
+            isinstance(opacity, dict)
+            and "nav" not in opacity
+            and opacity.get("card") == 50,
+            str(opacity),
+        )
+
         # ---- 6. 两步验证 ----
         status, body = anon.call("GET", "/api/me/security")
         check("security 200", status == 200, str(body)[:160])

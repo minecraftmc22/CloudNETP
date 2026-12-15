@@ -310,6 +310,18 @@ def public_preview(
     if kind == "none":
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "该类型暂不支持在线预览")
 
+    # 有次数上限的分享里，在线预览也会拿到完整内容，必须算一次访问
+    counted = ss.count_content_access(db, request, share, node)
+    if counted:
+        log_action(
+            db,
+            "share_download",
+            share.user_id,
+            {"shareId": share.id, "token": share.token[:8], "name": node.name, "via": "preview"},
+            request,
+        )
+        db.commit()
+
     # 与登录态预览保持一致：Office 类降级成 application/octet-stream 并禁用缓存，
     # 避免浏览器把旧版本带插件 MIME 的响应继续从缓存里复用。
     media = ns.preview_mime(kind, node.mime, node.name)
@@ -322,6 +334,8 @@ def public_preview(
         cache="no-store" if media == "application/octet-stream" else "private, max-age=0",
         csp="" if kind == "pdf" else None,
     )
+    if counted:
+        ss.set_download_cookie(resp, request, share, node)
     if fresh:
         ss.set_access_cookie(resp, share)
     return resp
@@ -345,6 +359,19 @@ def public_text(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件夹不支持在线预览")
     if ns.preview_kind(node) not in ("text", "markdown"):
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "该文件不是文本类型")
+
+    # 读文本同样是拿到完整内容：有限次的分享不能靠这个接口无限取全文
+    counted = ss.count_content_access(db, request, share, node)
+    if counted:
+        log_action(
+            db,
+            "share_download",
+            share.user_id,
+            {"shareId": share.id, "token": share.token[:8], "name": node.name, "via": "text"},
+            request,
+        )
+        db.commit()
+        ss.set_download_cookie(response, request, share, node)
 
     try:
         return storage.text_payload(storage.blob_path(node.blob_sha256), max_bytes)
