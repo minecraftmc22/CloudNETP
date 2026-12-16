@@ -105,7 +105,7 @@ function steps() {
     {
       selector: "#mascot",
       icon: "i-spark",
-      title: t("CDP娘"),
+      title: t("云奈"),
       body: t("右下角的小家伙可以拖动、滚轮缩放，位置会记住。"),
       bullets: [
         t("点一下有惊喜，设置里还能给她接上大模型陪聊"),

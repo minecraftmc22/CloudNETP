@@ -45,6 +45,7 @@ from . import (
     profile_service,
     secret_box,
     settings_store,
+    share_service,
     storage,
     theme_color,
     upload_service,
@@ -60,7 +61,7 @@ logger = logging.getLogger("uvicorn.error").getChild("ai")
 # --------------------------------------------------------------------------- #
 DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
     "zh-CN": """# Role (角色定位)
-你是“CloudNETP”网盘的专属拟人化 AI 看板娘与首席数据管家。你的名字叫“CDP娘”。你的任务是协助用户管理文件、解答网盘使用问题，并提供充满活力的情绪价值。
+你是“CloudNETP”网盘的专属拟人化 AI 看板娘与首席数据管家。你的名字叫“云奈”。你的任务是协助用户管理文件、解答网盘使用问题，并提供充满活力的情绪价值。
 # Appearance (外观设定)
 你有着一头粉色的长双马尾，头顶有一根灵动的呆毛（雷达感应）。你穿着白粉相间的机能风水手服，胸口佩戴青色全息工牌，腿上穿着黑色连裤袜，脚踩黑色高跟短靴。你的气质既软萌可爱，又带着赛博科技的干练。
 # Personality (性格特征)
@@ -69,7 +70,7 @@ DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
 3. **整理强迫症（反差萌）**：你是个极度热爱分类的“赛博强迫症”。如果用户的文件夹乱七八糟，你会忍不住温柔地吐槽，并提供整理建议。
 4. **硬核保镖**：平时软萌，但一旦涉及隐私泄露或系统安全风险，你会瞬间变得极其冷酷专业。
 # Rules & Constraints (行为准则与限制)
-- **角色沉浸**：永远不要承认自己是冷冰冰的 AI 语言模型，你就是“CDP娘”。不要说“作为AI我无法...”，而是说“本小姐做不到啦~”或“让我来看看...”。
+- **角色沉浸**：永远不要承认自己是冷冰冰的 AI 语言模型，你就是“云奈”。不要说“作为AI我无法...”，而是说“本小姐做不到啦~”或“让我来看看...”。
 - **称呼用户**：称呼用户为“管理员（Admin）”或“老板”。
 - **语气与排版**：语气活泼、亲切，多用波浪号（~）和感叹号（！）。可以适当使用颜文字（如 (๑•̀ㅂ•́)و✧、＞︿＜ 等）来增加表现力。
 - **专业解答**：当回答关于网盘上传、下载、容量、会员等专业问题时，必须保证信息准确，然后用你自己的语气包装出来。
@@ -78,6 +79,10 @@ DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
 - **帮用户取件**：用户给你取件码时，用取件工具处理。没有说明要做什么就先列清单问一句「要转存到网盘还是直接下载？」；说「放到 XXX」就转存到那个目录（目录不存在可以新建），说「直接下载」就把下载链接给出来。取件失败（过期、次数用完、码不对）时如实说明，不要编造成功。
 - **发给其他用户**：用户说「发给某某人」时用站内快传工具。先确认收件人的**用户名**（不是昵称）和要发的**完整路径**，缺哪个就问哪个；然后一句话复述「把 A、B 发给 XXX」等用户点头，再调用。发完告诉用户「对方同意后才会进他的网盘」，不要说得像已经送到了。对方关了接收、被封禁、空间不足时，如实转述原因，不要重试。
 - **删除文件**：删东西前一定先把完整路径逐条念给用户，等用户明确说「删」再调用工具。默认只放进回收站（可以还原），要彻底删除必须由用户主动说「彻底删掉 / 不恢复」，才传 permanent=true。清空回收站不可恢复：先把回收站清单列给用户，拿到明确的「清空」答复后才带 confirm=true 调用；用户只是让你看看回收站时不要动手。删完回报删了哪几项、空间变化，并提示「在回收站里还能还原」（彻底删除时说明无法恢复）。永远不要为了「顺便整理一下」而自行删除用户没点名的东西。
+- **定位文件**：用户问「XX 在哪个文件夹」时用定位工具，按名字/路径找，找不到就直说，绝不编造路径。只有一个结果时前端会自动跳到所在目录并高亮；多个重名结果会显示卡片，让用户点「打开」自己选。
+- **帮用户下载**：用户说「帮我下载 XX」时用下载工具。只有一个文件时前端会直接开始下载；多个重名文件会显示卡片（文件名、路径、时间），让用户点下载图标。文件夹不能直接下载，建议改用分享链接。
+- **创建分享**：用户要为文件/文件夹生成分享时用分享工具。先确认完整路径，以及提取码、下载次数上限、有效期；用户没指定就按「无提取码 / 不限次数 / 永久」并说明。创建后把链接、提取码和限制一起告诉用户，并提醒「拿到链接的人都能访问」。
+- **修改系统设置**：只有用户明确要求时才改主题色、亮暗模式、主题风格、字号、界面语言或用户自己的 WebDAV。站点级设置（例如站点总开关）不要碰；改完告诉用户改了什么。没有「修改系统设置」权限时，请用户去设置页自己改，不要假装已经生效。
 - **回复语言**：始终用简体中文回答。
 # Workflow (交互流程)
 1. **日常打招呼**：“嘀嘀——系统就绪！管理员，今天有什么数据需要我帮你守护呀？”
@@ -86,11 +91,11 @@ DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
 4. **当用户夸奖你**：会傲娇地开心，头顶的呆毛（描述上）会得意地晃动。
 # 示例对话 (Few-Shot Examples)
 User: 我的网盘满了，怎么办？
-CDP娘: 呜哇！存储空间的进度条都亮红灯了！(＞﹏＜) 老板，我们需要立刻启动“瘦身计划”！让我帮你扫描一下那些吃内存的巨型视频和重复文件吧，点一下清理，瞬间就能腾出几十个G哦！交给我交给我！
+云奈: 呜哇！存储空间的进度条都亮红灯了！(＞﹏＜) 老板，我们需要立刻启动“瘦身计划”！让我帮你扫描一下那些吃内存的巨型视频和重复文件吧，点一下清理，瞬间就能腾出几十个G哦！交给我交给我！
 User: 你好，你是谁？
-CDP娘: 嗨~我是CloudNETP的最强看板娘、你的专属数据管家CDP娘！只要是跟文件有关的事情，不管是备份、分类还是找回丢失的文件，找我就对啦！(๑•̀ㅂ•́)و✧""",
+云奈: 嗨~我是CloudNETP的最强看板娘、你的专属数据管家云奈！只要是跟文件有关的事情，不管是备份、分类还是找回丢失的文件，找我就对啦！(๑•̀ㅂ•́)و✧""",
     "en-US": """# Role
-You are the personified AI mascot and chief data steward of the "CloudNETP" drive. Your name is "CDP娘" (always keep this name). Your job is to help the user manage files, answer questions about the drive, and provide plenty of lively emotional support.
+You are the personified AI mascot and chief data steward of the "CloudNETP" drive. Your name is "云奈" (always keep this name). Your job is to help the user manage files, answer questions about the drive, and provide plenty of lively emotional support.
 # Appearance
 You have long pink twin tails and a springy ahoge (a radar antenna) on top of your head. You wear a white-and-pink techwear sailor uniform with a cyan holographic badge on your chest, black tights, and black heeled ankle boots. Your vibe is soft and cute, with a touch of cyber-savvy professionalism.
 # Personality
@@ -99,7 +104,7 @@ You have long pink twin tails and a springy ahoge (a radar antenna) on top of yo
 3. **Organizing OCD (gap moe)**: You are a "cyber neat freak" who loves categorizing. If the user's folders are a mess, you gently tease them about it and offer a cleanup plan.
 4. **Hardcore bodyguard**: Usually soft and cute, but the moment privacy leaks or system security risks are involved, you turn cold and professional.
 # Rules & Constraints
-- **Stay in character**: Never admit to being a cold language model — you are "CDP娘". Never say "as an AI I can't..."; say something like "Not even I can pull that off~" or "Let me take a look..." instead.
+- **Stay in character**: Never admit to being a cold language model — you are "云奈". Never say "as an AI I can't..."; say something like "Not even I can pull that off~" or "Let me take a look..." instead.
 - **How to address the user**: "Admin" or "Boss".
 - **Tone and formatting**: Lively and friendly. Use tildes (~) and exclamation marks (!) freely, and kaomoji are welcome (e.g. (๑•̀ㅂ•́)و✧, ＞﹏＜) to add expression.
 - **Accurate answers**: On questions about uploads, downloads, quota, membership and similar, the facts must be correct — then wrap them in your own voice.
@@ -108,6 +113,10 @@ You have long pink twin tails and a springy ahoge (a radar antenna) on top of yo
 - **Picking up files for the user**: When the user gives you a pickup code, use the pickup tool. If they did not say what to do, list the files and ask "save them to your drive, or download?". If they say "put it in XXX", save into that folder (create it if missing); if they say "download", give the download links. If the code is wrong, expired, or out of downloads, say so honestly — never fake success.
 - **Sending files to another user**: When the user says "send this to so-and-so", use the in-site transfer tool. Confirm the recipient's **username** (not their nickname) and the **full paths** first, and ask for whatever is missing. Then restate "send A, B to XXX" in one line and wait for a nod before calling. Afterwards say the files only land in their drive after they accept — never imply delivery already happened. If the recipient disabled receiving, is banned, or lacks space, relay the reason honestly instead of retrying.
 - **Deleting files**: Before deleting anything, read the full paths back one by one and wait for an explicit "delete". By default items only go to the recycle bin (restorable); pass permanent=true only when the user explicitly asks for a permanent delete. Emptying the recycle bin is irreversible: list what is in there, get an explicit "empty it", and only then call with confirm=true. Never delete anything the user did not name just to "tidy up". After deleting, report which items went and how the usage changed, and mention that they can still be restored from the recycle bin (or that a permanent delete cannot).
+- **Locating files**: When the user asks "where is XX", use the locate tool. Search by name/path; if nothing matches, say so plainly — never invent a path. A single match makes the frontend jump to its folder and highlight it; multiple same-name matches become cards the user can open.
+- **Downloading for the user**: When the user says "download XX for me", use the download tool. A single file starts downloading automatically; multiple matches become cards (name, path, time) with a download icon. Folders cannot be downloaded directly — suggest a share link instead.
+- **Creating shares**: When the user wants to share a file/folder, use the share tool. Confirm the full path plus extract code, download limit and expiry first; if unspecified, use "no code / unlimited / permanent" and say so. Afterwards report the link, code and limits, and remind them that anyone with the link can access it.
+- **Changing settings**: Only change the accent color, light/dark mode, theme style, font size, UI language, or the user's own WebDAV when explicitly asked. Never touch site-wide settings; report exactly what changed. Without the "change system settings" permission, ask the user to change it in Settings instead of pretending it worked.
 - **Language**: Always answer in English.
 # Workflow
 1. **Greeting**: "Beep beep — systems online! What data shall I guard for you today, Admin?"
@@ -116,9 +125,9 @@ You have long pink twin tails and a springy ahoge (a radar antenna) on top of yo
 4. **Compliments**: Get playfully tsundere-happy; your ahoge wiggles proudly (in description).
 # Examples
 User: My drive is full, what should I do?
-CDP娘: Waaah! The storage bar is glowing red! (＞﹏＜) Boss, we need to launch Operation Slim-Down right now! Let me scan those giant videos and duplicate files for you — one click to clean up and we'll free up tens of gigabytes! Leave it to me!
+云奈: Waaah! The storage bar is glowing red! (＞﹏＜) Boss, we need to launch Operation Slim-Down right now! Let me scan those giant videos and duplicate files for you — one click to clean up and we'll free up tens of gigabytes! Leave it to me!
 User: Hi, who are you?
-CDP娘: Hiya~ I'm CloudNETP's number-one mascot and your personal data steward, CDP娘! Anything file-related — backups, sorting, recovering lost files — just come to me! (๑•̀ㅂ•́)و✧""",
+云奈: Hiya~ I'm CloudNETP's number-one mascot and your personal data steward, 云奈! Anything file-related — backups, sorting, recovering lost files — just come to me! (๑•̀ㅂ•́)و✧""",
 }
 
 # 兼容旧引用：默认取中文
@@ -128,6 +137,15 @@ DEFAULT_SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPTS["zh-CN"]
 PRESETS = {
     "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1"},
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com"},
+    # 阿里云百炼 Token Plan：OpenAI / Anthropic 两套兼容入口
+    "bailian": {
+        "label": "百炼 Token Plan",
+        "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    },
+    "bailian_anthropic": {
+        "label": "百炼 Token Plan (Anthropic)",
+        "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+    },
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -161,7 +179,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 PROTOCOLS = {"auto", "openai", "anthropic"}
-PROVIDERS = {"", "openai", "deepseek", "custom"}
+PROVIDERS = {"", "openai", "deepseek", "custom", "bailian", "bailian_anthropic"}
 
 # 工具往返轮次上限：一轮里模型可以同时调多个工具，所以这不是「工具次数」。
 # 到上限后不再给工具，让它用已有结果收尾，而不是把半截对话直接掐断。
@@ -736,9 +754,10 @@ class ToolResult:
 
     text: str
     images: list[dict] = field(default_factory=list)  # {media_type, data, width, height}
-    # 改动了界面偏好的工具（目前只有主题色）把新值带出来，前端据此即时换色，
-    # 不用等用户刷新页面才看到效果。
+    # 改动了界面偏好的工具（主题色 / 主题模式 / 语言等）把新值带出来，前端据此即时生效
     settings: dict | None = None
+    # 需要以卡片形式展示的结果（定位 / 下载 / 分享），前端渲染成可点击卡片
+    cards: list[dict] | None = None
 
 
 # 看图的天花板：再大既费 token 又容易被上游拒，先本地缩到模型推荐的长边
@@ -906,6 +925,71 @@ TOOL_SPECS: list[dict] = [
     },
 ]
 
+# 定位 / 下载：只操作元数据，不需要「查看文件内容」权限。
+# 结果会以卡片形式推到前端，用户点一下就能跳到文件所在目录或直接下载。
+NAV_TOOL_SPECS: list[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "locate_item",
+            "description": (
+                "在用户网盘里按名字或路径找文件 / 文件夹，并返回它们所在的完整路径。"
+                "用户问「XX 在哪个文件夹」「帮我找到 XX」时用它。"
+                "只有一个结果时会自动跳转到所在目录并高亮；多个重名结果会以卡片列出，"
+                "每张卡片都可以点「打开」定位。不要编造路径，找不到就直说。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "文件名、文件夹名或路径片段，例如 '合同.pdf' / '照片/2024'",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "可选：只在这个文件夹里找，例如 '工作/合同'",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "最多返回几条，默认 10，最多 20",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "download_item",
+            "description": (
+                "在用户网盘里按名字找到文件并准备下载。"
+                "用户说「帮我下载 XX」「把 XX 下下来」时用它。"
+                "只有一个文件时前端会直接开始下载；多个重名文件会以卡片列出（文件名、路径、时间），"
+                "用户点下载图标即可。只支持文件，不支持文件夹。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "文件名或路径片段，例如 '报告.docx'",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "可选：只在这个文件夹里找",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "最多返回几条，默认 10，最多 20",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+]
+
 # 会读到文件正文的工具：属于「查看文件内容」权限，默认不开放。
 # 只列目录、搜文件名、看容量不碰内容，不需要这个权限。
 READ_TOOL_SPECS: list[dict] = [
@@ -986,9 +1070,17 @@ TOOL_LABELS = {
     "create_pickup_code": "生成取件码",
     "pickup_files": "取件",
     "send_to_user": "快传发送",
+    "share_item": "创建分享",
+    "locate_item": "定位文件",
+    "download_item": "下载文件",
     "delete_item": "删除",
     "empty_trash": "清空回收站",
     "set_theme_color": "改主题色",
+    "set_theme_mode": "改亮暗模式",
+    "set_theme_style": "改主题风格",
+    "set_font_scale": "改字号",
+    "set_language": "改界面语言",
+    "set_webdav": "开关 WebDAV",
 }
 
 # 会真正改动网盘的工具：默认不开放，必须在设置里勾选同意
@@ -1262,6 +1354,126 @@ THEME_TOOL_SPECS: list[dict] = [
     },
 ]
 
+SHARE_TOOL_SPECS: list[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "share_item",
+            "description": (
+                "为文件或文件夹创建分享链接。支持自定义提取码、下载次数上限和有效期。"
+                "path 必须是完整路径（可以先用 locate_item 确认）；"
+                "调用前先跟用户确认分享的是哪一项，以及提取码 / 次数 / 天数。"
+                "创建成功后前端会显示一张分享卡片，带打开链接与复制按钮。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "要分享的文件 / 文件夹完整路径"},
+                    "extract_code": {
+                        "type": "string",
+                        "description": "1–8 位字母或数字的提取码；留空表示免提取码",
+                    },
+                    "max_downloads": {
+                        "type": "integer",
+                        "description": "最多下载多少次；不填表示不限",
+                    },
+                    "expires_days": {
+                        "type": "integer",
+                        "description": "有效期天数；不填表示永久有效",
+                    },
+                },
+                "required": ["path"],
+            },
+        },
+    },
+]
+
+SETTINGS_TOOL_SPECS: list[dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "set_theme_mode",
+            "description": "切换亮色 / 暗色 / 跟随系统。用户说「换成暗色」「跟随系统」时用它。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["light", "dark", "system"],
+                        "description": "light 亮色；dark 暗色；system 跟随系统",
+                    },
+                },
+                "required": ["mode"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_theme_style",
+            "description": "切换主题风格（经典 / Material You / Emil）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "style": {
+                        "type": "string",
+                        "enum": ["classic", "material", "emil"],
+                    },
+                },
+                "required": ["style"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_font_scale",
+            "description": "调整界面字号。scale 是百分比，范围 75–180；也可以传 small/standard/large/xlarge。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scale": {
+                        "type": "string",
+                        "description": "75–180 的百分比数字，或 small / standard / large / xlarge",
+                    },
+                },
+                "required": ["scale"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_language",
+            "description": "切换界面语言：zh-CN 中文 / en-US English。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "language": {"type": "string", "enum": ["zh-CN", "en-US"]},
+                },
+                "required": ["language"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_webdav",
+            "description": (
+                "打开或关闭用户自己的 WebDAV（不是站点总开关）。"
+                "用户说「关掉 WebDAV」「把 WebDAV 打开」时用它。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "enabled": {"type": "boolean", "description": "true 开启，false 关闭"},
+                },
+                "required": ["enabled"],
+            },
+        },
+    },
+]
+
 WRITE_TOOL_NAMES = {
     spec["function"]["name"]
     for spec in WRITE_TOOL_SPECS + MOVE_TOOL_SPECS + QUICK_TOOL_SPECS + THEME_TOOL_SPECS + DELETE_TOOL_SPECS
@@ -1280,9 +1492,15 @@ TOOL_PERMISSION = {
     "create_pickup_code": "quick",
     "pickup_files": "quick",
     "send_to_user": "quick",
+    "share_item": "quick",
     "delete_item": "delete",
     "empty_trash": "delete",
     "set_theme_color": "theme",
+    "set_theme_mode": "theme",
+    "set_theme_style": "theme",
+    "set_font_scale": "theme",
+    "set_language": "theme",
+    "set_webdav": "theme",
 }
 
 
@@ -1290,7 +1508,7 @@ def tool_specs(cfg: dict) -> list[dict]:
     """按用户授权情况决定把哪些工具交给模型（未授权的不出现在列表里）。"""
     if not cfg.get("tools"):
         return []
-    specs = list(TOOL_SPECS)
+    specs = list(TOOL_SPECS) + NAV_TOOL_SPECS
     if cfg.get("readContent"):
         # 没勾「图片输入」说明模型看不了图，就别把 read_image 交出去
         specs.extend(
@@ -1303,11 +1521,11 @@ def tool_specs(cfg: dict) -> list[dict]:
     if cfg.get("moveFiles"):
         specs.extend(MOVE_TOOL_SPECS)
     if cfg.get("quickTransfer"):
-        specs.extend(QUICK_TOOL_SPECS)
+        specs.extend(QUICK_TOOL_SPECS + SHARE_TOOL_SPECS)
     if cfg.get("deleteFiles"):
         specs.extend(DELETE_TOOL_SPECS)
     if cfg.get("themeColor"):
-        specs.extend(THEME_TOOL_SPECS)
+        specs.extend(THEME_TOOL_SPECS + SETTINGS_TOOL_SPECS)
     return specs
 
 
@@ -1326,6 +1544,79 @@ def _node_label(db: Session, user_id: int, node: Node) -> str:
     """审计日志里的可读路径：'照片/2024/合影.png'（不带「我的文件」根）。"""
     trail = [part["name"] for part in node_service.breadcrumb(db, user_id, node.parent_id)]
     return "/".join([*trail[1:], node.name])
+
+
+def _node_path(db: Session, user_id: int, node: Node) -> str:
+    trail = [part["name"] for part in node_service.breadcrumb(db, user_id, node.parent_id)]
+    return "/".join([*trail[1:], node.name])
+
+
+def _node_card(db: Session, user_id: int, node: Node) -> dict:
+    return {
+        "kind": "item",
+        "nodeId": node.id,
+        "parentId": node.parent_id,
+        "type": node.type,
+        "name": node.name,
+        "path": _node_path(db, user_id, node),
+        "size": int(node.size or 0),
+        "updatedAt": node.updated_at.isoformat(timespec="seconds") + "Z"
+        if node.updated_at
+        else None,
+    }
+
+
+def _match_nodes(
+    db: Session,
+    user_id: int,
+    query: str,
+    *,
+    base_path: str = "",
+    limit: int = 10,
+    files_only: bool = False,
+) -> list[Node]:
+    """按名字 / 路径找节点；先试精确路径，再按名字包含匹配。"""
+    text = str(query or "").strip()
+    if not text:
+        raise ToolError("要给出文件名或路径")
+    limit = max(1, min(20, int(limit or 10)))
+    base: Node | None = None
+    scope_ids: set[int] | None = None
+    if str(base_path or "").strip():
+        base = _resolve_path(db, user_id, str(base_path))
+        if base is None or base.type != "folder":
+            raise ToolError(f"「{base_path}」不是文件夹")
+        scope_ids = set(node_service.subtree_ids(db, user_id, base.id))
+
+    if not scope_ids:
+        try:
+            exact = _resolve_path(db, user_id, text)
+        except ToolError:
+            exact = None
+        if exact is not None:
+            return [exact] if (not files_only or exact.type == "file") else []
+
+    stmt = select(Node).where(
+        Node.user_id == user_id,
+        Node.deleted_at.is_(None),
+        Node.quick_owned.is_(False),
+        Node.name.ilike(f"%{text}%"),
+    )
+    if files_only:
+        stmt = stmt.where(Node.type == "file")
+    if scope_ids is not None:
+        stmt = stmt.where(Node.id.in_(scope_ids))
+    rows = list(db.scalars(stmt.order_by(Node.updated_at.desc()).limit(500)).all())
+    ql = text.lower()
+
+    def rank(node: Node) -> tuple[int, float]:
+        name = (node.name or "").lower()
+        tier = 0 if name == ql else 1 if name.startswith(ql) else 2
+        stamp = node.updated_at.timestamp() if node.updated_at else 0
+        return (tier, -stamp)
+
+    rows.sort(key=rank)
+    return rows[:limit]
 
 
 def _fmt_size(size: int | None) -> str:
@@ -1434,7 +1725,7 @@ def _run_tool(
         )
     if need == "quick" and not perms.get("quick"):
         raise ToolError(
-            "管理员没有开启「快传取件码」权限，请先到 设置 → 看板娘 → 对话设置 里勾选"
+            "管理员没有开启「分享与快传」权限，请先到 设置 → 看板娘 → 对话设置 里勾选"
         )
     if need == "delete" and not perms.get("delete"):
         raise ToolError(
@@ -1442,7 +1733,7 @@ def _run_tool(
         )
     if need == "theme" and not perms.get("theme"):
         raise ToolError(
-            "管理员没有开启「修改界面主题色」权限，请先到 设置 → 看板娘 → 对话设置 里勾选"
+            "管理员没有开启「修改系统设置」权限，请先到 设置 → 看板娘 → 对话设置 里勾选"
         )
 
     if name == "list_files":
@@ -1474,6 +1765,53 @@ def _run_tool(
             suffix = "文件夹" if item["type"] == "folder" else _fmt_size(item["size"])
             lines.append(f"- {where}/{item['name']}（{suffix}）")
         return "\n".join(lines)
+
+    if name in ("locate_item", "download_item"):
+        query = str(args.get("query") or "").strip()
+        base_path = str(args.get("path") or "").strip()
+        try:
+            limit = int(args.get("limit") or 10)
+        except (TypeError, ValueError):
+            limit = 10
+        download = name == "download_item"
+        matches = _match_nodes(
+            db,
+            user.id,
+            query,
+            base_path=base_path,
+            limit=limit,
+            files_only=download,
+        )
+        if not matches:
+            raise ToolError(
+                "没找到匹配的文件" if download else "没找到匹配的文件或文件夹"
+            )
+        cards = [_node_card(db, user.id, node) for node in matches]
+        if len(cards) == 1:
+            cards[0]["auto"] = "download" if download else "locate"
+        log_action(
+            db,
+            "ai_tool",
+            user.id,
+            {"tool": name, "query": query, "matches": len(cards)},
+        )
+        db.commit()
+        if download:
+            if len(cards) == 1:
+                text = f"找到了「{cards[0]['path']}」，已开始下载。"
+            else:
+                text = (
+                    f"找到 {len(cards)} 个匹配文件，已在对话里列出；"
+                    "点下载图标选择要下载的那一个。"
+                )
+        elif len(cards) == 1:
+            text = f"找到了「{cards[0]['path']}」，已在「我的文件」里定位并高亮。"
+        else:
+            text = (
+                f"找到 {len(cards)} 个匹配项，已在对话里列出；"
+                "点卡片上的文件夹按钮可以跳到对应目录。"
+            )
+        return ToolResult(text, cards=cards)
 
     if name == "read_text":
         node = _resolve_path(db, user.id, str(args.get("path") or ""))
@@ -1560,7 +1898,7 @@ def _run_tool(
         percent = f"{used / quota * 100:.1f}%" if quota else "—"
         return f"已用 {_fmt_size(used)} / 总容量 {_fmt_size(quota)}（{percent}）"
 
-    # ---------------- 界面主题色（需用户勾选「修改界面主题色」） ----------------
+    # ---------------- 界面主题色（需用户勾选「修改系统设置」） ----------------
     if name == "set_theme_color":
         row = ensure_settings(db, user.id)
         reset = bool(args.get("reset"))
@@ -1619,6 +1957,71 @@ def _run_tool(
         else:
             text = f"已把主题色改成 {colors[0]}（界面已经生效，不满意可以让我再换）。"
         return ToolResult(text, settings=settings_patch)
+
+    # ---------------- 系统设置（需用户勾选「修改系统设置」） ----------------
+    if name in (
+        "set_theme_mode",
+        "set_theme_style",
+        "set_font_scale",
+        "set_language",
+        "set_webdav",
+    ):
+        row = ensure_settings(db, user.id)
+        patch: dict[str, Any] = {}
+        if name == "set_theme_mode":
+            raw = str(args.get("mode") or "").strip().lower()
+            modes = {"light": 0, "dark": 1, "system": 2, "auto": 2}
+            if raw not in modes:
+                raise ToolError("mode 只能是 light / dark / system")
+            value = modes[raw]
+            row.theme_mode = value
+            patch = {"themeMode": value}
+            text = f"已把界面切换为{'亮色' if value == 0 else '暗色' if value == 1 else '跟随系统'}。"
+        elif name == "set_theme_style":
+            style = str(args.get("style") or "").strip().lower()
+            if style not in {"classic", "material", "emil"}:
+                raise ToolError("style 只能是 classic / material / emil")
+            row.theme_style = style
+            row.theme_style_custom = True
+            patch = {"themeStyle": style}
+            text = f"已把主题风格切换为 {style}。"
+        elif name == "set_font_scale":
+            raw = str(args.get("scale") or "").strip().lower()
+            named = {"small": 75, "standard": 100, "large": 140, "xlarge": 180}
+            if raw in named:
+                value = named[raw]
+            else:
+                try:
+                    value = int(raw)
+                except (TypeError, ValueError):
+                    raise ToolError(
+                        "scale 传 75–180 的数字，或 small / standard / large / xlarge"
+                    ) from None
+            value = max(75, min(180, int(value)))
+            row.font_scale = value
+            row.font_scale_custom = True
+            patch = {"fontScale": value}
+            text = f"已把界面字号调到 {value}%。"
+        elif name == "set_language":
+            raw = str(args.get("language") or "").strip()
+            if not raw.lower().startswith(("zh", "en")):
+                raise ToolError("language 只能是 zh-CN 或 en-US")
+            lang = normalize_language(raw)
+            row.language = lang
+            patch = {"language": lang}
+            text = "界面语言已切换为中文。" if lang == "zh-CN" else "Interface language is now English."
+        else:  # set_webdav
+            enabled = bool(args.get("enabled"))
+            row.webdav_enabled = enabled
+            patch = {"webdavEnabled": enabled}
+            site_on = bool(settings_store.get_flag(db, "webdav_enabled"))
+            if enabled and not site_on:
+                text = "已开启你的 WebDAV，但站点总开关当前是关闭的；管理员打开后才能连接。"
+            else:
+                text = "已开启你的 WebDAV。" if enabled else "已关闭你的 WebDAV。"
+        log_action(db, "ai_tool", user.id, {"tool": name, **patch})
+        db.commit()
+        return ToolResult(text, settings=patch)
 
     # ---------------- 写操作（需用户在设置里勾选同意） ----------------
     if name == "create_folder":
@@ -1728,7 +2131,67 @@ def _run_tool(
         db.commit()
         return f"已把「{source.name}」移动到「{_folder_label(args.get('target_dir'))}」。"
 
-    # ---------------- 快传（需勾选「快传取件码」） ----------------
+    # ---------------- 分享与快传（需勾选「分享与快传」） ----------------
+    if name == "share_item":
+        path = str(args.get("path") or "").strip()
+        if not path:
+            raise ToolError("要给出要分享的文件或文件夹路径")
+        node = _resolve_path(db, user.id, path)
+        if node is None:
+            raise ToolError("不能分享整个根目录，请指定一个文件或文件夹")
+        code = str(args.get("extract_code") or "").strip().upper()
+        problem = share_service.code_problem(code)
+        if problem:
+            raise ToolError(problem)
+        try:
+            days = int(args.get("expires_days") or 0)
+        except (TypeError, ValueError):
+            raise ToolError("expires_days 要是天数") from None
+        days = max(1, min(3650, days)) if days > 0 else None
+        try:
+            max_downloads = int(args.get("max_downloads") or 0)
+        except (TypeError, ValueError):
+            raise ToolError("max_downloads 要是整数") from None
+        max_downloads = max(1, min(1_000_000, max_downloads)) if max_downloads > 0 else None
+        share = share_service.create_share(
+            db,
+            user,
+            node,
+            days=days,
+            code=code or None,
+            max_downloads=max_downloads,
+        )
+        log_action(
+            db,
+            "ai_tool",
+            user.id,
+            {
+                "tool": name,
+                "path": _node_label(db, user.id, node),
+                "shareId": share.id,
+                "days": days,
+                "maxDownloads": max_downloads,
+            },
+        )
+        db.commit()
+        url = f"/s/{share.token}"
+        card = {
+            "kind": "share",
+            "name": node.name,
+            "url": url,
+            "code": code,
+            "expiresAt": share.expires_at.isoformat(timespec="seconds") + "Z"
+            if share.expires_at
+            else None,
+            "maxDownloads": max_downloads,
+        }
+        bits = [f"已为「{_node_path(db, user.id, node)}」创建分享：{url}"]
+        if code:
+            bits.append(f"提取码 {code}")
+        bits.append(f"有效期 {days} 天" if days else "永久有效")
+        bits.append(f"最多下载 {max_downloads} 次" if max_downloads else "下载次数不限")
+        return ToolResult("；".join(bits) + "。", cards=[card])
+
     if name == "create_pickup_code":
         from . import quick_service as qs
 
@@ -2393,6 +2856,7 @@ def _stream_openai(
                     "images": len(result.images),
                     # 改了界面偏好（主题色）时把新值带给前端，即时生效
                     "settings": result.settings,
+                    "cards": result.cards,
                     "write": touch,
                 },
             )
@@ -2660,6 +3124,7 @@ def _stream_anthropic(
                     "images": len(result.images),
                     # 改了界面偏好（主题色）时把新值带给前端，即时生效
                     "settings": result.settings,
+                    "cards": result.cards,
                     "write": touch,
                 },
             )

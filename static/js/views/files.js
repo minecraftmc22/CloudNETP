@@ -53,7 +53,16 @@ export function renderFiles(root) {
     keyword: "",
     searchMode: false,
     loading: false,
+    focusId: 0,
   };
+
+  // 云奈 的「在文件夹中定位」会跳到 #/files?parentId=…&focus=…：
+  // parentId 决定打开哪一层，focus 是加载后要高亮的节点
+  const hashQuery = new URLSearchParams((location.hash.split("?")[1] || ""));
+  const initialParent = hashQuery.get("parentId");
+  state.parentId =
+    initialParent !== null && initialParent !== "" ? Number(initialParent) : null;
+  state.focusId = Number(hashQuery.get("focus") || 0) || 0;
 
   root.innerHTML = H`
     <div class="view-head">
@@ -222,7 +231,7 @@ export function renderFiles(root) {
   const unsubscribe = () => onUploadChange(null);
   view.signal.addEventListener("abort", unsubscribe, { once: true });
   onUploadChange(scheduleRefresh);
-  // CDP娘 的 AI 工具改了文件（建/写/移动/删除/取件保存）后自动刷新：
+  // 云奈 的 AI 工具改了文件（建/写/移动/删除/取件保存）后自动刷新：
   // 对话浮层盖在文件页上时，工具结果一回来列表就跟着更新，不用手动点刷新。
   window.addEventListener("files:changed", scheduleRefresh, on);
 
@@ -311,12 +320,23 @@ export function renderFiles(root) {
 
     bodyEl.innerHTML = state.view === "list" ? renderList() : renderGrid();
     bindItems();
+    highlightFocus();
+  }
+
+  function highlightFocus() {
+    if (!state.focusId) return;
+    const target = bodyEl.querySelector(`[data-id="${state.focusId}"]`);
+    state.focusId = 0;
+    if (!target) return;
+    target.classList.add("is-focus");
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    window.setTimeout(() => target.classList.remove("is-focus"), 3600);
   }
 
   function metaOf(item) {
     if (item.type === "folder") {
       const count = item.childCount ?? 0;
-      return H`${count} 项 · ${formatTime(item.updatedAt)}`;
+      return H`${t("{n} 项", { n: count })} · ${formatTime(item.updatedAt)}`;
     }
     return H`${formatBytes(item.size)} · ${formatTime(item.updatedAt)}`;
   }
@@ -375,7 +395,7 @@ export function renderFiles(root) {
             <span title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
             ${item.path ? H`<span class="frow__path">${escapeHtml(item.path)}</span>` : ""}
           </span>
-          <span class="frow__size">${item.type === "folder" ? H`${item.childCount ?? 0} 项` : formatBytes(item.size)}</span>
+          <span class="frow__size">${item.type === "folder" ? t("{n} 项", { n: item.childCount ?? 0 }) : formatBytes(item.size)}</span>
           <span class="frow__time">${formatTime(item.updatedAt)}</span>
           <button class="frow__more" type="button" data-more="${item.id}" title="更多">
             <svg class="icon"><use href="#i-menu"/></svg>
@@ -509,7 +529,7 @@ export function renderFiles(root) {
 
   function downloadItem(item) {
     if (item.type !== "file") {
-      Toast.warn("文件夹暂不支持打包下载");
+      Toast.warn(t("文件夹暂不支持打包下载"));
       return;
     }
     const a = document.createElement("a");
@@ -522,23 +542,23 @@ export function renderFiles(root) {
 
   async function renameItem(item) {
     const value = await Dialog.prompt({
-      title: "重命名",
+      title: t("重命名"),
       label: t("新名称"),
       value: item.name,
-      confirmText: "保存",
+      confirmText: t("保存"),
       validate: (text) => {
         const name = text.trim();
-        if (!name) return "名称不能为空";
-        if (name.length > 255) return "名称过长（上限 255 字符）";
-        if (/[\\/:*?"<>|]/.test(name)) return '不能包含 \\ / : * ? " < > |';
-        if (name === item.name) return "名称没有变化";
+        if (!name) return t("名称不能为空");
+        if (name.length > 255) return t("名称过长（上限 255 字符）");
+        if (/[\\/:*?"<>|]/.test(name)) return t('文件名不能包含 : * ? " < > | 或斜杠');
+        if (name === item.name) return t("名称没有变化");
         return null;
       },
     });
     if (!value) return;
     try {
       await api.patch(`/api/nodes/${item.id}`, { name: value.trim() });
-      Toast.success("已重命名");
+      Toast.success(t("已重命名"));
       await load({ keepScroll: true });
     } catch (err) {
       Toast.error(err.message);
@@ -549,21 +569,21 @@ export function renderFiles(root) {
   async function applyMove(items, target, { destName = "" } = {}) {
     if (!items.length) return;
     if (!state.searchMode && target === state.parentId) {
-      Toast.info("已经在当前目录了");
+      Toast.info(t("已经在当前目录了"));
       return;
     }
 
     const result = await runTask({
-      title: "正在移动",
+      title: t("正在移动"),
       icon: "i-folder",
       items,
       run: (item) => api.post(`/api/nodes/${item.id}/move`, { parentId: target }),
     });
 
     if (result.failed) {
-      Toast.error(`${result.failed} 项移动失败`);
+      Toast.error(t("{n} 项移动失败", { n: result.failed }));
     } else if (result.canceled) {
-      Toast.info(`已停止，成功移动 ${result.done} 项`);
+      Toast.info(t("已停止，成功移动 {n} 项", { n: result.done }));
     } else if (destName) {
       Toast.success(
         items.length > 1
@@ -571,7 +591,7 @@ export function renderFiles(root) {
           : t("已移到「{name}」", { name: destName })
       );
     } else {
-      Toast.success(items.length > 1 ? H`已移动 ${items.length} 项` : "已移动");
+      Toast.success(items.length > 1 ? t("已移动 {n} 项", { n: items.length }) : t("已移动"));
     }
     if (result.done) await load({ keepScroll: true });
   }
@@ -582,7 +602,7 @@ export function renderFiles(root) {
     // 只传第一项的话，另外几个还会留在候选里，看着像「能移进自己」，也容易让人以为漏了文件
     const movingFolderIds = items.filter((item) => item.type === "folder").map((item) => item.id);
     const target = await pickFolder({
-      title: items.length > 1 ? H`移动 ${items.length} 项到` : "移动到",
+      title: items.length > 1 ? t("移动 {n} 项到", { n: items.length }) : t("移动到"),
       excludeIds: movingFolderIds,
     });
     if (target === undefined) return; // 取消；null 表示移到根目录
@@ -600,15 +620,16 @@ export function renderFiles(root) {
     if (!items.length) return;
     const onlyFolders = items.every((item) => item.type === "folder");
     const trashOn = store.get().user?.settings?.trashEnabled !== false;
-    const subject = `「${escapeHtml(items[0].name)}」${
-      items.length > 1 ? " 等 " + items.length + " 项" : ""
-    }${onlyFolders ? "（含里面的全部内容）" : ""}`;
+    const subject = items.length > 1
+      ? t("「{name}」 等 {n} 项", { name: items[0].name, n: items.length })
+      : t("「{name}」", { name: items[0].name });
+    const subjectText = onlyFolders ? t("{subject}（含里面的全部内容）", { subject }) : subject;
     const ok = await Dialog.confirm({
-      title: items.length > 1 ? H`删除 ${items.length} 项` : "删除文件",
+      title: items.length > 1 ? t("删除 {n} 项", { n: items.length }) : t("删除文件"),
       message: trashOn
-        ? H`${subject} 会被移到回收站，可以随时还原。`
-        : H`${subject} 会被<b>永久删除</b>，无法恢复（你已关闭回收站）。`,
-      confirmText: trashOn ? "移到回收站" : "永久删除",
+        ? t("{subject} 会被移到回收站，可以随时还原。", { subject: subjectText })
+        : t("{subject} 会被永久删除，无法恢复（你已关闭回收站）。", { subject: subjectText }),
+      confirmText: trashOn ? t("移到回收站") : t("永久删除"),
       danger: true,
     });
     if (!ok) return;
@@ -616,7 +637,7 @@ export function renderFiles(root) {
       for (const item of items) {
         await api.del(`/api/nodes/${item.id}`);
       }
-      Toast.success(trashOn ? "已移到回收站" : "已永久删除");
+      Toast.success(trashOn ? t("已移到回收站") : t("已永久删除"));
       await load({ keepScroll: true });
       await refreshUser();
     } catch (err) {
@@ -631,7 +652,7 @@ export function renderFiles(root) {
       for (const item of items) {
         await api.post(`/api/nodes/${item.id}/copy`);
       }
-      Toast.success(items.length > 1 ? `已复制 ${items.length} 项` : "已复制");
+      Toast.success(items.length > 1 ? t("已复制 {n} 项", { n: items.length }) : t("已复制"));
       await load({ keepScroll: true });
       await refreshUser();
     } catch (err) {
@@ -665,23 +686,23 @@ export function renderFiles(root) {
     const items = multi
       ? [
           {
-            label: H`下载 ${state.selected.size} 项`,
+            label: t("下载 {n} 项", { n: state.selected.size }),
             icon: "i-download",
             onClick: () => selectedItems().filter((s) => s.type === "file").forEach(downloadItem),
           },
           {
-            label: H`分享 ${state.selected.size} 项`,
+            label: t("分享 {n} 项", { n: state.selected.size }),
             icon: "i-link",
             onClick: () => shareItems(selectedItems()),
           },
           { label: "移动到…", icon: "i-folder", onClick: () => moveItems(selectedItems()) },
           {
-            label: H`复制 ${state.selected.size} 项`,
+            label: t("复制 {n} 项", { n: state.selected.size }),
             icon: "i-copy",
             onClick: () => copyItems(selectedItems()),
           },
           { sep: true },
-          { label: H`删除 ${state.selected.size} 项`, icon: "i-trash", danger: true, onClick: () => deleteItems(selectedItems()) },
+          { label: t("删除 {n} 项", { n: state.selected.size }), icon: "i-trash", danger: true, onClick: () => deleteItems(selectedItems()) },
         ]
       : [
           ...(item.type === "folder"
@@ -703,7 +724,7 @@ export function renderFiles(root) {
     openMenu({
       x,
       y,
-      header: { name: multi ? H`${state.selected.size} 个项目` : item.name, meta: multi ? "批量操作" : metaOf(item) },
+      header: { name: multi ? t("{n} 个项目", { n: state.selected.size }) : item.name, meta: multi ? t("批量操作") : metaOf(item) },
       items,
     });
   }
@@ -717,8 +738,8 @@ export function renderFiles(root) {
       validate: (text) => {
         const value = text.trim();
         if (!value) return t("请填写名称");
-        if (value.length > 255) return "名称过长";
-        if (/[\\/:*?"<>|]/.test(value)) return '不能包含 \\ / : * ? " < > |';
+        if (value.length > 255) return t("名称过长");
+        if (/[\\/:*?"<>|]/.test(value)) return t('文件名不能包含 : * ? " < > | 或斜杠');
         return null;
       },
     });

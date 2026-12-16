@@ -33,8 +33,8 @@ OUT.mkdir(exist_ok=True)
 PASSWORD = "Test123456"
 CJK = re.compile(r"[\u4e00-\u9fa5]")
 
-# 英文界面里允许出现的中文：看板娘固定叫 CDP娘，语言自称
-ALLOW = {"CDP娘"}
+# 英文界面里允许出现的中文：看板娘固定叫 云奈，语言自称
+ALLOW = {"云奈"}
 
 passed = 0
 failed = 0
@@ -54,7 +54,7 @@ def leftover(items: list[str]) -> list[str]:
     """剩下真正该翻译却还是中文的文案。
 
     两条排除规则：
-      - 看板娘固定叫 CDP娘，剔掉名字再看有没有中文
+      - 看板娘固定叫 云奈，剔掉名字再看有没有中文
       - 超过 150 字的当作「内容」跳过（AI 系统提示词、技能说明都允许是中文，那是数据不是界面）
     """
     out = []

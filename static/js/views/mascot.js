@@ -1,5 +1,5 @@
 /**
- * CDP娘（#/mascot，底部导航的第三项）
+ * 云奈（#/mascot，底部导航的第三项）
  *
  * 这一页就是「她站在你面前」：Live2D 整只搬进页面中间，下面直接是对话框。
  * 聊天复用右下角那个面板（历史记录、长期记忆、工具胶囊、token 圆环都在），
@@ -11,7 +11,12 @@
 import { api } from "../api.js";
 import { H, t } from "../i18n.js";
 import { getMascotController } from "../ui/live2d.js";
-import { mountMascotChatInline, startNewMascotChat, unmountMascotChatInline } from "../ui/mascot-chat.js";
+import {
+  mountMascotChatInline,
+  startNewMascotChat,
+  toggleMascotChatFullscreen,
+  unmountMascotChatInline,
+} from "../ui/mascot-chat.js";
 
 /** 记住这一页有没有挂上去过，route() 里据此收尾 */
 let mounted = false;
@@ -22,8 +27,12 @@ export function renderMascotPage(root) {
   root.innerHTML = H`
     <div class="cdp-page">
       <div class="view-head cdp-head">
-        <div class="view-title"><svg class="icon"><use href="#i-spark"/></svg>CDP娘</div>
+        <div class="view-title"><svg class="icon"><use href="#i-spark"/></svg>云奈</div>
         <span class="cdp-head__status" data-status>${t("正在检查 AI 接口…")}</span>
+        <button class="icon-btn cdp-head__gear" type="button" data-act="fullscreen"
+                title="${t("全屏对话")}" aria-label="${t("全屏对话")}">
+          <svg class="icon icon--s"><use href="#i-expand"/></svg>
+        </button>
         <button class="icon-btn cdp-head__gear" type="button" data-act="settings"
                 title="${t("看板娘设置")}" aria-label="${t("看板娘设置")}">
           <svg class="icon icon--s"><use href="#i-settings"/></svg>
@@ -56,6 +65,9 @@ export function renderMascotPage(root) {
   trackCompose(hero);
 
   root.querySelector('[data-act="new"]').addEventListener("click", () => startNewMascotChat());
+  root.querySelector('[data-act="fullscreen"]').addEventListener("click", () => {
+    toggleMascotChatFullscreen();
+  });
   root.querySelector('[data-act="settings"]').addEventListener("click", () => {
     location.hash = "#/settings/mascot";
   });

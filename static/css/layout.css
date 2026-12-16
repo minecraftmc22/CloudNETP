@@ -110,7 +110,8 @@
 .email-tip {
   display: flex;
   align-items: center;
-  height: 32px;
+  height: auto;
+  min-height: 32px;
   margin-right: var(--sp-1);
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
@@ -132,8 +133,10 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 100%;
-  padding: 0 4px 0 11px;
+  height: auto;
+  min-height: 30px;
+  padding: 4px 4px 4px 11px;
+  line-height: 1.2;
   border: 0;
   background: none;
   font: inherit;

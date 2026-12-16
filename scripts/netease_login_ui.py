@@ -264,6 +264,10 @@ def main() -> None:
                 timeout=15000,
             )
             check("退出后回到未连接", "未连接" in page.inner_text("[data-card='netease']"))
+            check(
+                "退出后重新出现扫码登录",
+                page.locator("[data-card='netease'] [data-ng-act='login']").count() == 1,
+            )
 
             # 直接填写 Cookie（扫码之外的入口）
             page.locator("[data-card='netease'] [data-ng-cookie-box] summary").click()
@@ -275,6 +279,10 @@ def main() -> None:
                 timeout=15000,
             )
             check("填写 Cookie 后连上", "已连接" in page.inner_text("[data-card='netease']"))
+            check(
+                "已连接后隐藏扫码登录",
+                page.locator("[data-card='netease'] [data-ng-act='login']").count() == 0,
+            )
             check("保存后输入框清空", page.input_value("[data-ng-cookie]") == "")
             joined_manual = "\n".join(responses)
             check(

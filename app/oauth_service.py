@@ -46,24 +46,42 @@ def _endpoint(provider: str, kind: str, default: str) -> str:
 AUTHORIZE = {
     "google": _endpoint("google", "AUTHORIZE", "https://accounts.google.com/o/oauth2/v2/auth"),
     "github": _endpoint("github", "AUTHORIZE", "https://github.com/login/oauth/authorize"),
+    "microsoft": _endpoint(
+        "microsoft",
+        "AUTHORIZE",
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    ),
 }
 TOKEN = {
     "google": _endpoint("google", "TOKEN", "https://oauth2.googleapis.com/token"),
     "github": _endpoint("github", "TOKEN", "https://github.com/login/oauth/access_token"),
+    "microsoft": _endpoint(
+        "microsoft",
+        "TOKEN",
+        "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    ),
 }
 USERINFO = {
     "google": _endpoint("google", "USERINFO", "https://openidconnect.googleapis.com/v1/userinfo"),
     "github": _endpoint("github", "USERINFO", "https://api.github.com/user"),
+    "microsoft": _endpoint(
+        "microsoft",
+        "USERINFO",
+        "https://graph.microsoft.com/oidc/userinfo",
+    ),
 }
 USER_EMAILS = {
     "google": None,
     "github": _endpoint("github", "EMAILS", "https://api.github.com/user/emails"),
+    "microsoft": None,
 }
 SCOPES = {
     # openid 才有 sub；email 才有邮箱声明
     "google": "openid email profile",
     # 读公开资料 + 读邮箱列表（/user 的 email 可能为空）
     "github": "read:user user:email",
+    # Microsoft Graph 的 OIDC userinfo；User.Read 是 Graph 的最小资料权限
+    "microsoft": "openid email profile User.Read",
 }
 
 # 回调里能出现的错误码 → 用户可读文案（前端按 code 查同一张表）
@@ -136,30 +154,57 @@ def _request(
     不传则按 urllib 默认行为（进程环境变量里有 HTTPS_PROXY 时自然生效）。
     """
     body = urllib.parse.urlencode(data).encode() if data is not None else None
-    req = urllib.request.Request(url, data=body, method="POST" if body else "GET")
-    for key, value in (headers or {}).items():
-        req.add_header(key, value)
-    if body:
-        req.add_header("Content-Type", "application/x-www-form-urlencoded")
-    req.add_header("Accept", "application/json")
-    # GitHub 强制要求 UA，缺了直接 403
-    req.add_header("User-Agent", "CloudNETP-OAuth")
-    if proxy:
-        opener = urllib.request.build_opener(_ForcedProxy({"http": proxy, "https": proxy}))
-    else:
-        opener = urllib.request.build_opener()
-    try:
-        with opener.open(req, timeout=TIMEOUT) as resp:
-            raw = resp.read(256 * 1024)
-    except urllib.error.HTTPError as exc:
-        # 上游把错误原因放在 body 里，日志记一份便于排查；对外只给通用文案
+
+    def _make_req() -> urllib.request.Request:
+        # 每次尝试都新建 Request：urllib 的代理 handler 会改写 req.host /
+        # _tunnel_host，复用同一个对象再走直连会把请求发到代理地址上去。
+        req = urllib.request.Request(url, data=body, method="POST" if body else "GET")
+        for key, value in (headers or {}).items():
+            req.add_header(key, value)
+        if body:
+            req.add_header("Content-Type", "application/x-www-form-urlencoded")
+        req.add_header("Accept", "application/json")
+        # GitHub 强制要求 UA，缺了直接 403
+        req.add_header("User-Agent", "CloudNETP-OAuth")
+        return req
+
+    def _send(use_proxy: bool) -> bytes:
+        req = _make_req()
+        if use_proxy:
+            opener = urllib.request.build_opener(
+                _ForcedProxy({"http": proxy, "https": proxy})
+            )
+        else:
+            opener = urllib.request.build_opener()
         try:
-            snippet = exc.read(2048).decode("utf-8", "replace")
-        except OSError:
-            snippet = ""
-        raise OAuthError("server", f"HTTP {exc.code}: {snippet}") from exc
+            with opener.open(req, timeout=TIMEOUT) as resp:
+                return resp.read(256 * 1024)
+        except urllib.error.HTTPError as exc:
+            # 上游把错误原因放在 body 里，日志记一份便于排查；对外只给通用文案
+            try:
+                snippet = exc.read(2048).decode("utf-8", "replace")
+            except OSError:
+                snippet = ""
+            raise OAuthError("server", f"HTTP {exc.code}: {snippet}") from exc
+
+    try:
+        raw = _send(bool(proxy))
+    except OAuthError:
+        raise
     except OSError as exc:  # URLError / 超时 / RemoteDisconnected 都是 OSError
-        raise OAuthError("server", f"网络错误：{exc}") from exc
+        if not proxy:
+            raise OAuthError("server", f"网络错误：{exc}") from exc
+        # 代理端口不通时自动回退直连：管理员配的代理可能只是本机临时端口，
+        # 关掉代理后服务器本身能出网的情况下不该把第三方登录一起废掉。
+        log.warning("OAuth 代理不可用（%s），改试直连", exc)
+        try:
+            raw = _send(False)
+        except OAuthError:
+            raise
+        except OSError as exc2:
+            raise OAuthError(
+                "server", f"代理不可用（{exc}），直连也失败：{exc2}"
+            ) from exc2
     try:
         payload = json.loads(raw or b"{}")
     except json.JSONDecodeError as exc:
@@ -184,6 +229,10 @@ def authorize_url(provider: str, cfg: dict, state: str, base: str | None = None)
     if provider == "google":
         params["prompt"] = "select_account"
         params["access_type"] = "online"
+    elif provider == "microsoft":
+        # 每次都让用户选账号，避免共用电脑时静默复用上一次的 Microsoft 账号
+        params["prompt"] = "select_account"
+        params["response_mode"] = "query"
     return f"{AUTHORIZE[provider]}?{urllib.parse.urlencode(params)}"
 
 
@@ -273,12 +322,37 @@ def _github_identity(token: str, proxy: str | None = None) -> dict:
     }
 
 
+def _microsoft_identity(token: str, proxy: str | None = None) -> dict:
+    info = _request(
+        USERINFO["microsoft"],
+        headers={"Authorization": f"Bearer {token}"},
+        proxy=proxy,
+    )
+    subject = str(info.get("sub") or "").strip()
+    if not subject:
+        raise OAuthError("profile", "Microsoft 用户信息里没有 sub")
+    email = str(info.get("email") or info.get("preferred_username") or "").strip().lower()
+    verified = bool(info.get("email_verified"))
+    name = str(info.get("name") or "").strip()
+    login = email.split("@")[0] if email else f"microsoft{subject}"
+    return {
+        "subject": subject,
+        "email": email or None,
+        "emailVerified": verified,
+        "name": name or login,
+        "login": login,
+        "avatar": str(info.get("picture") or "").strip(),
+    }
+
+
 def fetch_identity(provider: str, token: str, proxy: str | None = None) -> dict:
     """按 provider 取统一身份。"""
     if provider == "google":
         return _google_identity(token, proxy)
     if provider == "github":
         return _github_identity(token, proxy)
+    if provider == "microsoft":
+        return _microsoft_identity(token, proxy)
     raise OAuthError("disabled")
 
 
@@ -392,6 +466,15 @@ def diagnose(provider: str, cfg: dict, proxy: str | None = None, base: str | Non
             "detail": snippet[:300],
         }
     except OSError as exc:  # URLError / 超时 / RemoteDisconnected
+        if proxy:
+            # 后台填的代理可能只是本机临时端口：代理不通时自动试一次直连
+            log.warning("OAuth 诊断代理不可用（%s），改试直连", exc)
+            result = diagnose(provider, cfg, None, base)
+            result["proxyFallback"] = True
+            result["message"] = (
+                f"代理不可用（{exc}），已改试直连：{result.get('message') or '未知结果'}"
+            )
+            return result
         result = {"ok": False, "stage": "network", "message": f"网络错误：{exc}"}
         if proxy and ("127.0.0.1" in proxy or "localhost" in proxy):
             result["hint"] = (

@@ -1464,7 +1464,7 @@ export function renderSettings(root, { tab } = {}) {
 
   /* 通行密钥 */
   /* --- 第三方账号绑定 --- */
-  const OAUTH_LABELS = { google: "Google", github: "GitHub" };
+  const OAUTH_LABELS = { google: "Google", github: "GitHub", microsoft: "Microsoft" };
 
   function renderOAuthRows(data) {
     const box = q("[data-oauth-list]");
@@ -3190,7 +3190,7 @@ export function renderSettings(root, { tab } = {}) {
   if (tabThumb) tabThumb.style.transition = "none";
 
   // 记住上次的页签（localStorage，按设备记）；i18n 切语言整页重绘后也回到同一页。
-  // 带子段的地址（#/settings/mascot，CDP娘页的「看板娘设置」）优先。
+  // 带子段的地址（#/settings/mascot，云奈页的「看板娘设置」）优先。
   let initialTab = tab || "appearance";
   try {
     initialTab = tab || localStorage.getItem("settings-tab") || "appearance";

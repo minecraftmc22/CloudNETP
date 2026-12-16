@@ -108,6 +108,36 @@ async def _send_too_large(send) -> None:
     )
     await send({"type": "http.response.body", "body": body})
 
+
+# 管理后台端口只提供后台：个人网盘的接口与页面一律 404。
+# 前端路由守卫已经会拦，但直接调接口 / 手工改 window 标记仍能绕，必须在服务端也挡一道。
+_ADMIN_BLOCK_PREFIXES = (
+    "/api/ai",
+    "/api/chat",
+    "/api/friends",
+    "/api/nodes",
+    "/api/search",
+    "/api/shares",
+    "/api/quick",
+    "/api/uploads",
+    "/api/trash",
+    "/api/lyrics",
+    "/api/public",
+    "/api/profile",
+    "/api/social",
+    "/api/feedback",
+    "/api/live2d",
+    "/dav",
+)
+
+
+def _admin_blocked_path(path: str) -> bool:
+    if path == "/dav" or path.startswith("/dav/"):
+        return True
+    if path == "/pickup" or path.startswith(("/s/", "/u/", "/drop/")):
+        return True
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in _ADMIN_BLOCK_PREFIXES)
+
 logger = logging.getLogger("uvicorn.error").getChild("cloudnetp")
 
 
@@ -289,6 +319,17 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
         openapi_url=None,
     )
     app.add_middleware(BodyLimitMiddleware)
+
+    if admin_edition:
+        @app.middleware("http")
+        async def block_drive_on_admin_port(request: Request, call_next):
+            """管理端口不提供个人网盘：个人接口 / 分享页 / 取件页全部当不存在。"""
+            if _admin_blocked_path(request.url.path):
+                return JSONResponse(
+                    {"detail": "Not Found", "code": status.HTTP_404_NOT_FOUND},
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+            return await call_next(request)
 
 
     app.state.admin_edition = admin_edition
@@ -575,10 +616,16 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
         # 后台端口：只认自定义入口；设了入口后其它路径一律 404（旧 /admin 书签也失效）
         if admin_edition:
             entry = admin_entry.resolve(db)
-            if entry and view == entry:
-                return _index_html(db)
             if entry:
+                if view == entry:
+                    return _index_html(db)
+                # 设了入口后，前缀 / 其它视图 / 旧别名都不再是后台
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
+            # 没设入口：根路径已经是后台登录页，/admin 只做书签兼容；
+            # 个人网盘的 /files、/settings 等路径在管理端口一律 404
+            if view == "admin":
+                return RedirectResponse("/#/admin", status_code=status.HTTP_302_FOUND)
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
         if view not in VIEW_ROUTES:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
         return RedirectResponse(f"/#/{view}", status_code=status.HTTP_302_FOUND)

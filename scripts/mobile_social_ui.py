@@ -2,14 +2,14 @@
 """手机端导航改造 + 新页面的回归检查。
 
 钉住这几件事：
-- 底部导航只剩「我的文件 / 快传 / 聊天 / 好友 / CDP娘 / 设置（/ 管理后台）」，
-  分享、回收站、关于不在手机导航里；桌面侧栏反过来（分享/回收站/关于在，CDP娘不在）
+- 底部导航只剩「我的文件 / 快传 / 聊天 / 好友 / 云奈 / 设置（/ 管理后台）」，
+  分享、回收站、关于不在手机导航里；桌面侧栏反过来（分享/回收站/关于在，云奈不在）
 - 图标下面的小字可见、没有被压到截断
 - 我的文件页有「我的分享 / 回收站」两个入口，点得进对应页面
 - 设置里有「关于」入口；#/settings/mascot 能直接打开看板娘页签
 - 消息中心：待处理磁贴 + 通知列表 + 点一条会标记已读并跳转
 - 好友：五个页签（含「拉黑」）、收到的申请有同意/拒绝、点「同意」后数量变化
-- CDP娘页：点「和她聊天」能打开对话浮层
+- 云奈页：点「和她聊天」能打开对话浮层
 
 用法（需要一个已启动的隔离实例）：
     python scripts/mobile_social_ui.py [port]
@@ -396,7 +396,7 @@ def main() -> None:
         )
         check(not search.get("missing") and hits["n"] >= 1, f"搜索能搜到用户（{hits['n']} 条）")
 
-        # 6) CDP娘页：她站在屏幕前，对话框贴在下面
+        # 6) 云奈页：她站在屏幕前，对话框贴在下面
         goto("#/mascot", ".cdp-hero")
         hero = js(
             """
@@ -414,16 +414,16 @@ def main() -> None:
             })()
             """
         )
-        check(hero["title"].endswith("CDP娘"), f"CDP娘页标题（{hero['title']}）")
+        check(hero["title"].endswith("云奈"), f"云奈页标题（{hero['title']}）")
         check("cdp-hero__stage" in hero.get("stage", ""), f"看板娘搬进了本页（{hero.get('stage')}）")
-        check(hero["embed"], "CDP娘页内嵌了对话面板")
-        check(hero["input"], "CDP娘页底部就是输入框")
-        check("开启新对话" in hero["newBtn"], f"CDP娘页有「开启新对话」（{hero['newBtn']}）")
+        check(hero["embed"], "云奈页内嵌了对话面板")
+        check(hero["input"], "云奈页底部就是输入框")
+        check("开启新对话" in hero["newBtn"], f"云奈页有「开启新对话」（{hero['newBtn']}）")
 
         js("document.querySelector('.cdp-new').click()")
         check(wait_for("!!document.querySelector('.mchat__hello')", 8), "点「开启新对话」回到问候语")
 
-        # 7) 桌面宽度：侧栏回到 分享 / 回收站 / 关于，CDP娘不在
+        # 7) 桌面宽度：侧栏回到 分享 / 回收站 / 关于，云奈不在
         send("Emulation.setDeviceMetricsOverride", width=DESK, height=900, deviceScaleFactor=1, mobile=False)
         send("Emulation.setTouchEmulationEnabled", enabled=False)
         js("location.hash = '#/files'")
@@ -440,7 +440,7 @@ def main() -> None:
         )
         for route in ("shares", "trash", "about", "friends", "settings"):
             check(route in desk["shown"], f"桌面侧栏保留 {route}")
-        check("mascot" not in desk["shown"], "桌面侧栏不显示 CDP娘页")
+        check("mascot" not in desk["shown"], "桌面侧栏不显示 云奈页")
     finally:
         try:
             proc.terminate()

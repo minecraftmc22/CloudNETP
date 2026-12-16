@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """AI 改主题色工具离线联调（不经过模型，直接调 run_tool_safe）。
 
-  A 没勾「修改界面主题色」权限时，工具拒绝并提示去哪开
+  A 没勾「修改系统设置」权限时，工具拒绝并提示去哪开
   B 单色：落库 accent_color / accent_style，返回里带色值和 settings 补丁
   C 渐变：多色去重、小写、容忍三位缩写与不带 # 的写法
   D 渐变只给一个颜色：自动补同色系的第二个颜色
@@ -86,7 +86,7 @@ def main() -> int:
     out = ai_service.run_tool_safe(
         admin.id, "set_theme_color", {"color": "#60a5fa"}, {"theme": False}
     )
-    check("拒绝执行", "失败" in out.text and "主题色" in out.text, out.text[:60])
+    check("拒绝执行", "失败" in out.text and "系统设置" in out.text, out.text[:60])
     db.expire_all()
     check("库里的颜色没被改动", (row.accent_color or "") == "#c084fc", row.accent_color)
 

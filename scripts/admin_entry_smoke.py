@@ -134,9 +134,18 @@ def main() -> int:
         ("api/panel", ""),
         ("a" * 33, ""),
         ("/".join(["a"] * 7), ""),
+        ("https://admin.example.com/alpha/beta", "alpha/beta"),
+        ("https://admin.example.com/", ""),
+        ("http://admin.example.com:8443/a/b", "a/b"),
+        ("ftp://admin.example.com/a", ""),
     ]:
         got = admin_entry.normalize(raw)
-        check(f"清洗 {raw[:20]!r}", got == want, f"{got!r} != {want!r}")
+        check(f"清洗 {raw[:28]!r}", got == want, f"{got!r} != {want!r}")
+    check(
+        "parse 拆出域名",
+        admin_entry.parse("https://admin.example.com/a/b")
+        == ("a/b", "https://admin.example.com"),
+    )
 
     front_port, admin_port = free_port(), free_port()
     front = f"http://127.0.0.1:{front_port}"
@@ -180,6 +189,9 @@ def main() -> int:
         check("后台 robots.txt 404", code == 404, str(code))
         code, _ = call(f"{back}/api/version")
         check("后台 API 仍可用", code == 200, str(code))
+        for path in ("/api/nodes", "/api/trash", "/api/lyrics/providers"):
+            code, _ = call(f"{back}{path}", admin_cookie)
+            check(f"后台端口不提供 {path}", code == 404, str(code))
 
         print("\n[B] 前台 /api/me")
         code, body = call(f"{front}/api/me", admin_cookie)
@@ -248,6 +260,51 @@ def main() -> int:
         )
         check("还原单段入口", code == 200, str(code))
 
+        print("\n[C3] 直接粘贴完整后台地址 / 管理端口隔离")
+        code, body = call(
+            f"{back}/api/admin/security",
+            admin_cookie,
+            "PUT",
+            {"path": "https://admin.example.com/alpha/beta"},
+        )
+        entry = json.loads(body or "{}").get("entry") or {}
+        check(
+            "完整地址自动拆成路径",
+            code == 200 and entry.get("path") == "alpha/beta",
+            f"{code} {entry.get('path')}",
+        )
+        check(
+            "完整地址自动带出域名",
+            entry.get("publicUrl") == "https://admin.example.com",
+            str(entry.get("publicUrl")),
+        )
+        check(
+            "完整入口 URL 正确",
+            entry.get("entryUrl") == "https://admin.example.com/alpha/beta/",
+            str(entry.get("entryUrl")),
+        )
+        code, html = call(f"{back}/alpha/beta")
+        check("完整地址的路径能打开后台", code == 200 and "__CLOUDNETP_ADMIN__" in html, str(code))
+        code, _ = call(f"{back}/alpha")
+        check("前缀路径 404", code == 404, str(code))
+        code, _ = call(f"{back}/")
+        check("根路径 404", code == 404, str(code))
+        code, _ = call(f"{back}/pickup")
+        check("管理端口不提供取件页", code == 404, str(code))
+        code, _ = call(f"{back}/s/abcdef")
+        check("管理端口不提供分享页", code == 404, str(code))
+        code, _ = call(f"{back}/api/nodes", admin_cookie)
+        check("管理端口不提供个人文件 API", code == 404, str(code))
+        code, _ = call(f"{back}/api/ai/config", admin_cookie)
+        check("管理端口不提供个人 AI API", code == 404, str(code))
+        code, _ = call(f"{back}/api/me", admin_cookie)
+        check("管理端口保留 /api/me", code == 200, str(code))
+        # 还原成单段，后面的域名拼接用例沿用 manage-new7
+        code, _ = call(
+            f"{back}/api/admin/security", admin_cookie, "PUT", {"path": "manage-new7"}
+        )
+        check("还原单段入口", code == 200, str(code))
+
         print("\n[C2] 绑定后台域名")
         code, body = call(
             f"{back}/api/admin/security",
@@ -300,6 +357,15 @@ def main() -> int:
             except ValueError:
                 blocked = True
             check("env 固定时拒绝保存", blocked)
+        settings.ADMIN_ENTRY_PATH = "bad path!"
+        with SessionLocal() as s:
+            check(
+                "非法 env 不再回退根路径",
+                admin_entry.resolve(s) == admin_entry.INVALID_ENTRY,
+                admin_entry.resolve(s),
+            )
+            snap = admin_entry.snapshot(s, can_edit=True)
+            check("非法 env 标记 invalid 且不拼入口", snap.get("invalid") is True and snap.get("entryUrl") == "")
         settings.ADMIN_ENTRY_PATH = old
 
         old_public = settings.ADMIN_PUBLIC_URL

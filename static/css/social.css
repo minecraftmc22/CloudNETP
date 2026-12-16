@@ -1,5 +1,5 @@
 /* ------------------------------------------------------------
-   消息中心 / 好友 / CDP娘页 / 手机端文件页快捷入口
+   消息中心 / 好友 / 云奈页 / 手机端文件页快捷入口
    ------------------------------------------------------------
    与后台、设置页一样的卡片语言：层色打底 + 发丝边框 + 圆角 l，
    底色统一走 layer-1/layer-2，跟随主题与壁纸浓度。
@@ -27,7 +27,7 @@
   pointer-events: none;
 }
 .notice-btn.has-unread .icon {
-  color: var(--accent);
+  color: var(--accent-user);
 }
 
 /* 悬停铃铛的未读速览：贴着标题栏按钮，点条目直接跳转 */
@@ -123,13 +123,13 @@
   border: 0;
   border-top: 1px solid var(--stroke-hair);
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-user);
   font: inherit;
   font-size: calc(12px * var(--font-scale));
   cursor: pointer;
 }
 .notice-peek__foot:hover {
-  color: var(--accent-strong, var(--accent));
+  color: var(--accent-strong, var(--accent-user));
 }
 
 /* ---------------- 消息中心 ---------------- */
@@ -168,8 +168,8 @@
   display: grid;
   place-items: center;
   border-radius: var(--radius-s);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-user) 14%, transparent);
+  color: var(--accent-user);
 }
 .notice-tile__main {
   min-width: 0;
@@ -228,8 +228,8 @@
   display: grid;
   place-items: center;
   border-radius: var(--radius-s);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-user) 12%, transparent);
+  color: var(--accent-user);
 }
 .notice-item__icon .icon {
   width: 18px;
@@ -263,10 +263,10 @@
   padding-top: 2px;
 }
 .notice-item.is-unread {
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  background: color-mix(in srgb, var(--accent-user) 7%, transparent);
 }
 .notice-item.is-unread .notice-item__icon {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: color-mix(in srgb, var(--accent-user) 18%, transparent);
 }
 .notice-item.is-unread .notice-item__title::after {
   content: "";
@@ -275,7 +275,7 @@
   height: 6px;
   margin-left: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-user);
   vertical-align: 1px;
 }
 
@@ -327,11 +327,11 @@
   height: 40px;
   border-radius: 50%;
   overflow: hidden;
-  background: color-mix(in srgb, var(--accent) 14%, var(--layer-3));
+  background: color-mix(in srgb, var(--accent-user) 14%, var(--layer-3));
   border: 1px solid var(--stroke-hair);
   display: grid;
   place-items: center;
-  color: var(--accent);
+  color: var(--accent-user);
   font-weight: 600;
 }
 .friend-row__avatar img {
@@ -405,7 +405,7 @@
   padding: 0 2px;
 }
 
-/* ---------------- CDP娘页：她站在屏幕前，下面是对话框 ---------------- */
+/* ---------------- 云奈页：她站在屏幕前，下面是对话框 ---------------- */
 .cdp-page {
   flex: 1;
   min-height: 0;
@@ -448,7 +448,7 @@
   /* 头顶一层极淡的主题色，别让大片透明看着像没渲染出来 */
   background-image: radial-gradient(
     120% 72% at 50% 4%,
-    color-mix(in srgb, var(--accent) 13%, transparent),
+    color-mix(in srgb, var(--accent-user) 13%, transparent),
     transparent 64%
   );
 }
@@ -507,10 +507,12 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 12px;
+  height: auto;
+  min-height: 30px;
+  padding: 4px 12px;
+  line-height: 1.2;
   border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--stroke));
+  border: 1px solid color-mix(in srgb, var(--accent-user) 36%, var(--stroke));
   background: var(--acrylic-strong);
   backdrop-filter: blur(18px);
   font-size: calc(12px * var(--font-scale));
@@ -520,14 +522,14 @@
     border-color var(--dur-fast) var(--ease-standard);
 }
 .cdp-new:hover {
-  border-color: color-mix(in srgb, var(--accent) 62%, var(--stroke));
+  border-color: color-mix(in srgb, var(--accent-user) 62%, var(--stroke));
   transform: translateY(-1px);
 }
 .cdp-new:active {
   transform: scale(0.97);
 }
 .cdp-new .icon {
-  color: var(--accent);
+  color: var(--accent-user);
 }
 
 /* ---------------- 对话面板：整页内联形态 ---------------- */
@@ -553,6 +555,24 @@
 /* 页头已经有标题和「开启新对话」，面板自己的头部收起来 */
 .mchat.is-embedded .mchat__head {
   display: none;
+}
+/* 内联形态进全屏后必须盖住视口，并把面板头露出来：
+   页头那颗全屏按钮已经被全屏层盖住，没有面板头就没有退出入口。 */
+.mchat.is-embedded.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  z-index: 1000;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.mchat.is-embedded.is-fullscreen .mchat__head {
+  display: flex;
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--dialog-surface) 94%, transparent);
+  backdrop-filter: blur(20px) saturate(1.3);
 }
 .mchat.is-embedded .mchat__banner {
   /* 排到输入框正上方（像一条系统提示），别压在右上角那颗「开启新对话」上 */
@@ -737,4 +757,9 @@
   align-self: flex-start;
   width: 100%;
   max-width: 520px;
+}
+
+/* 内联对话里的免责声明也要能点关闭：父级 pointer-events:none，子级要显式放开 */
+.mchat.is-embedded .mchat__disclaimer {
+  pointer-events: auto;
 }

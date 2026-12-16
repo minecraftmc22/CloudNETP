@@ -9,19 +9,20 @@
  *   再打开面板自动接着上次聊；「新对话」另起一段，旧的在抽屉里随时翻
  */
 
-import { api, escapeHtml } from "../api.js";
-import { H, getLang, t } from "../i18n.js";
+import { api, escapeHtml, formatBytes, formatTime } from "../api.js";
+import { H, getLang, setLang, t } from "../i18n.js";
 import { patchSettingsLocal } from "../theme.js";
 import { renderMarkdown } from "./markdown.js";
 import { Toast } from "./toast.js";
 
-const GREETING = "嘀嘀——系统就绪！我是CDP娘，你的专属数据管家～ 管理员，今天有什么数据需要我帮你守护呀？";
+const GREETING = "嘀嘀——系统就绪！我是云奈，你的专属数据管家～ 管理员，今天有什么数据需要我帮你守护呀？";
 const SUGGESTIONS = ["我最近上传了什么？", "容量还剩多少？", "帮我看看文件夹乱不乱"];
 const HISTORY_LIMIT = 20;
 const MAX_IMAGES = 3;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const IMAGE_MAX_SIDE = 1024;
 const SESSION_KEY = "mchat.session";
+const DISCLAIMER_KEY = "mchat.disclaimer.off";
 const SAVE_DELAY = 600; // 防抖：问答结束 600ms 后再落库
 
 const state = {
@@ -74,7 +75,7 @@ const state = {
   },
   greeting: true,
   editing: null, // {uid} 正在编辑哪条已发送的消息
-  // 被 CDP娘 页「收养」时（手机端整页对话），面板不再固定在右下角
+  // 被 云奈 页「收养」时（手机端整页对话），面板不再固定在右下角
   inline: false,
 };
 
@@ -92,12 +93,12 @@ function ensurePanel() {
   const panel = document.createElement("section");
   panel.className = "mchat";
   panel.id = "mascot-chat";
-  panel.setAttribute("aria-label", t("和 CDP娘 对话"));
+  panel.setAttribute("aria-label", t("和 云奈 对话"));
   panel.innerHTML = H`
     <header class="mchat__head">
       <span class="mchat__avatar"><img src="/assets/brand-avatar.png" alt=""></span>
       <div class="mchat__who">
-        <b>CDP娘</b>
+        <b>云奈</b>
         <span data-mchat-model>未配置</span>
       </div>
       <button class="icon-btn mchat__icon" type="button" data-mchat-new title="新对话" aria-label="新对话">
@@ -105,6 +106,9 @@ function ensurePanel() {
       </button>
       <button class="icon-btn mchat__icon" type="button" data-mchat-history title="历史对话" aria-label="历史对话">
         <svg class="icon icon--s"><use href="#i-clock"/></svg>
+      </button>
+      <button class="icon-btn mchat__icon" type="button" data-mchat-fullscreen title="全屏" aria-label="全屏">
+        <svg class="icon icon--s"><use href="#i-expand"/></svg>
       </button>
       <button class="icon-btn mchat__icon" type="button" data-mchat-close title="收起" aria-label="收起">
         <svg class="icon icon--s"><use href="#i-close"/></svg>
@@ -129,7 +133,7 @@ function ensurePanel() {
         <div class="mchat__mem" data-mchat-mem hidden>
           <div class="mchat__mem-add">
             <textarea data-mchat-mem-input rows="2" maxlength="200"
-                      placeholder="${t("写一条你想让 CDP娘 一直记得的事，比如：文件按日期命名、说话别太客套")}"></textarea>
+                      placeholder="${t("写一条你想让 云奈 一直记得的事，比如：文件按日期命名、说话别太客套")}"></textarea>
             <button class="btn btn--sm" type="button" data-mchat-mem-add>${t("添加")}</button>
           </div>
           <button class="btn btn--subtle btn--sm mchat__mem-gen" type="button" data-mchat-mem-gen>
@@ -147,7 +151,7 @@ function ensurePanel() {
       </div>
       <div class="mchat__attach" data-mchat-attach hidden></div>
       <textarea class="mchat__input" data-mchat-input rows="1" maxlength="4000"
-                placeholder="和 CDP娘 说点什么…"></textarea>
+                placeholder="和 云奈 说点什么…"></textarea>
       <div class="mchat__foot">
         <button class="mchat__mini" type="button" data-mchat-image title="发送图片">
           <svg class="icon icon--s"><use href="#i-image"/></svg>
@@ -161,11 +165,17 @@ function ensurePanel() {
           </svg>
         </span>
         <span class="mchat__usage" data-mchat-usage hidden></span>
-        <button class="btn btn--primary btn--sm mchat__send" type="submit" data-mchat-send>
+        <button class="btn btn--accent btn--sm mchat__send" type="submit" data-mchat-send>
           <svg class="icon icon--s"><use href="#i-send"/></svg><span>发送</span>
         </button>
       </div>
     </form>
+    <div class="mchat__disclaimer" data-mchat-disclaimer hidden>
+      <span>${t("AI 可能会犯错，不一定准确")}</span>
+      <button type="button" data-mchat-disclaimer-close aria-label="${t("关闭提示")}">
+        <svg class="icon icon--s"><use href="#i-close"/></svg>
+      </button>
+    </div>
   `;
   document.body.appendChild(panel);
 
@@ -183,6 +193,49 @@ function ensurePanel() {
   state.historyBtn = panel.querySelector("[data-mchat-history]");
   state.historyEl = panel.querySelector("[data-mchat-history-panel]");
   state.historyListEl = panel.querySelector("[data-mchat-history-list]");
+
+  // 底部免责声明：关一次就记住（localStorage 不可用时只在本次隐藏）
+  const disclaimer = panel.querySelector("[data-mchat-disclaimer]");
+  try {
+    disclaimer.hidden = localStorage.getItem(DISCLAIMER_KEY) === "1";
+  } catch {
+    disclaimer.hidden = false;
+  }
+  panel.querySelector("[data-mchat-disclaimer-close]")?.addEventListener("click", () => {
+    disclaimer.hidden = true;
+    try {
+      localStorage.setItem(DISCLAIMER_KEY, "1");
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  });
+
+  // 全屏：先套 .is-fullscreen 铺满视口；浏览器支持时再进原生全屏
+  const fsBtn = panel.querySelector("[data-mchat-fullscreen]");
+  const syncFullscreen = (on) => {
+    panel.classList.toggle("is-fullscreen", on);
+    const use = fsBtn?.querySelector("use");
+    if (use) use.setAttribute("href", on ? "#i-collapse" : "#i-expand");
+    if (fsBtn) {
+      fsBtn.title = t(on ? "退出全屏" : "全屏");
+      fsBtn.setAttribute("aria-label", t(on ? "退出全屏" : "全屏"));
+    }
+  };
+  fsBtn?.addEventListener("click", () => {
+    const next = !panel.classList.contains("is-fullscreen");
+    syncFullscreen(next);
+    if (next) {
+      panel.requestFullscreen?.().catch(() => {
+        /* 浏览器不允许时保留 CSS 全屏 */
+      });
+    } else if (document.fullscreenElement === panel) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  });
+  document.addEventListener("fullscreenchange", () => {
+    if (state.panel !== panel) return;
+    syncFullscreen(document.fullscreenElement === panel || panel.classList.contains("is-fullscreen"));
+  });
   state.memListEl = panel.querySelector("[data-mchat-mem-list]");
   state.ringEl = panel.querySelector("[data-mchat-ring]");
   state.ringFillEl = panel.querySelector("[data-mchat-ring-fill]");
@@ -393,11 +446,15 @@ export function closeMascotChat() {
   if (state.inline) return;
   state.panel.classList.remove("is-open");
   state.open = false;
+  if (state.panel.classList.contains("is-fullscreen")) {
+    state.panel.classList.remove("is-fullscreen");
+    if (document.fullscreenElement === state.panel) document.exitFullscreen?.().catch(() => {});
+  }
   if (state.busy) stopStream();
 }
 
 /**
- * 把对话面板挂进页面（CDP娘 页）：复用同一个面板，
+ * 把对话面板挂进页面（云奈 页）：复用同一个面板，
  * 历史记录、长期记忆、工具胶囊、token 圆环都跟着走，不用重写一套聊天。
  */
 export function mountMascotChatInline(container) {
@@ -414,7 +471,7 @@ export function mountMascotChatInline(container) {
   return true;
 }
 
-/** 离开 CDP娘 页：面板搬回 body 并收起（对话内容留在服务端，下次接着聊） */
+/** 离开 云奈 页：面板搬回 body 并收起（对话内容留在服务端，下次接着聊） */
 export function unmountMascotChatInline() {
   if (!state.panel || !state.inline) return false;
   state.inline = false;
@@ -440,6 +497,11 @@ export function toggleMascotChat() {
   else openMascotChat();
 }
 
+/** 云奈 页顶部按钮：复用面板头部的全屏开关（内联时面板头是隐藏的） */
+export function toggleMascotChatFullscreen() {
+  state.panel?.querySelector("[data-mchat-fullscreen]")?.click();
+}
+
 /* ------------------------------------------------------------------ */
 /* 配置                                                               */
 /* ------------------------------------------------------------------ */
@@ -460,12 +522,12 @@ async function refreshConfig(force = false) {
     state.model = cfg.model || cfg.defaultModel || "";
     if (state.modelEl) {
       state.modelEl.textContent = !aiOn
-        ? "已关闭"
+        ? t("已关闭")
         : state.ready
-          ? state.model || "默认接口"
+          ? state.model || t("默认接口")
           : cfg.hasKey
-            ? "还没选模型"
-            : "未配置";
+            ? t("还没选模型")
+            : t("未配置");
     }
     if (state.imageBtn) state.imageBtn.hidden = !state.vision;
     // 走管理员默认接口时账单不归用户，服务端也不下发用量，这里一并收起来
@@ -485,12 +547,12 @@ async function refreshConfig(force = false) {
         const text = state.banner.querySelector("[data-mchat-banner-text]");
         if (text) {
           text.textContent = !aiOn
-            ? "管理员已关闭 AI 功能"
+            ? t("管理员已关闭 AI 功能")
             : cfg.source === "default"
-              ? "默认接口还没配完整，联系管理员看看"
+              ? t("默认接口还没配完整，联系管理员看看")
               : cfg.baseUrl
-                ? "还差一步：填好密钥和模型就能聊了"
-                : "先去填一下 API 地址和密钥吧";
+                ? t("还差一步：填好密钥和模型就能聊了")
+                : t("先去填一下 API 地址和密钥吧");
         }
       }
     }
@@ -540,9 +602,12 @@ function renderGreeting() {
   const wrap = document.createElement("div");
   wrap.className = "mchat__hello";
   wrap.innerHTML = H`
-    <p>${escapeHtml(GREETING)}</p>
+    <p>${escapeHtml(t(GREETING))}</p>
     <div class="mchat__chips">
-      ${SUGGESTIONS.map((text) => H`<button type="button" class="mchat__chip" data-say="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join("")}
+      ${SUGGESTIONS.map((text) => {
+        const label = t(text);
+        return H`<button type="button" class="mchat__chip" data-say="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
+      }).join("")}
     </div>`;
   state.feed.appendChild(wrap);
 }
@@ -854,7 +919,7 @@ async function renderMemories() {
       state.memories = data.memories || [];
     }
     if (!state.memories.length) {
-      list.innerHTML = `<div class="mchat__history-empty">${t("还没有记忆；聊几句之后 CDP娘 会自动把值得记的提炼出来，也可以在这里手动添加")}</div>`;
+      list.innerHTML = `<div class="mchat__history-empty">${t("还没有记忆；聊几句之后 云奈 会自动把值得记的提炼出来，也可以在这里手动添加")}</div>`;
       return;
     }
     list.innerHTML = state.memories
@@ -936,7 +1001,7 @@ function paintContext(inputTokens) {
 }
 
 /* ------------------------------------------------------------------ */
-/* ask 事件：CDP娘 向用户提问                                          */
+/* ask 事件：云奈 向用户提问                                          */
 /* ------------------------------------------------------------------ */
 function appendAsk(question, options) {
   const item = { uid: ++uidSeq, role: "assistant", content: question };
@@ -995,6 +1060,7 @@ function appendBot(item, { streaming = true } = {}) {
       <div class="mchat__think-body"></div>
     </details>
     <div class="mchat__bubble mchat__bubble--bot ${streaming ? "is-streaming" : ""}"></div>
+    <div class="mchat__cards" data-cards hidden></div>
     <details class="mchat__tools" hidden>
       <summary class="mchat__tools-head">
         <svg class="icon"><use href="#i-bolt"/></svg>
@@ -1028,7 +1094,94 @@ function appendBot(item, { streaming = true } = {}) {
     toolsBody: row.querySelector(".mchat__tools-body"),
     toolCount: row.querySelector("[data-tool-count]"),
     bubble: row.querySelector(".mchat__bubble"),
+    cards: row.querySelector("[data-cards]"),
   };
+}
+
+function goToFilesNode(card) {
+  const parent = card.parentId == null ? "" : String(card.parentId);
+  location.hash = `#/files?parentId=${encodeURIComponent(parent)}&focus=${encodeURIComponent(
+    String(card.nodeId || "")
+  )}`;
+  if (!state.inline) closeMascotChat();
+}
+
+function downloadNode(card) {
+  if (!card.nodeId) return;
+  const a = document.createElement("a");
+  a.href = `/api/nodes/${card.nodeId}/download`;
+  a.download = card.name || "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+async function copyShareLink(card) {
+  const url = card.url ? new URL(card.url, location.origin).href : "";
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    Toast.success(t("分享链接已复制"));
+  } catch {
+    Toast.error(t("复制失败，请点「打开」后从地址栏复制"));
+  }
+}
+
+/** 工具结果卡片：定位 / 下载 / 分享；auto 字段用于单条命中时直接执行 */
+function renderCards(target, cards) {
+  const box = target?.cards;
+  if (!box || !Array.isArray(cards) || !cards.length) return;
+  box.hidden = false;
+  for (const card of cards) {
+    if (!card || typeof card !== "object") continue;
+    if (card.kind === "share") {
+      const row = document.createElement("div");
+      row.className = "mchat__card";
+      row.innerHTML = H`
+        <span class="mchat__card-icon"><svg class="icon"><use href="#i-link"/></svg></span>
+        <span class="mchat__card-main">
+          <span class="mchat__card-name">${escapeHtml(card.name || t("分享链接"))}</span>
+          <span class="mchat__card-meta">${escapeHtml(card.url || "")}${
+            card.code ? t(" · 提取码 {code}", { code: card.code }) : ""
+          }</span>
+        </span>
+        <span class="mchat__card-actions">
+          <button type="button" data-share-open title="${t("打开")}"><svg class="icon icon--s"><use href="#i-arrow-up-right"/></svg></button>
+          <button type="button" data-share-copy title="${t("复制链接")}"><svg class="icon icon--s"><use href="#i-copy"/></svg></button>
+        </span>`;
+      row.querySelector("[data-share-open]")?.addEventListener("click", () => {
+        if (card.url) window.open(new URL(card.url, location.origin).href, "_blank", "noopener");
+      });
+      row.querySelector("[data-share-copy]")?.addEventListener("click", () => void copyShareLink(card));
+      box.appendChild(row);
+      continue;
+    }
+    const folder = card.type === "folder";
+    const row = document.createElement("div");
+    row.className = "mchat__card";
+    row.innerHTML = H`
+      <span class="mchat__card-icon"><svg class="icon"><use href="#${folder ? "i-folder" : "i-file"}"/></svg></span>
+      <span class="mchat__card-main">
+        <span class="mchat__card-name">${escapeHtml(card.name || "")}</span>
+        <span class="mchat__card-meta">${escapeHtml(card.path || "")}${
+          folder ? "" : t(" · {size}", { size: formatBytes(card.size || 0) })
+        }${card.updatedAt ? t(" · {when}", { when: formatTime(card.updatedAt) }) : ""}</span>
+      </span>
+      <span class="mchat__card-actions">
+        <button class="mchat__card-act" type="button" data-card-locate title="${t("在文件夹中定位")}"><svg class="icon icon--s"><use href="#i-folder"/></svg><span>${t("打开")}</span></button>
+        ${
+          folder
+            ? ""
+            : H`<button class="mchat__card-act" type="button" data-card-download title="${t("下载")}"><svg class="icon icon--s"><use href="#i-download"/></svg><span>${t("下载")}</span></button>`
+        }
+      </span>`;
+    row.querySelector("[data-card-locate]")?.addEventListener("click", () => goToFilesNode(card));
+    row.querySelector("[data-card-download]")?.addEventListener("click", () => downloadNode(card));
+    box.appendChild(row);
+    if (card.auto === "locate") goToFilesNode(card);
+    else if (card.auto === "download") downloadNode(card);
+  }
+  scrollFeed();
 }
 
 function appendNotice(text, tone = "info") {
@@ -1105,11 +1258,25 @@ function applyToolSettings(patch) {
   if (!patch || typeof patch !== "object") return;
   if (!patchSettingsLocal(patch)) return;
   window.dispatchEvent(new CustomEvent("accent:change", { detail: patch }));
+  if (typeof patch.language === "string" && patch.language) {
+    setLang(patch.language, { persist: true });
+    // 静态文案已经换了，当前视图还要按新语言重画一次
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  if (patch.webdavEnabled !== undefined) {
+    Toast.success(t(patch.webdavEnabled ? "WebDAV 已开启" : "WebDAV 已关闭"));
+  }
   const colors = Array.isArray(patch.accentStyle?.colors) ? patch.accentStyle.colors : [];
   if (colors.length > 1) {
     Toast.success(t("主题色已换成 {n} 色渐变，不满意可以让我再调", { n: colors.length }));
   } else if (colors[0]) {
     Toast.success(t("主题色已换成 {color}，不满意可以让我再调", { color: colors[0] }));
+  } else if (
+    patch.themeMode !== undefined ||
+    patch.themeStyle !== undefined ||
+    patch.fontScale !== undefined
+  ) {
+    Toast.success(t("界面设置已更新"));
   }
 }
 
@@ -1143,15 +1310,15 @@ function renderAttach() {
 
 async function attachImage(file) {
   if (!state.vision) {
-    Toast.warn("这个模型没开「图片输入」，去设置里打开再试");
+    Toast.warn(t("这个模型没开「图片输入」，去设置里打开再试"));
     return;
   }
   if (state.images.length >= MAX_IMAGES) {
-    Toast.warn(`一次最多带 ${MAX_IMAGES} 张图`);
+    Toast.warn(t("一次最多带 {n} 张图", { n: MAX_IMAGES }));
     return;
   }
   if (file.size > MAX_IMAGE_BYTES) {
-    Toast.warn("图片太大了（超过 12MB）");
+    Toast.warn(t("图片太大了（超过 12MB）"));
     return;
   }
   try {
@@ -1165,7 +1332,7 @@ async function attachImage(file) {
       });
     });
   } catch {
-    Toast.error("这张图读不出来，换一张试试");
+    Toast.error(t("这张图读不出来，换一张试试"));
   }
 }
 
@@ -1288,11 +1455,11 @@ async function streamReply(item) {
 
     if (res.status === 401) {
       window.dispatchEvent(new CustomEvent("session:expired"));
-      throw new Error("登录状态已失效");
+      throw new Error(t("登录状态已失效"));
     }
     if (!res.ok) {
       const data = await res.json().catch(() => null);
-      const detail = typeof data?.detail === "string" ? data.detail : `请求失败（${res.status}）`;
+      const detail = typeof data?.detail === "string" ? data.detail : t("请求失败（{status}）", { status: res.status });
       throw new Error(detail);
     }
 
@@ -1312,8 +1479,12 @@ async function streamReply(item) {
       }
       if (event === "tool") {
         toolEntry(target.toolsBody, data);
-        // 工具顺手改了界面偏好（主题色）：立刻套上，别等刷新页面才变色
+        // 工具顺手改了界面偏好（主题色 / 主题模式 / 语言）：立刻套上，别等刷新页面才变
         if (data.status === "done" && data.settings) applyToolSettings(data.settings);
+        // 定位 / 下载 / 分享结果：在对话里出卡片，可点按钮跳转或下载
+        if (data.status === "done" && Array.isArray(data.cards) && data.cards.length) {
+          renderCards(target, data.cards);
+        }
         // 工具动了文件（建/写/改名/移动/复制/删除/取件保存）：让「我的文件」自动刷新，
         // 不用用户手动点刷新才看到结果。纯主题色 / 只生成取件码的工具不算。
         if (data.status === "done" && isFileMutation(data.name)) {
@@ -1323,7 +1494,7 @@ async function streamReply(item) {
         return;
       }
       if (event === "ask") {
-        // 问答工具：CDP娘 反过来向用户提问，选项渲染成胶囊，点选即回答
+        // 问答工具：云奈 反过来向用户提问，选项渲染成胶囊，点选即回答
         appendAsk(data.question || "", data.options || []);
         return;
       }
@@ -1339,11 +1510,11 @@ async function streamReply(item) {
         return;
       }
       if (event === "notice") {
-        appendNotice(data.message || "工具调用已达上限，先按已有结果回答", "warn");
+        appendNotice(data.message || t("工具调用已达上限，先按已有结果回答"), "warn");
         return;
       }
       if (event === "error") {
-        serverError = data.message || "接口返回错误";
+        serverError = data.message || t("接口返回错误");
       }
     });
   } catch (err) {
@@ -1524,7 +1695,7 @@ function setBusy(busy) {
 
 async function readSSE(res, onEvent) {
   const reader = res.body?.getReader();
-  if (!reader) throw new Error("浏览器不支持流式读取");
+  if (!reader) throw new Error(t("浏览器不支持流式读取"));
   const decoder = new TextDecoder();
   let buffer = "";
 

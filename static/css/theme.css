@@ -708,8 +708,9 @@ h1, h2, h3, h4, p {
   background-color: color-mix(in srgb, var(--accent-user) 9%, var(--layer-3));
 }
 :root[data-style="material"] .btn {
-  height: 34px;
-  padding: 0 16px;
+  height: auto;
+  min-height: 34px;
+  padding: 4px 16px;
   border-radius: var(--radius-pill);
 }
 :root[data-style="material"] .textbox {
@@ -822,12 +823,14 @@ h1, h2, h3, h4, p {
   background-image: none;
 }
 :root[data-style="emil"] .btn {
-  height: 30px;
-  padding: 0 12px;
+  height: auto;
+  min-height: 30px;
+  padding: 4px 12px;
   font-size: calc(12.5px * var(--font-scale));
 }
 :root[data-style="emil"] .textbox {
-  height: 32px;
+  height: auto;
+  min-height: 32px;
 }
 :root[data-style="emil"] .settings-card {
   background-image: none;
@@ -847,6 +850,11 @@ h1, h2, h3, h4, p {
 :root[data-style="emil"] .segmented__btn {
   height: 26px;
   font-size: calc(12.5px * var(--font-scale));
+}
+/* 特大号下 emil 的固定 26px 会把设置页分段控件裁字：宽控件跟字号长高 */
+:root[data-style="emil"] .segmented--wide .segmented__btn {
+  height: auto;
+  min-height: 26px;
 }
 :root[data-style="emil"] .segmented__thumb {
   top: 2px;

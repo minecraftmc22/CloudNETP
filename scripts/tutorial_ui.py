@@ -202,7 +202,7 @@ def main() -> int:
 
             # 逐步点击高亮入口：真实导航/实战操作发生 + 教程自动进下一步
             # 新教程 9 步：欢迎 → files → 上传实战 → quick → chat → 发消息实战(无会话自动跳过)
-            # → settings → CDP娘(隐藏自动跳过) → 收尾
+            # → settings → 云奈(隐藏自动跳过) → 收尾
             expect_chain = [
                 ('.nav-item[data-route="files"]', "动手试试：上传一个文件"),
                 ('#view-root [data-act="upload"]', "快传"),
@@ -227,9 +227,9 @@ def main() -> int:
             page_new.click('.nav-item[data-route="settings"]')
             page_new.wait_for_timeout(700)
             check("点击入口时真实导航发生了", "#/settings" in page_new.url, page_new.url)
-            # CDP娘默认可见（桌面端）→ 这一步也走掉；若隐藏则已自动跳到收尾卡
+            # 云奈默认可见（桌面端）→ 这一步也走掉；若隐藏则已自动跳到收尾卡
             if page_new.locator(".tutorial__ring").count():
-                check("CDP娘步骤高亮看板娘", True)
+                check("云奈步骤高亮看板娘", True)
                 page_new.evaluate(
                     """() => document.querySelector('#mascot')
                          .dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))"""

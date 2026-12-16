@@ -543,16 +543,19 @@ def update_security(
     if payload.path is None and payload.public_url is None:
         return {"entry": admin_entry.snapshot(db, can_edit=True)}
     try:
-        path = (
-            admin_entry.save(db, payload.path)
-            if payload.path is not None
-            else admin_entry.resolve(db)
-        )
-        public = (
-            admin_entry.save_public(db, payload.public_url)
-            if payload.public_url is not None
-            else admin_entry.public_url(db)
-        )
+        derived_public = ""
+        if payload.path is not None:
+            # 允许直接粘贴完整后台地址：路径与域名自动拆开保存
+            path_value, derived_public = admin_entry.parse(payload.path)
+            path = admin_entry.save(db, path_value)
+        else:
+            path = admin_entry.resolve(db)
+        if payload.public_url is not None:
+            public = admin_entry.save_public(db, payload.public_url)
+        elif derived_public:
+            public = admin_entry.save_public(db, derived_public)
+        else:
+            public = admin_entry.public_url(db)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
     log_action(
@@ -1181,6 +1184,8 @@ def oauth_save(
             "hasGoogleSecret": config["providers"]["google"]["hasSecret"],
             "github": config["providers"]["github"]["enabled"],
             "hasGithubSecret": config["providers"]["github"]["hasSecret"],
+            "microsoft": config["providers"]["microsoft"]["enabled"],
+            "hasMicrosoftSecret": config["providers"]["microsoft"]["hasSecret"],
             "autoRegister": config["autoRegister"],
             "hasProxy": config["hasProxy"],
             "ready": config["ready"],
@@ -1203,7 +1208,7 @@ def oauth_clear(request: Request, db: DbSession, me: SuperUser) -> dict:
 
 @router.post("/oauth/test")
 def oauth_test(request: Request, db: DbSession, me: SuperUser) -> dict:
-    """「测试连接」：向 Google / GitHub 的 token 端点各发一次探测请求，
+    """「测试连接」：向 Google / GitHub / Microsoft 的 token 端点各发一次探测请求，
     把真实失败原因（代理不通 / Secret 错 / 回调不一致）带回给管理员。"""
     check_origin(request)
     cfg = oauth_config.resolved()

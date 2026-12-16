@@ -97,6 +97,8 @@ function configMarkup() {
       <div class="ai-presets">
         <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="openai">OPENAI</button>
         <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="deepseek">DEEPSEEK</button>
+        <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="bailian">百炼 TOKEN PLAN</button>
+        <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="bailian_anthropic">百炼 TOKEN PLAN · ANTHROPIC</button>
       </div>
     </div>
 
@@ -108,7 +110,7 @@ function configMarkup() {
           <input data-ai-base placeholder="https://api.openai.com/v1" spellcheck="false"
                  value="${escapeHtml(cfg.baseUrl || "")}">
         </span>
-        <span class="field__hint">OpenAI 兼容接口一般填到 <code>/v1</code>；Anthropic 填 <code>https://api.anthropic.com</code></span>
+        <span class="field__hint">OpenAI 兼容接口一般填到 <code>/v1</code>；Anthropic 填 <code>https://api.anthropic.com</code>。百炼 Token Plan 直接点上面的预设；接口不返回模型列表时，「测试连接」会退化成一次最小对话来验证密钥。</span>
       </label>
     </div>
 
@@ -168,7 +170,7 @@ function configMarkup() {
             <input type="checkbox" data-ai-flag="tools" ${cfg.tools ? "checked" : ""}>
             <span class="switch__track"><span class="switch__knob"></span></span>
           </span>
-          <span class="ai-line__text"><b>工具调用</b><small>允许 CDP娘 翻目录、搜文件、看容量（不读正文；读内容与写权限在下面单独勾；轮次上限在下面一行调）</small></span>
+          <span class="ai-line__text"><b>工具调用</b><small>允许 云奈 翻目录、搜文件、看容量（不读正文；读内容与写权限在下面单独勾；轮次上限在下面一行调）</small></span>
         </label>
         <label class="ai-line">
           <span class="switch">
@@ -245,7 +247,7 @@ function configMarkup() {
       <div class="setting-row__main">
         <div class="setting-row__label">保存对话记录</div>
         <div class="setting-row__desc">
-          对话自动存进你的网盘账号，下次打开 CDP娘 还记得之前聊过什么、换台设备登录也能翻出来；关掉后不再保存新内容，已有的记录仍可查看
+          对话自动存进你的网盘账号，下次打开 云奈 还记得之前聊过什么、换台设备登录也能翻出来；关掉后不再保存新内容，已有的记录仍可查看
         </div>
       </div>
       <label class="switch">
@@ -258,7 +260,7 @@ function configMarkup() {
       <div class="setting-row__main">
         <div class="setting-row__label">长期记忆</div>
         <div class="setting-row__desc">
-          CDP娘 会自动从对话里提炼你的偏好与习惯，形成跨对话的长期记忆（在对话面板「历史 → 长期记忆」里查看和增删，也可以自己写）；关掉后不再提炼、也不带入新对话
+          云奈 会自动从对话里提炼你的偏好与习惯，形成跨对话的长期记忆（在对话面板「历史 → 长期记忆」里查看和增删，也可以自己写）；关掉后不再提炼、也不带入新对话
         </div>
       </div>
       <label class="switch">
@@ -271,7 +273,7 @@ function configMarkup() {
       <div class="setting-row__main">
         <div class="setting-row__label">数据操作权限<span class="chip ai-perms__flag">需授权</span></div>
         <div class="setting-row__desc">
-          这些权限默认关闭：勾哪项，CDP娘 才有对应的能力。读取正文、改动文件都会在对话里列出来并记进审计日志
+          这些权限默认关闭：勾哪项，云奈 才有对应的能力。读取正文、改动文件都会在对话里列出来并记进审计日志
         </div>
       </div>
       <div class="ai-switches">
@@ -311,8 +313,8 @@ function configMarkup() {
             <span class="switch__track"><span class="switch__knob"></span></span>
           </span>
           <span class="ai-line__text">
-            <b>快传：取件码 / 发给用户</b>
-            <small>让 CDP娘 按你的确认生成取件码，或用取件码把文件转存进网盘 / 给出下载链接；也可以把文件直接发给站内用户（对方同意后才收下）。开了它，对话里会先问你「是不是这个文件、发给谁」</small>
+            <b>分享与快传</b>
+            <small>让 云奈 按你的确认生成取件码、把文件发给站内用户，或为文件 / 文件夹创建分享链接（可指定提取码、下载次数与有效期）。开了它，对话里会先问你「是不是这个文件、发给谁」</small>
           </span>
         </label>
         <label class="ai-line ai-line--danger">
@@ -322,7 +324,7 @@ function configMarkup() {
           </span>
           <span class="ai-line__text">
             <b>删除文件 / 清空回收站<span class="chip chip--danger">谨慎开启</span></b>
-            <small>开启后 CDP娘 可以按你的指示删文件、删文件夹、清空回收站。删除前她会把路径念给你确认，默认只放进回收站（可还原）；一旦让你说「彻底删除」就真的找不回来了。不确定时请不要勾选</small>
+            <small>开启后 云奈 可以按你的指示删文件、删文件夹、清空回收站。删除前她会把路径念给你确认，默认只放进回收站（可还原）；一旦让你说「彻底删除」就真的找不回来了。不确定时请不要勾选</small>
           </span>
         </label>
         <label class="ai-line">
@@ -331,8 +333,8 @@ function configMarkup() {
             <span class="switch__track"><span class="switch__knob"></span></span>
           </span>
           <span class="ai-line__text">
-            <b>修改界面主题色</b>
-            <small>按你的要求换主题色：单色指定色值，渐变给 2–5 个颜色；说「按背景图取色」就从当前自定义背景图里采样。只改你自己的界面配色，不动任何文件</small>
+            <b>修改系统设置</b>
+            <small>允许 云奈 改主题色、亮暗模式、主题风格、字号、界面语言，以及开关你自己的 WebDAV。只改你自己的界面与账号设置，不动任何文件；站点级 WebDAV 开关仍只有管理员能改</small>
           </span>
         </label>
       </div>
@@ -348,7 +350,7 @@ function configMarkup() {
         ? H`<div class="setting-row setting-row--stack ai-prompt">
             <div class="setting-row__main">
               <div class="setting-row__label">系统提示词<span class="chip chip--accent">管理员</span></div>
-              <div class="setting-row__desc">决定 CDP娘 的人设和说话方式，全站生效；留空则用内置默认提示词（跟随界面语言）</div>
+              <div class="setting-row__desc">决定 云奈 的人设和说话方式，全站生效；留空则用内置默认提示词（跟随界面语言）</div>
             </div>
             <textarea class="ai-textarea" data-ai-prompt rows="6" maxlength="8000"
                       placeholder="留空使用默认提示词">${escapeHtml(state.prompt)}</textarea>
@@ -422,7 +424,7 @@ function bind(body) {
       if (!url) return;
       base.value = url;
       save({ baseUrl: url, provider: button.dataset.aiPreset });
-      Toast.info(`已填入 ${preset.label} 的地址`);
+      Toast.info(t("已填入 {label} 的地址", { label: t(preset.label) }));
     });
   });
 

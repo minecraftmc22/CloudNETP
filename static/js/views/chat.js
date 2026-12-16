@@ -320,10 +320,63 @@ export function renderChat(root, { sub = "" } = {}) {
     return H`<div class="msg__text">${textWithMentions(msg)}</div>`;
   }
 
+  /* 系统消息由服务端按中文模板落库（同一条消息所有成员共用），展示时按当前
+     语言重新拼；认不出的旧格式原样显示，避免改名/带空格的名字被误伤。 */
+  function durationText(raw) {
+    const m = String(raw || "").match(/^(\d+) (天|小时|分钟)$/);
+    if (!m) return raw;
+    const n = Number(m[1]);
+    if (m[2] === "天") return t("{n} 天", { n });
+    if (m[2] === "小时") return t("{n} 小时", { n });
+    return t("{n} 分钟", { n });
+  }
+
+  const SYSTEM_PATTERNS = [
+    [/^(.+) 创建了群聊$/, (m) => t("{name} 创建了群聊", { name: m[1] })],
+    [/^(.+) 退出了群聊$/, (m) => t("{name} 退出了群聊", { name: m[1] })],
+    [/^(.+) 被移出了群聊$/, (m) => t("{name} 被移出了群聊", { name: m[1] })],
+    [/^(.+) 成为新群主$/, (m) => t("{name} 成为新群主", { name: m[1] })],
+    [/^(.+) 更新了群头像$/, (m) => t("{name} 更新了群头像", { name: m[1] })],
+    [/^(.+) 更新了群简介$/, (m) => t("{name} 更新了群简介", { name: m[1] })],
+    [/^(.+) 把群设为公开群$/, (m) => t("{name} 把群设为公开群", { name: m[1] })],
+    [/^(.+) 把群设为私密群$/, (m) => t("{name} 把群设为私密群", { name: m[1] })],
+    [/^(.+) 成为管理员$/, (m) => t("{name} 成为管理员", { name: m[1] })],
+    [/^(.+) 被取消了管理员$/, (m) => t("{name} 被取消了管理员", { name: m[1] })],
+    [/^(.+) 被解除了禁言$/, (m) => t("{name} 被解除了禁言", { name: m[1] })],
+    [/^(.+) 被禁言 (.+)$/, (m) => t("{name} 被禁言 {duration}", { name: m[1], duration: durationText(m[2]) })],
+    [/^(.+) 邀请了 (.+)$/, (m) => t("{name} 邀请了 {names}", { name: m[1], names: m[2] })],
+    [/^群名改为「(.+)」$/, (m) => t("群名改为「{name}」", { name: m[1] })],
+    [/^(.+) 通过群号加入了群聊$/, (m) => t("{name} 通过群号加入了群聊", { name: m[1] })],
+    [/^(.+) 通过邀请链接加入了群聊$/, (m) => t("{name} 通过邀请链接加入了群聊", { name: m[1] })],
+  ];
+
+  function systemText(msg) {
+    const text = String(msg.body || "").trim();
+    if (!text) return "";
+    for (const [re, make] of SYSTEM_PATTERNS) {
+      const m = text.match(re);
+      if (m) return make(m);
+    }
+    return text;
+  }
+
+  function quoteText(quote) {
+    if (quote.recalled) return t("消息已撤回");
+    if (quote.kind === "image") return t("[图片]");
+    if (quote.kind === "sticker") return t("[表情]");
+    if (quote.kind === "file") {
+      const m = String(quote.text || "").match(/^\[文件\] (?:(\d+) 项)?(.*)$/);
+      if (m && m[1]) return t("[文件] {n} 项", { n: Number(m[1]) });
+      if (m && m[2]) return t("[文件] {name}", { name: m[2] });
+      return t("[文件]");
+    }
+    return quote.text || "";
+  }
+
   function msgHtml(msg) {
     if (msg.kind === "system") {
       return H`<div class="msg msg--system" data-mid="${msg.id}">
-          <span class="msg__system">${escapeHtml(msg.body || "")}</span>
+          <span class="msg__system">${escapeHtml(systemText(msg))}</span>
         </div>`;
     }
     const mine = msg.sender?.id === me.id;
@@ -869,7 +922,7 @@ export function renderChat(root, { sub = "" } = {}) {
         <span class="msg__quote-name">${escapeHtml(
           nameOf(quote.senderId, quote.senderName) || quote.senderName || ""
         )}</span>
-        <span class="msg__quote-text">${escapeHtml(quote.text || "")}</span>
+        <span class="msg__quote-text">${escapeHtml(quoteText(quote))}</span>
       </button>`;
   }
 
@@ -1329,7 +1382,7 @@ export function renderChat(root, { sub = "" } = {}) {
   }
 
   /** 转发 / 群聊选人共用：列出会话多选 */
-  function pickConversations({ title = "选择会话", confirmText = "确定", excludeId = 0 } = {}) {
+  function pickConversations({ title = t("选择会话"), confirmText = t("确定"), excludeId = 0 } = {}) {
     return new Promise((resolve) => {
       const chosen = new Set();
       const backdrop = document.createElement("div");
@@ -1491,7 +1544,7 @@ export function renderChat(root, { sub = "" } = {}) {
   }
 
   /** 多选好友（邀请进群用）：返回 id 数组；取消返回 null */
-  function pickFriendsMulti({ title, friends, confirmText = "邀请" }) {
+  function pickFriendsMulti({ title, friends, confirmText = t("邀请") }) {
     return new Promise((resolve) => {
       const chosen = new Set();
       const backdrop = document.createElement("div");

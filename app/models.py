@@ -59,6 +59,7 @@ class User(Base):
     # 两个 provider 各占一列：一个账号可以同时绑 Google 和 GitHub。
     oauth_google: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     oauth_github: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    oauth_microsoft: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     # WebDAV Digest 用的 HA1 = MD5(lower(username):realm:password)
     # 只在注册 / 改密 / 登录时写入，老账号为 NULL 时需先登录一次补齐
     dav_ha1: Mapped[str | None] = mapped_column(String(32), nullable=True)

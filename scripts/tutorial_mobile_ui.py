@@ -156,7 +156,7 @@ def main() -> int:
             page.wait_for_selector(".tutorial__ring", timeout=5000)
 
             # 逐个点击高亮入口：点击后教程进入下一步，圈/说明卡要对准**下一步**的目标
-            # 新教程：files → 上传实战 → quick → chat → settings → CDP娘 → 收尾
+            # 新教程：files → 上传实战 → quick → chat → settings → 云奈 → 收尾
             # （聊天输入框无会话自动跳过）
             steps_chain = [
                 # (被点元素的选择器或路由, 下一步标题, 下一步目标选择器)
@@ -215,10 +215,10 @@ def main() -> int:
                 spotlight_checks(next_target, next_title)
 
             page.screenshot(path=str(OUT / "tutorial_mobile_settings.png"))
-            page.click('.nav-item[data-route="settings"]')  # → CDP娘步（手机端可见）
+            page.click('.nav-item[data-route="settings"]')  # → 云奈步（手机端可见）
             page.wait_for_timeout(700)
             if page.locator(".tutorial__ring").count():
-                spotlight_checks("#mascot", "CDP娘")
+                spotlight_checks("#mascot", "云奈")
                 page.evaluate(
                     """() => document.querySelector('#mascot')
                          .dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))"""

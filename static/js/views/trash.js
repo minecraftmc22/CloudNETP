@@ -411,7 +411,7 @@ export function renderTrash(root) {
       for (const item of items) {
         await api.del(`/api/nodes/${item.id}/purge`);
       }
-      Toast.success(single ? "已彻底删除" : t("已彻底删除 {n} 项", { n: items.length }));
+      Toast.success(single ? t("已彻底删除") : t("已彻底删除 {n} 项", { n: items.length }));
       state.selected.clear();
       await load();
       await refreshUser();

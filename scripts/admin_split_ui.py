@@ -531,6 +531,35 @@ def main() -> int:
             check("安全入口卡可见", card.is_visible())
             pub_input = card.locator('[data-key="adminPublicUrl"]')
             check("域名输入可编辑", pub_input.is_enabled())
+
+            # 直接粘贴完整后台地址：域名自动拆出来，路径只留 /multi/part
+            path_input = card.locator('[data-key="adminEntryPath"]')
+            path_input.fill("https://admin.example.com/multi/part")
+            card.locator('[data-act="save-entry"]').click()
+            spage.wait_for_selector(".dialog", timeout=15000)
+            spage.locator('.dialog [data-act="cancel"]').click()
+            spage.wait_for_timeout(800)
+            entry = spage.evaluate(
+                "async () => (await (await fetch('/api/admin/security', { credentials: 'include' })).json()).entry"
+            )
+            check(
+                "粘贴完整 URL 后路径只剩路径段",
+                entry.get("path") == "multi/part",
+                str(entry.get("path")),
+            )
+            check(
+                "粘贴完整 URL 后域名自动拆出",
+                entry.get("publicUrl") == "https://admin.example.com",
+                str(entry.get("publicUrl")),
+            )
+
+            # 还原成根路径，后面的域名用例继续沿用
+            path_input.fill("")
+            card.locator('[data-act="save-entry"]').click()
+            spage.wait_for_selector(".dialog", timeout=15000)
+            spage.locator('.dialog [data-act="cancel"]').click()
+            spage.wait_for_timeout(800)
+
             pub_input.fill("http://admin.example.com")
             card.locator('[data-act="save-entry"]').click()
             spage.wait_for_selector(".dialog", timeout=15000)

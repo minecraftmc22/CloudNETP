@@ -301,6 +301,8 @@ function neteaseCardMarkup(account) {
   }
 
   const connected = !!account.connected;
+  // 已登录且 Cookie 没报错时不再展示扫码入口；退出登录或失效后才重新出现
+  const needsLogin = !connected || Boolean(account.error);
   const chip = connected
     ? H`<span class="chip chip--accent">${t("已连接")}</span>`
     : H`<span class="chip">${t("未连接")}</span>`;
@@ -362,13 +364,17 @@ function neteaseCardMarkup(account) {
       ${accountLine}
     </div>
 
-    <div class="setting-row">
+    ${
+      needsLogin
+        ? H`<div class="setting-row">
       <div class="setting-row__main">
         <div class="setting-row__label">${t("扫码登录")}</div>
         <div class="setting-row__desc">${t("用网易云音乐 App 扫码，登录成功后服务端自动保存登录票据；逐字歌词与翻译需要登录态")}</div>
       </div>
       <button class="btn btn--accent" type="button" data-ng-act="login">${t("扫码登录")}</button>
-    </div>
+    </div>`
+        : ""
+    }
 
     <details class="ng-cookie" data-ng-cookie-box>
       <summary>${t("直接填写 Cookie")}</summary>
@@ -529,7 +535,7 @@ function securityCardMarkup(info) {
         </label>
         <label class="field">
           <span class="field__label">${t("入口路径")}</span>
-          <span class="textbox"><input data-key="adminEntryPath" maxlength="128"
+          <span class="textbox"><input data-key="adminEntryPath" maxlength="300"
             value="${escapeHtml(path)}" placeholder="manage-9f3k/part-2"
             ${canEditPath ? "" : "disabled"}></span>
         </label>
@@ -539,7 +545,7 @@ function securityCardMarkup(info) {
         </label>
       </div>
       <p class="admin-hint">${t(
-        "入口路径可以用 / 分层，每段 1–32 位字母 / 数字 / 下划线 / 连字符，最多 6 段；设置后只有这个完整路径能打开后台，旧路径立即 404。"
+        "入口路径可以用 / 分层，每段 1–32 位字母 / 数字 / 下划线 / 连字符，最多 6 段；也可以直接粘贴完整后台地址，保存时会自动拆成域名 + 路径。设置后只有这个完整路径能打开后台，旧路径与根路径立即 404。"
       )}</p>
       <p class="admin-hint">${t(
         "域名需要解析并反向代理到管理后台端口（ADMIN_PORT）；与主站不同域名时，后台需要单独登录一次（会话 Cookie 不跨域名）。"
@@ -655,7 +661,7 @@ function aiCardMarkup(cfg) {
             <input type="checkbox" data-ai-admin-flag="tools" ${cfg.tools ? "checked" : ""}>
             <span class="switch__track"><span class="switch__knob"></span></span>
           </span>
-          <span class="ai-line__text"><b>${t("工具调用")}</b><small>${t("允许 CDP娘 翻目录、搜文件、看容量")}</small></span>
+          <span class="ai-line__text"><b>${t("工具调用")}</b><small>${t("允许 云奈 翻目录、搜文件、看容量")}</small></span>
         </label>
         <label class="ai-line">
           <span class="switch">
@@ -3468,15 +3474,23 @@ export function renderAdmin(root, { tab } = {}) {
       if (!card) return;
       const status = card.querySelector("[data-entry-status]");
       const pathInput = card.querySelector('[data-key="adminEntryPath"]');
+      const publicInput = card.querySelector('[data-key="adminPublicUrl"]');
+      // 记住进入页面时的域名：粘贴完整后台地址时，只有管理员没改过这个框，
+      // 才让服务端从 URL 里拆出域名；手改过就以手改的为准。
+      const initialPublic = (publicInput?.value || "").trim();
       card.querySelector('[data-act="entry-random"]')?.addEventListener("click", () => {
         if (pathInput) pathInput.value = `manage-${Math.random().toString(36).slice(2, 10)}`;
       });
       card.querySelector('[data-act="save-entry"]')?.addEventListener("click", async (event) => {
         const btn = event.currentTarget;
-        const publicInput = card.querySelector('[data-key="adminPublicUrl"]');
         const payload = {};
-        if (pathInput && !pathInput.disabled) payload.path = pathInput.value.trim();
-        if (publicInput && !publicInput.disabled) payload.publicUrl = publicInput.value.trim();
+        const pathValue = pathInput && !pathInput.disabled ? pathInput.value.trim() : "";
+        if (pathInput && !pathInput.disabled) payload.path = pathValue;
+        if (publicInput && !publicInput.disabled) {
+          const pub = publicInput.value.trim();
+          const pastedUrl = /^https?:\/\//i.test(pathValue);
+          if (!(pastedUrl && pub === initialPublic)) payload.publicUrl = pub;
+        }
         if (!Object.keys(payload).length) return;
         btn.disabled = true;
         try {
@@ -4778,7 +4792,8 @@ export function renderAdmin(root, { tab } = {}) {
 
   function oauthProviderMarkup(cfg, provider) {
     const p = cfg.providers[provider] || {};
-    const label = provider === "google" ? "Google" : "GitHub";
+    const label =
+      provider === "google" ? "Google" : provider === "microsoft" ? "Microsoft" : "GitHub";
     // 回调地址：配了 SITE_URL 就是固定值（服务端算好的）；没配则真实流程跟随
     // 访问域名，展示值也用浏览器当前 origin 拼出来，别再用绑死的 HOST:PORT
     const callbackDisplay = cfg.siteUrlFixed
@@ -4813,7 +4828,14 @@ export function renderAdmin(root, { tab } = {}) {
         <label class="field">
           <span class="field__label">Client ID</span>
           <span class="textbox"><input data-oauth-id="${provider}" spellcheck="false" maxlength="200"
-            placeholder="${escapeHtml(p.clientId || "xxxxxxxx.apps.googleusercontent.com")}"
+            placeholder="${escapeHtml(
+              p.clientId ||
+                (provider === "microsoft"
+                  ? "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                  : provider === "google"
+                    ? "xxxxxxxx.apps.googleusercontent.com"
+                    : "Iv1.xxxxxxxxxxxxxxxx")
+            )}"
             value="${idValue}"></span>
         </label>
         <label class="field">
@@ -4871,9 +4893,10 @@ export function renderAdmin(root, { tab } = {}) {
       ${head}
       ${oauthProviderMarkup(cfg, "google")}
       ${oauthProviderMarkup(cfg, "github")}
+      ${oauthProviderMarkup(cfg, "microsoft")}
       <div class="admin-form-grid">
         <label class="field field--wide">
-          <span class="field__label">${t("出站代理（服务器访问 Google / GitHub 用）")}</span>
+          <span class="field__label">${t("出站代理（服务器访问 Google / GitHub / Microsoft 用）")}</span>
           <span class="textbox">
             <input data-oauth-proxy type="password" autocomplete="off" maxlength="300"
               placeholder="${escapeHtml(proxyPlaceholder)}">
@@ -4927,7 +4950,8 @@ export function renderAdmin(root, { tab } = {}) {
   /** 「测试连接」的结果块：每个 provider 一行，失败把服务端给的原始原因亮出来 */
   function oauthTestResultMarkup(data) {
     const rows = Object.entries(data.results || {}).map(([provider, result]) => {
-      const label = provider === "google" ? "Google" : "GitHub";
+      const label =
+      provider === "google" ? "Google" : provider === "microsoft" ? "Microsoft" : "GitHub";
       const state = result.ok ? "ok" : "bad";
       return H`<div class="setting-row">
         <div class="setting-row__main">
@@ -4988,11 +5012,15 @@ export function renderAdmin(root, { tab } = {}) {
       githubEnabled: Boolean(pick('[data-oauth-enabled="github"]')?.checked),
       githubClientId: text('[data-oauth-id="github"]'),
       githubClientSecret: text('[data-oauth-secret="github"]'),
+      microsoftEnabled: Boolean(pick('[data-oauth-enabled="microsoft"]')?.checked),
+      microsoftClientId: text('[data-oauth-id="microsoft"]'),
+      microsoftClientSecret: text('[data-oauth-secret="microsoft"]'),
       autoRegister: Boolean(pick("[data-oauth-autoreg]")?.checked),
       proxy: text("[data-oauth-proxy]"),
       clearProxy: Boolean(pick("[data-oauth-clear-proxy]")?.checked),
       clearGoogleSecret: Boolean(pick('[data-oauth-clear-secret="google"]')?.checked),
       clearGithubSecret: Boolean(pick('[data-oauth-clear-secret="github"]')?.checked),
+      clearMicrosoftSecret: Boolean(pick('[data-oauth-clear-secret="microsoft"]')?.checked),
     });
 
     pick("[data-oauth-save]")?.addEventListener("click", async (event) => {

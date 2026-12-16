@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import time
 from collections import defaultdict, deque
@@ -61,8 +62,8 @@ def code_problem(code: str | None) -> str | None:
         return None
     if not 1 <= len(text) <= 8:
         return "提取码请填 1–8 位字母或数字"
-    if not text.isalnum():
-        return "提取码只能包含字母或数字"
+    if not re.fullmatch(r"[A-Za-z0-9]{1,8}", text):
+        return "提取码只能包含英文字母或数字"
     return None
 
 

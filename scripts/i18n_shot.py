@@ -30,9 +30,9 @@ OUT = Path(tempfile.gettempdir()) / "cloudnetp_shots"
 OUT.mkdir(exist_ok=True)
 CJK = re.compile(r"[\u4e00-\u9fa5]")
 # 这些是「故意的中文」，不算残留：
-# - 看板娘的名字固定叫 CDP娘，英文界面里也不改名
+# - 看板娘的名字固定叫 云奈，英文界面里也不改名
 # - 语言切换里列的是各语言的自称（中 / 简体中文）
-NAME = "CDP娘"
+NAME = "云奈"
 LANG_NAMES = {"中", "中文", "简体中文", "繁體中文", "English"}
 
 

@@ -175,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         self._sse({"choices": [{"index": 0, "delta": {"reasoning_content": "先想想…"}}]})
-        for piece in ["你好呀", "，我是CDP娘", "。"]:
+        for piece in ["你好呀", "，我是云奈", "。"]:
             self._sse({"choices": [{"index": 0, "delta": {"content": piece}}]})
         self._sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         self._usage()
@@ -283,13 +283,13 @@ def main() -> int:
         "maxInput": 0,
         "maxOutput": 512,
     }
-    events = collect(cfg, [{"role": "user", "content": "帮我看看网盘里有什么"}], "你是CDP娘")
+    events = collect(cfg, [{"role": "user", "content": "帮我看看网盘里有什么"}], "你是云奈")
     kinds = [e[0] for e in events]
     check("有 meta", kinds[0] == "meta", str(kinds[:3]))
     check("触发了工具", "tool" in kinds, str(kinds))
     check("工具先 running 后 done", _tool_statuses(events) == ["running", "done"], str(_tool_statuses(events)))
     text = "".join(p["text"] for k, p in events if k == "delta")
-    check("拿到流式正文", "CDP娘" in text, repr(text))
+    check("拿到流式正文", "云奈" in text, repr(text))
     check("有思考内容", any(k == "think" for k in kinds))
     check("有 done", kinds[-1] == "done", str(kinds[-2:]))
     # 这一轮调了一次工具 = 两次请求，用量按轮累加
@@ -299,29 +299,29 @@ def main() -> int:
     print("3. 关掉工具后不再请求工具")
     before = STATE["chat_calls"]
     cfg_plain = dict(cfg, tools=False)
-    events = collect(cfg_plain, [{"role": "user", "content": "在吗"}], "你是CDP娘")
+    events = collect(cfg_plain, [{"role": "user", "content": "在吗"}], "你是云奈")
     check("单轮结束", [k for k, _ in events].count("delta") >= 1 and STATE["chat_calls"] == before + 1)
     use = usage_of(events)
     check("单轮用量就是一次请求", use == {"input": 120, "output": 45, "total": 165}, str(use))
 
     print("3.5 不要用量时不发 stream_options")
     before_opts = STATE["saw_stream_options"]
-    events = collect(cfg_plain, [{"role": "user", "content": "在吗"}], "你是CDP娘", want_usage=False)
+    events = collect(cfg_plain, [{"role": "user", "content": "在吗"}], "你是云奈", want_usage=False)
     check("没带 stream_options", STATE["saw_stream_options"] == before_opts, str(STATE["saw_stream_options"]))
     check("done 里 usage 为空", usage_of(events) is None, str(usage_of(events)))
     check("meta 标明不统计", events[0][1].get("usage") is False, str(events[0][1]))
 
     print("3.6 服务商不认 stream_options 时自动降级")
     cfg_picky = dict(cfg_plain, model="picky-model")
-    events = collect(cfg_picky, [{"role": "user", "content": "在吗"}], "你是CDP娘")
+    events = collect(cfg_picky, [{"role": "user", "content": "在吗"}], "你是云奈")
     body = "".join(p["text"] for k, p in events if k == "delta")
-    check("降级后照样出正文", "CDP娘" in body, repr(body))
+    check("降级后照样出正文", "云奈" in body, repr(body))
     check("降级后没有用量可显示", usage_of(events) is None, str(usage_of(events)))
     check("降级只发生在本轮，不会报错", not any(k == "error" for k, _ in events), str([k for k, _ in events]))
 
     print("4. Anthropic 协议")
     cfg_a = dict(cfg, protocol="anthropic", baseUrl=f"http://127.0.0.1:{port}")
-    events = collect(cfg_a, [{"role": "user", "content": "在吗"}], "你是CDP娘")
+    events = collect(cfg_a, [{"role": "user", "content": "在吗"}], "你是云奈")
     kinds = [k for k, _ in events]
     check("走的是 /v1/messages", STATE["anthropic_calls"] == 1, str(STATE))
     check("解析出正文", "".join(p["text"] for k, p in events if k == "delta").startswith("在的"), str(events))
@@ -450,7 +450,8 @@ def main() -> int:
         == len(ai.TOOL_SPECS)
         + len(ai.READ_TOOL_SPECS)
         + len(ai.WRITE_TOOL_SPECS)
-        + len(ai.MOVE_TOOL_SPECS),
+        + len(ai.MOVE_TOOL_SPECS)
+        + len(ai.NAV_TOOL_SPECS),
         str(len(specs)),
     )
     specs_no_vision = ai.tool_specs(
@@ -464,7 +465,7 @@ def main() -> int:
 
     print("8. 工具轮次上限：到上限后要收尾而不是断掉")
     before = STATE["chat_calls"]
-    events = collect(cfg, [{"role": "user", "content": "一直用工具"}], "你是CDP娘")
+    events = collect(cfg, [{"role": "user", "content": "一直用工具"}], "你是云奈")
     kinds = [k for k, _ in events]
     tool_done = [p for k, p in events if k == "tool" and p.get("status") == "done"]
     check("最多来回 8 轮工具", len(tool_done) == ai.MAX_TOOL_ROUNDS, str(len(tool_done)))
@@ -481,7 +482,7 @@ def main() -> int:
     check("每轮工具事件都带唯一 id", len(set(ids)) == len(ids) == ai.MAX_TOOL_ROUNDS, str(ids))
 
     print("9. 轮次上限可配置")
-    events = collect(dict(cfg, maxRounds=2), [{"role": "user", "content": "一直用工具"}], "你是CDP娘")
+    events = collect(dict(cfg, maxRounds=2), [{"role": "user", "content": "一直用工具"}], "你是云奈")
     rounds_done = [p for k, p in events if k == "tool" and p.get("status") == "done"]
     check("maxRounds=2 只跑两轮", len(rounds_done) == 2, str(len(rounds_done)))
     check(
@@ -521,7 +522,7 @@ def main() -> int:
 
     STATE["round_probe"] = 0
     before = STATE["chat_calls"]
-    events = collect(dict(cfg, maxRounds=0), [{"role": "user", "content": "跑满十轮"}], "你是CDP娘")
+    events = collect(dict(cfg, maxRounds=0), [{"role": "user", "content": "跑满十轮"}], "你是云奈")
     rounds_done = [p for k, p in events if k == "tool" and p.get("status") == "done"]
     notices = [p.get("message") for k, p in events if k == "notice"]
     check("无限制能越过默认 8 轮", len(rounds_done) == 10, str(len(rounds_done)))

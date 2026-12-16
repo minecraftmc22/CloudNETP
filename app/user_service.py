@@ -86,6 +86,10 @@ def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, 
 def user_payload(db: Session, user: User) -> dict[str, Any]:
     s = ensure_settings(db, user.id)
     is_admin = user.role == 1 or user.is_super
+    # 入口配置非法时 resolve 会返回内部哨兵；不要把它下发到前端
+    admin_entry_path = admin_entry.resolve(db) if is_admin else None
+    if admin_entry_path == admin_entry.INVALID_ENTRY:
+        admin_entry_path = None
     # 站点默认外观：只对没自己选过壁纸 / 主题色 / 主题风格的人生效（见 _effective_appearance）
     wallpaper, accent, accent_style, theme_style, theme_mode, font_scale = _effective_appearance(db, s)
     return {
@@ -104,7 +108,7 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         # 超级管理员：前端据此决定是否显示「成员权限」操作
         "isSuper": bool(user.is_super),
         # 分离部署时后台的自定义入口路径（仅管理员可见；空 = 根路径）
-        "adminEntry": (admin_entry.resolve(db) if is_admin else None),
+        "adminEntry": admin_entry_path,
         # 绑定了后台域名时的完整入口；前端优先用它跳转
         "adminEntryUrl": (admin_entry.entry_url(db) if is_admin else None),
         # 分离部署时的后台端口：只在管理员登录后下发，首页不向匿名访客暴露

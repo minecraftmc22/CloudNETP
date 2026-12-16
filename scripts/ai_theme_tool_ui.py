@@ -3,7 +3,7 @@
 
 库副本起独立实例，Playwright 驱动本机 Chrome：
 
-  A 设置 → 看板娘 · 对话设置：新增「修改界面主题色」开关，默认关，点开即落库
+  A 设置 → 看板娘 · 对话设置：「修改系统设置」开关，默认关，点开即落库
   B 对话里工具改了单色：界面立刻换色、设置页取色控件同步、toast 提示、工具条目有记录
   C 渐变：两个以上颜色时 --accent-bar 生效，设置页渐变面板跟着切过去
   D 390px：新开关那一行不把卡片撑出横向滚动
@@ -255,8 +255,13 @@ def main() -> int:
             check("开关存在", toggle.count() == 1)
             check("默认是关的", not toggle.is_checked())
             label = page.locator("label.ai-line", has=toggle)
-            check("标题写的是「修改界面主题色」", "修改界面主题色" in label.inner_text(), label.inner_text()[:40])
-            check("说明里提到背景图取色", "背景图" in label.inner_text() and "主题色" in label.inner_text())
+            check("标题写的是「修改系统设置」", "修改系统设置" in label.inner_text(), label.inner_text()[:40])
+            check(
+                "说明里提到主题色与其它系统设置",
+                "主题色" in label.inner_text()
+                and ("亮暗模式" in label.inner_text() or "主题风格" in label.inner_text())
+                and "语言" in label.inner_text(),
+            )
             label.scroll_into_view_if_needed()
             page.wait_for_timeout(400)
             page.screenshot(path=str(OUT / "ai_theme_toggle.png"), full_page=False)

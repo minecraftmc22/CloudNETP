@@ -219,7 +219,8 @@
 }
 
 .frow--head {
-  height: 30px;
+  height: auto;
+  min-height: 30px;
   font-size: calc(11.5px * var(--font-scale));
   color: var(--text-3);
   border-bottom: 1px solid var(--stroke-hair);
@@ -375,7 +376,8 @@
   color: var(--accent);
 }
 .selbar .btn {
-  height: 28px;
+  height: auto;
+  min-height: 28px;
 }
 
 /* ------------------------------------------------------------
@@ -639,8 +641,10 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 32px;
-  padding: 0 10px;
+  height: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  line-height: 1.2;
   border-radius: var(--radius-s);
   border: 1px solid var(--stroke-hair);
   /* 跟工具栏其它按钮一套：层色 + 主题薄雾，换个主色排序按钮也一起变 */

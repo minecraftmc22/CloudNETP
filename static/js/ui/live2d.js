@@ -32,7 +32,7 @@ const FILL = 1;
 
 const scriptCache = new Map();
 
-/** 页面上唯一那只看板娘：CDP娘 页要把她整只搬进页面里（不复制第二个实例） */
+/** 页面上唯一那只看板娘：云奈 页要把她整只搬进页面里（不复制第二个实例） */
 let activeMascot = null;
 
 export function getMascotController() {
@@ -133,7 +133,7 @@ export function initLive2DMascot({ stage, host, bubble, pick, pickLabel, onPoke,
     started: false,
     destroyed: false,
     offset: readSavedPos(),
-    // 非空 = 正被她所在的那一页「收养」（CDP娘 页），现场是 { hidden, container }
+    // 非空 = 正被她所在的那一页「收养」（云奈 页），现场是 { hidden, container }
     embedded: null,
   };
 
@@ -378,7 +378,7 @@ export function initLive2DMascot({ stage, host, bubble, pick, pickLabel, onPoke,
     applyOffset();
   }
 
-  /* ---------------- 被页面收养（CDP娘 页） ----------------
+  /* ---------------- 被页面收养（云奈 页） ----------------
      不复制第二个 Live2D 实例：直接把 #mascot 整只搬进页面里的舞台容器，
      交给 CSS 撑满容器，走之前再搬回 body 恢复右下角悬浮。
      手机上 #mascot 本来是 display:none（views.css），所以这一步也是

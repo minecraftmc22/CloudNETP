@@ -32,7 +32,7 @@ order: 14
 | 意见反馈 | 站内提交给管理员，处理状态在[意见反馈](/guide/admin.md)里看 |
 | GitHub 仓库 | 源码与 Release 镜像 |
 | 提交 Issue | Bug 或改进建议直接发到仓库 |
-| CDP娘版权声明 | 看板娘的版权说明（`/live2d/model/CDP/COPYRIGHT.md`） |
+| 云奈版权声明 | 看板娘的版权说明（`/live2d/model/CDP/COPYRIGHT.md`） |
 
 ## 开源致谢
 

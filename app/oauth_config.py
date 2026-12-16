@@ -36,14 +36,14 @@ STORE_KEY = "oauth_config"
 # purpose 参与派生盐，一旦有数据落库就不能再改
 PURPOSE = "oauth"
 
-PROVIDERS = ("google", "github")
+PROVIDERS = ("google", "github", "microsoft")
 
 # 普通文本字段：传空串 = 删掉后台覆盖，回落 .env
-TEXT_FIELDS = ("googleClientId", "githubClientId")
+TEXT_FIELDS = ("googleClientId", "githubClientId", "microsoftClientId")
 # 密文字段：空串或 __keep__ = 不改，要清空用 clearGoogleSecret / clearGithubSecret / clearProxy。
 # 代理也按密文处理：URL 里可能带账号密码，落库加密、接口只回掩码
-SECRET_FIELDS = ("googleClientSecret", "githubClientSecret", "proxy")
-BOOL_FIELDS = ("googleEnabled", "githubEnabled", "autoRegister")
+SECRET_FIELDS = ("googleClientSecret", "githubClientSecret", "microsoftClientSecret", "proxy")
+BOOL_FIELDS = ("googleEnabled", "githubEnabled", "microsoftEnabled", "autoRegister")
 
 _lock = threading.Lock()
 _overrides: dict = {}
@@ -145,6 +145,7 @@ def _env_auto_register() -> bool:
         or settings.GITHUB_CLIENT_ID
         or settings.GOOGLE_CLIENT_SECRET
         or settings.GITHUB_CLIENT_SECRET
+        or settings.MICROSOFT_CLIENT_SECRET
     )
 
 
@@ -153,6 +154,8 @@ def env_config() -> dict:
     google_secret = (settings.GOOGLE_CLIENT_SECRET or "").strip()
     github_id = (settings.GITHUB_CLIENT_ID or "").strip()
     github_secret = (settings.GITHUB_CLIENT_SECRET or "").strip()
+    microsoft_id = (settings.MICROSOFT_CLIENT_ID or "").strip()
+    microsoft_secret = (settings.MICROSOFT_CLIENT_SECRET or "").strip()
     return {
         # .env 里配全了就算「想开」：老部署不用再动别的开关
         "googleEnabled": bool(google_id and google_secret),
@@ -161,6 +164,9 @@ def env_config() -> dict:
         "githubEnabled": bool(github_id and github_secret),
         "githubClientId": github_id,
         "githubClientSecret": github_secret,
+        "microsoftEnabled": bool(microsoft_id and microsoft_secret),
+        "microsoftClientId": microsoft_id,
+        "microsoftClientSecret": microsoft_secret,
         "autoRegister": _env_auto_register(),
         "proxy": (settings.OAUTH_PROXY or "").strip(),
     }
@@ -268,8 +274,10 @@ def snapshot() -> dict:
         "env": {
             "googleClientId": env["googleClientId"],
             "githubClientId": env["githubClientId"],
+            "microsoftClientId": env["microsoftClientId"],
             "hasGoogleSecret": bool(env["googleClientSecret"]),
             "hasGithubSecret": bool(env["githubClientSecret"]),
+            "hasMicrosoftSecret": bool(env["microsoftClientSecret"]),
         },
     }
 
@@ -288,6 +296,7 @@ def save(db: Session, patch: dict) -> dict:
     clears = {
         "googleClientSecret": bool(patch.pop("clearGoogleSecret", False)),
         "githubClientSecret": bool(patch.pop("clearGithubSecret", False)),
+        "microsoftClientSecret": bool(patch.pop("clearMicrosoftSecret", False)),
         "proxy": bool(patch.pop("clearProxy", False)),
     }
 

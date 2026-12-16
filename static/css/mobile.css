@@ -173,7 +173,7 @@
     width: 22px;
     height: 22px;
   }
-  /* 图标下面带一行小字：6 个入口只留图标时「CDP娘」「好友」太抽象，
+  /* 图标下面带一行小字：6 个入口只留图标时「云奈」「好友」太抽象，
      10px 的字刚好放得下，也还认得出来。 */
   .app-body[data-nav] .nav-item__label {
     position: static;
@@ -205,7 +205,7 @@
     content: none;
   }
   .app-body[data-nav] .nav-item.is-active {
-    background: color-mix(in srgb, var(--accent) 13%, transparent);
+    background: color-mix(in srgb, var(--accent-user) 13%, transparent);
   }
   /* 折叠态的悬浮提示，手机用不到 */
   .app-body[data-nav] .nav-item::after {
@@ -282,7 +282,8 @@
     flex: none;
   }
   .searchbox .textbox {
-    height: 36px;
+    height: auto;
+    min-height: 36px;
   }
 
   /* iOS 聚焦时输入框字号 < 16px 会自动放大整页 */
@@ -369,6 +370,7 @@
     left: 10px;
     right: 10px;
     bottom: 10px;
+    flex-wrap: wrap;
     justify-content: space-between;
     gap: 4px;
     padding: 6px 6px 6px 10px;
@@ -379,10 +381,10 @@
     transform: none;
   }
   .selbar .btn {
-    flex: 1 1 0;
-    min-width: 0;
-    height: 32px;
-    padding: 0 6px;
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 32px;
+    padding: 3px 8px;
     font-size: calc(12px * var(--font-scale));
   }
   .selbar__count {
@@ -1156,7 +1158,7 @@
 /* ------------------------------------------------------------
    导航项的端可见性（桌面侧栏 / 手机底部栏）
    ------------------------------------------------------------
-   手机底部栏只留 文件 / 快传 / CDP娘 / 好友 / （后台）/ 设置：
+   手机底部栏只留 文件 / 快传 / 云奈 / 好友 / （后台）/ 设置：
    分享与回收站下沉到「我的文件」里的按钮，关于收进设置页。
    这里用 CSS 断点控制，切窗口宽度时不用重画导航。
    ------------------------------------------------------------ */

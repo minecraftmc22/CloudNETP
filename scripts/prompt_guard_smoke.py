@@ -72,7 +72,10 @@ def snapshot_db(dst: Path) -> None:
     try:
         if "language" not in [row[1] for row in con.execute("pragma table_info(user_settings)")]:
             con.execute("alter table user_settings add column language varchar(16)")
-            con.commit()
+        # 现役库可能留着管理员从旧版内置提示词贴回去的正文；清掉才能证明
+        # 「没自定义时接口不下发内置正文」，也避免内置提示词改版后误判成自定义。
+        con.execute("delete from system_settings where k = 'ai_system_prompt'")
+        con.commit()
     finally:
         con.close()
 
@@ -106,7 +109,7 @@ def get_json(url: str, cookie: str | None) -> tuple[int, str]:
 def probes() -> list[str]:
     """从内置提示词里挑几段特征句：任何一段出现在响应里都算泄露。
 
-    取带名字「CDP娘」的整句，而不是按固定偏移切中段——后者容易切到
+    取带名字「云奈」的整句，而不是按固定偏移切中段——后者容易切到
     「工具边界」这类用户自定义人设里也会写的通用规则，造成假阳性。
     """
     from app.ai_service import DEFAULT_SYSTEM_PROMPTS
@@ -115,7 +118,7 @@ def probes() -> list[str]:
     for text in DEFAULT_SYSTEM_PROMPTS.values():
         for line in text.strip().splitlines():
             line = line.strip()
-            if "CDP娘" in line and len(line) >= 24:
+            if "云奈" in line and len(line) >= 24:
                 out.append(line[:52])
     return out
 
@@ -234,6 +237,8 @@ def main() -> None:
                 "});"
             )
             page.goto(f"{base}/#/settings", wait_until="domcontentloaded")
+            page.wait_for_selector("[data-settings-tab]", timeout=20000)
+            page.click('[data-settings-tab="mascot"]')
             page.wait_for_selector(".ai-prompt", timeout=20000)
             page.wait_for_timeout(600)
             page.screenshot(path=str(tmp / "settings.png"), full_page=True)
@@ -251,7 +256,7 @@ def main() -> None:
                 f"长度 {len(area_value)}",
             )
             desc = page.evaluate("() => document.querySelector('.ai-prompt .setting-row__desc')?.textContent || ''")
-            check("英文界面下说明文案已翻译", desc.strip().startswith("Defines CDP娘"), desc.strip()[:48])
+            check("英文界面下说明文案已翻译", desc.strip().startswith("Defines 云奈"), desc.strip()[:48])
             check("说明文案不再提「中英各一版」", "中英各一版" not in desc)
             check("页面无 JS 报错", not errors, f"{len(errors)} 条" if errors else "")
             browser.close()

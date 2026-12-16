@@ -11,8 +11,10 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  height: auto;
+  min-height: 32px;
+  padding: 4px 12px;
+  line-height: 1.25;
   border-radius: var(--radius-xs);
   border: 1px solid var(--stroke-strong);
   /* 次级按钮也吃主题色：层色打底 + 主题薄雾（主按钮 .btn--accent 本身就是渐变，
@@ -81,7 +83,8 @@
 
 .btn--block {
   width: 100%;
-  height: 38px;
+  height: auto;
+  min-height: 38px;
 }
 
 .icon-btn {
@@ -143,8 +146,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
-  padding: 0 10px;
+  height: auto;
+  min-height: 36px;
+  padding: 4px 10px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--stroke-strong);
   /* 底色 = 层色 + 一层主题薄雾：只写 --layer-* 的话换主题色输入框纹丝不动。
@@ -248,7 +252,9 @@
   position: relative;
   display: flex;
   align-items: center;
-  height: 36px;
+  height: auto;
+  min-height: 36px;
+  padding: 2px 0;
   border-radius: var(--radius-xs);
   border: 1px solid var(--stroke-strong);
   /* 跟文本框同一套：层色打底 + 主题薄雾（见上方 .textbox 的说明） */
@@ -270,8 +276,9 @@
 .selectbox select {
   flex: 1;
   min-width: 0;
-  height: 100%;
-  padding: 0 30px 0 10px;
+  height: auto;
+  min-height: 30px;
+  padding: 2px 30px 2px 10px;
   border: none;
   outline: none;
   background: transparent;
@@ -316,8 +323,10 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
-  padding: 0 10px;
+  height: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  line-height: 1.25;
   border-radius: var(--radius-xs);
   white-space: nowrap;
   color: var(--text-1);
@@ -441,7 +450,10 @@
 .segmented__btn {
   position: relative;
   z-index: 1;
-  height: 28px;
+  height: auto;
+  min-height: 28px;
+  padding: 2px 8px;
+  line-height: 1.2;
   font-size: calc(13px * var(--font-scale));
   /* 长标签（如 Material You）不许折行：折了会把整条分段撑高、滑块错位 */
   white-space: nowrap;
@@ -466,9 +478,27 @@
   opacity: 1;
 }
 
-/* 设置页里的定宽分段控件（小屏会被 .setting-row 的规则拉满） */
+/* 设置页里的定宽分段控件（小屏会被 .setting-row 的规则拉满）。
+   字体调到「特大号」时 230px 已经装不下标签，固定宽度 + 1fr 会把文字
+   挤出格子、互相压在一起——宽高都改成跟着内容走，格子最小也有标签那么宽。 */
 .segmented--wide {
-  width: 230px;
+  width: max-content;
+  min-width: 230px;
+  max-width: 100%;
+  flex: none;
+  grid-auto-columns: minmax(max-content, 1fr);
+  /* 极窄屏 + 特大号时的最后一道保险：控件内部横向滚动，别把页面撑破 */
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.segmented--wide::-webkit-scrollbar {
+  display: none;
+}
+.segmented--wide .segmented__btn {
+  height: auto;
+  min-height: 28px;
+  padding: 2px 8px;
+  line-height: 1.25;
 }
 
 /* ------------------------------------------------------------
@@ -711,8 +741,10 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 9px;
+  height: auto;
+  min-height: 24px;
+  padding: 3px 9px;
+  line-height: 1.15;
   border-radius: var(--radius-pill);
   font-size: calc(11.5px * var(--font-scale));
   color: var(--text-2);
@@ -803,8 +835,10 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 34px;
-  padding: 0 10px;
+  height: auto;
+  min-height: 34px;
+  padding: 6px 10px;
+  line-height: 1.25;
   border-radius: var(--radius-xs);
   font-size: calc(13px * var(--font-scale));
   color: var(--text-1);

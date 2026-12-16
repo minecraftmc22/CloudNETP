@@ -237,7 +237,9 @@ class TrashSwitchIn(CamelModel):
 class AiConfigIn(CamelModel):
     """AI 接口配置。key 缺省 = 不改；空串 = 清空；"__keep__" 也按不改处理。"""
 
-    provider: Literal["", "openai", "deepseek", "custom"] | None = None
+    provider: Literal[
+        "", "openai", "deepseek", "custom", "bailian", "bailian_anthropic"
+    ] | None = None
     base_url: str | None = Field(default=None, max_length=300)
     model: str | None = Field(default=None, max_length=120)
     key: str | None = Field(default=None, max_length=400)
@@ -633,8 +635,8 @@ class AiAuditApplyIn(CamelModel):
 
 
 class AdminSecurityIn(CamelModel):
-    # 入口路径支持多段（a/b/c）；细节与长度上限由 admin_entry.normalize 统一校验
-    path: str | None = Field(default=None, max_length=128)
+    # 入口路径支持多段（a/b/c），也可以直接粘贴完整后台地址（保存时自动拆成路径 + 域名）
+    path: str | None = Field(default=None, max_length=300)
     # 后台对外域名：http(s)://host[:port][/path]
     public_url: str | None = Field(default=None, max_length=300)
 
@@ -785,14 +787,18 @@ class AdminOAuthIn(CamelModel):
     github_enabled: bool | None = None
     github_client_id: str | None = Field(default=None, max_length=200)
     github_client_secret: str | None = Field(default=None, max_length=500)
+    microsoft_enabled: bool | None = None
+    microsoft_client_id: str | None = Field(default=None, max_length=200)
+    microsoft_client_secret: str | None = Field(default=None, max_length=500)
     # 第三方首次登录是否自动建号
     auto_register: bool | None = None
-    # 出站代理（服务器连不上 Google/GitHub 时走它）；留空 = 不改，清除用 clearProxy
+    # 出站代理（服务器连不上 Google/GitHub/Microsoft 时走它）；留空 = 不改，清除用 clearProxy
     proxy: str | None = Field(default=None, max_length=300)
     clear_proxy: bool | None = None
 
     clear_google_secret: bool = False
     clear_github_secret: bool = False
+    clear_microsoft_secret: bool = False
 
 
 class AdminMailTestIn(CamelModel):

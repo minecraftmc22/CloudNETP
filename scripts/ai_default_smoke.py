@@ -268,13 +268,13 @@ def main() -> int:
         print("\n[E] 用户自己填全了就用用户的")
         status, _ = call(
             base, "PUT", "/api/ai/config", plain_cookie,
-            {"baseUrl": "https://mine.example.com/v1", "key": "sk-mine-1234567890", "model": "my-model"},
+            {"baseUrl": "https://api.openai.com/v1", "key": "sk-mine-1234567890", "model": "my-model"},
         )
         check("保存用户配置 200", status == 200, str(status))
         _, data = call(base, "GET", "/api/ai/config", plain_cookie)
         cfg = data.get("config") or {}
         check("来源变成 user", cfg.get("source") == "user", str(cfg.get("source")))
-        check("显示用户自己的地址", cfg.get("baseUrl") == "https://mine.example.com/v1", str(cfg.get("baseUrl")))
+        check("显示用户自己的地址", cfg.get("baseUrl") == "https://api.openai.com/v1", str(cfg.get("baseUrl")))
         check("显示用户自己的模型", cfg.get("model") == "my-model", str(cfg.get("model")))
         check("不再带 defaultModel", not cfg.get("defaultModel"), str(cfg.get("defaultModel")))
 

@@ -106,14 +106,14 @@ BASE_CONFIG = {
 SSE_WITH_USAGE = (
     'event: meta\ndata: {"model":"fake-model","usage":true}\n\n'
     'event: delta\ndata: {"text":"你好呀"}\n\n'
-    'event: delta\ndata: {"text":"，我是CDP娘。"}\n\n'
+    'event: delta\ndata: {"text":"，我是云奈。"}\n\n'
     'event: done\ndata: {"usage":{"input":240,"output":66,"total":306},"hadText":true}\n\n'
 )
 
 SSE_NO_USAGE = (
     'event: meta\ndata: {"model":"fake-model","usage":true}\n\n'
     'event: delta\ndata: {"text":"你好呀"}\n\n'
-    'event: delta\ndata: {"text":"，我是CDP娘。"}\n\n'
+    'event: delta\ndata: {"text":"，我是云奈。"}\n\n'
     "event: done\ndata: {}\n\n"
 )
 

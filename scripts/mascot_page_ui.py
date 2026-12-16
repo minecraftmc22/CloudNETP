@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""手机端 CDP娘 页回归：她把本体搬进页面、对话框贴在下面、离开时搬回右下角。
+"""手机端 云奈 页回归：她把本体搬进页面、对话框贴在下面、离开时搬回右下角。
 
 用法：
     python scripts/mascot_page_ui.py [port]
@@ -118,7 +118,7 @@ def main() -> None:
         send("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
         send("Network.setCookie", name=settings.COOKIE_NAME, value=token, domain="127.0.0.1", path="/", httpOnly=True)
         send("Page.navigate", url=f"{BASE}/#/mascot")
-        assert wait_for("!!document.querySelector('.cdp-hero')", 40), "CDP娘 页没渲染"
+        assert wait_for("!!document.querySelector('.cdp-hero')", 40), "云奈 页没渲染"
         assert wait_for("!!document.querySelector('.mascot__canvas')", 40), "看板娘没加载出来"
         time.sleep(2.2)
 
@@ -192,7 +192,7 @@ def main() -> None:
         check(W - layout["sendRight"] <= 24, f"发送按钮贴右（距右侧 {W - layout['sendRight']}px）")
         check(layout["iw"] == W and layout["sw"] <= W + 1, f"无横向溢出（iw={layout['iw']} sw={layout['sw']}）")
         check(layout["newBtn"], "右上角有「开启新对话」")
-        check(layout["activeNav"] == "mascot", f"底部导航选中 CDP娘（{layout['activeNav']}）")
+        check(layout["activeNav"] == "mascot", f"底部导航选中 云奈（{layout['activeNav']}）")
 
         # 输入框能打字、能长高，且长高后舞台要让位
         js("document.querySelector('.mchat__input').focus()")

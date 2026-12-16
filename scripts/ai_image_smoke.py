@@ -342,7 +342,7 @@ def main() -> int:
     }
 
     print("9. OpenAI：tool 消息后补一条带图的 user 消息")
-    events = list(ai.stream_chat(shell, base_cfg, [{"role": "user", "content": "帮我看看 pic.png"}], "你是CDP娘"))
+    events = list(ai.stream_chat(shell, base_cfg, [{"role": "user", "content": "帮我看看 pic.png"}], "你是云奈"))
     done_events = [p for k, p in events if k == "tool" and p.get("status") == "done"]
     check("工具事件带 images=1", bool(done_events) and done_events[0].get("images") == 1, str(done_events))
     check("事件里的文本不带 base64", bool(done_events) and "base64" not in (done_events[0].get("result") or ""))
@@ -365,7 +365,7 @@ def main() -> int:
 
     print("10. Anthropic：tool_result 直接带 image block")
     cfg_a = dict(base_cfg, protocol="anthropic", baseUrl=f"http://127.0.0.1:{port}")
-    events = list(ai.stream_chat(shell, cfg_a, [{"role": "user", "content": "帮我看看 pic.png"}], "你是CDP娘"))
+    events = list(ai.stream_chat(shell, cfg_a, [{"role": "user", "content": "帮我看看 pic.png"}], "你是云奈"))
     done_events = [p for k, p in events if k == "tool" and p.get("status") == "done"]
     check("工具事件带 images=1", bool(done_events) and done_events[0].get("images") == 1, str(done_events))
     check("两轮请求", len(STATE["anthropic"]) == 2, str(len(STATE["anthropic"])))

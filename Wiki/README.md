@@ -25,7 +25,7 @@ features:
   - title: 快传
     details: 电脑出二维码手机扫码直传、文件直接投递到对方网盘、6 位取件码免登录取件
   - title: 看板娘 AI
-    details: CDP娘 可拖动可对话，SSE 流式输出、工具调用，读写权限分开授权
+    details: 云奈 可拖动可对话，SSE 流式输出、工具调用，读写权限分开授权
   - title: 多用户与配额
     details: 独立空间与配额、超管与管理员分级、封禁原因与申诉审核、审计日志、孤儿文件清理
   - title: 审核与 AI 辅助
@@ -44,7 +44,7 @@ footer: PolyForm Noncommercial License 1.0.0 · 数据放在你自己的机器�
 ## 这是什么
 
 CloudNETP 是一个**自己部署、自己用**的云盘：Python 3.14 + FastAPI 后端，零构建的原生
-ES Module 前端，界面按 WinUI 3 / Fluent Design 的风格做，右下角常驻一位叫「CDP娘」的看板娘。
+ES Module 前端，界面按 WinUI 3 / Fluent Design 的风格做，右下角常驻一位叫「云奈」的看板娘。
 
 它不依赖任何云服务：文件落在你指定的磁盘目录，元数据放在 MySQL 或本地 SQLite 里。
 装完之后，局域网内的手机、平板、另一台电脑都能通过浏览器访问，也可以挂成 WebDAV 盘符。

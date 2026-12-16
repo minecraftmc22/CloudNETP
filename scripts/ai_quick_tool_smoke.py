@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """AI 快传工具离线联调（不经过模型，直接调 run_tool_safe）。
 
-  A 没勾「快传取件码」权限时，工具拒绝并提示去哪开
+  A 没勾「分享与快传」权限时，工具拒绝并提示去哪开
   B create_pickup_code：按路径建码，逐文件设置生效，返回里带 6 位码与有效期
   C pickup_files list：只列清单，不消耗次数
   D pickup_files save：转存到指定目录（不存在会自动建）

@@ -338,9 +338,15 @@ const BRAND_ICONS = {
   github: `<svg class="auth-oauth__icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M12 .5a12 12 0 0 0-3.79 23.4c.6.1.82-.26.82-.57v-2.23c-3.34.73-4.04-1.41-4.04-1.41-.55-1.4-1.34-1.77-1.34-1.77-1.09-.75.08-.73.08-.73 1.2.08 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.3-5.47-1.34-5.47-5.96 0-1.32.47-2.39 1.24-3.23-.13-.3-.54-1.52.11-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.65 1.66.24 2.88.12 3.18.77.84 1.23 1.91 1.23 3.23 0 4.63-2.81 5.65-5.49 5.95.43.37.82 1.1.82 2.22v3.29c0 .31.21.68.83.57A12 12 0 0 0 12 .5Z"/>
     </svg>`,
+  microsoft: `<svg class="auth-oauth__icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="#F25022" d="M2 2h9.5v9.5H2z"/>
+      <path fill="#7FBA00" d="M12.5 2H22v9.5h-9.5z"/>
+      <path fill="#00A4EF" d="M2 12.5h9.5V22H2z"/>
+      <path fill="#FFB900" d="M12.5 12.5H22V22h-9.5z"/>
+    </svg>`,
 };
 
-const OAUTH_NAMES = { google: "Google", github: "GitHub" };
+const OAUTH_NAMES = { google: "Google", github: "GitHub", microsoft: "Microsoft" };
 
 /**
  * 按 `meta.oauth`（服务端算好的可用列表）渲染按钮。
@@ -353,7 +359,7 @@ const OAUTH_NAMES = { google: "Google", github: "GitHub" };
 function renderOAuthButtons(box, providers, mode = "login") {
   if (!box) return;
   const list = Array.isArray(providers)
-    ? providers.filter((p) => p === "google" || p === "github")
+    ? providers.filter((p) => p === "google" || p === "github" || p === "microsoft")
     : [];
   if (!list.length) {
     box.hidden = true;
@@ -417,7 +423,7 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   const oauthBox = root.querySelector("[data-oauth]");
   const oauthProviders = adminEdition || !Array.isArray(meta.oauth)
     ? []
-    : meta.oauth.filter((p) => p === "google" || p === "github");
+    : meta.oauth.filter((p) => p === "google" || p === "github" || p === "microsoft");
   let oauthMode = "login";
   renderOAuthButtons(oauthBox, oauthProviders, oauthMode);
 

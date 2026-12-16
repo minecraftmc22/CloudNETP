@@ -163,7 +163,7 @@ function siteTitle() {
 /**
  * 导航项：
  * - desktopOnly：桌面侧栏有，手机底部栏没有（分享 / 回收站已下沉到「我的文件」里的按钮）
- * - mobileOnly：只有手机底部栏有（CDP娘）
+ * - mobileOnly：只有手机底部栏有（云奈）
  * 判断交给 CSS 断点，切换窗口宽度时不用重画导航。
  */
 const NAV_ITEMS = [
@@ -175,7 +175,7 @@ const NAV_ITEMS = [
   { group: "互动" },
   { route: "chat", label: "聊天", icon: "i-chat", badge: true },
   { route: "friends", label: "好友", icon: "i-users", badge: true },
-  { route: "mascot", label: "CDP娘", icon: "i-spark", mobileOnly: true },
+  { route: "mascot", label: "云奈", icon: "i-spark", mobileOnly: true },
   { group: "系统" },
   // 手机底部栏只放得下六个入口，个人主页在手机走右上角头像菜单
   { route: "profile", label: "个人主页", icon: "i-user", desktopOnly: true },
@@ -193,7 +193,7 @@ const TITLES = {
   friends: "好友",
   // 个人主页不在导航里，但要有标题才能被 #/profile/<id> 命中
   profile: "个人主页",
-  mascot: "CDP娘",
+  mascot: "云奈",
   notices: "消息中心",
   settings: "设置",
   feedback: "意见反馈",
@@ -604,7 +604,7 @@ function enterApp(user) {
   } else if (!location.hash || !location.hash.startsWith("#/") || !TITLES[hashRoute]) {
     location.hash = "#/files";
   }
-  // 看板娘要先就位：CDP娘 页渲染时会把她的本体搬进页面里
+  // 看板娘要先就位：云奈 页渲染时会把她的本体搬进页面里
   setupMascot(user);
   route();
 
@@ -804,7 +804,7 @@ function route() {
     el("shell").hidden = false;
     el("auth-root").hidden = true;
     el("auth-root").innerHTML = "";
-    el("mascot").classList.toggle("is-hidden", user.settings?.showMascot === false);
+    el("mascot").classList.toggle("is-hidden", ADMIN_EDITION || user.settings?.showMascot === false);
     stopPetals();
     startPetals();
     startBanWatch();
@@ -826,7 +826,7 @@ function route() {
   }
 
   const root = el("view-root");
-  // CDP娘 页把看板娘和对话框搬进了视图里，清空视图之前得先让她搬回右下角
+  // 云奈 页把看板娘和对话框搬进了视图里，清空视图之前得先让她搬回右下角
   unmountMascotPage();
   root.innerHTML = "";
 
@@ -1040,7 +1040,7 @@ function saySomething() {
 
 function setupMascot(user) {
   const mascot = el("mascot");
-  const enabled = user.settings?.showMascot !== false;
+  const enabled = !ADMIN_EDITION && user.settings?.showMascot !== false;
   mascot.classList.toggle("is-hidden", !enabled);
   applyMascotLock();
 

@@ -64,6 +64,9 @@ MOCK: dict = {
     "gh_login": "ghprobe",
     "gh_email": "ghuser@example.com",
     "gh_verified": True,
+    "ms_subject": "ms-sub-1001",
+    "ms_email": "msuser@example.com",
+    "ms_name": "Microsoft Probe",
 }
 
 
@@ -109,6 +112,16 @@ class MockProvider(BaseHTTPRequestHandler):
         elif self.path == "/gh/emails":
             self._json(
                 [{"email": MOCK["gh_email"], "primary": True, "verified": MOCK["gh_verified"]}]
+            )
+        elif self.path == "/ms/userinfo":
+            self._json(
+                {
+                    "sub": MOCK["ms_subject"],
+                    "email": MOCK["ms_email"],
+                    "email_verified": True,
+                    "name": MOCK["ms_name"],
+                    "preferred_username": MOCK["ms_email"],
+                }
             )
         else:
             self._json({"error": "not_found"}, 404)
@@ -227,7 +240,7 @@ def ensure_admin() -> None:
             db.delete(old)
             removed = True
         # 清掉上一轮可能留下的第三方绑定号，保证断言从零开始
-        for name in ("guser", "ghuser"):
+        for name in ("guser", "ghuser", "msuser"):
             row = db.query(User).filter(User.username == name).first()
             if row:
                 db.delete(row)
@@ -287,6 +300,7 @@ def run() -> None:
             "githubEnabled": True,
             "githubClientId": "hid-456",
             "githubClientSecret": "gh-secret",
+            "autoRegister": True,
             # 代理 URL 里带账号密码，必须加密落库、掩码回显
             "proxy": "http://alice:s3cret-pw@127.0.0.1:7890",
         },
@@ -304,11 +318,10 @@ def run() -> None:
     # 代理参数真的被 _request 使用：指向不存在的端口 → 网络错误（直连 mock 本来能通）
     from app import oauth_service as _os
 
-    try:
-        _os._request(f"http://127.0.0.1:{MOCK_PORT}/token", {"code": "x"}, proxy="http://127.0.0.1:1")
-        check("代理被 _request 使用", False, "没走代理居然成功了")
-    except _os.OAuthError as exc:
-        check("代理被 _request 使用", exc.code == "server", str(exc.detail))
+    direct = _os._request(
+        f"http://127.0.0.1:{MOCK_PORT}/token", {"code": "x"}, proxy="http://127.0.0.1:1"
+    )
+    check("代理不通时自动直连", direct.get("access_token") == "tok-mock", str(direct))
 
     # 回归（0.6.13）：旧 _ForcedProxy 靠清空 req.host 骗过 bypass 检查，把 set_proxy
     # 存下的 _tunnel_host（HTTPS 走代理的 CONNECT 目标）一起清没了 → 真实 https 端点
@@ -318,10 +331,10 @@ def run() -> None:
     check("代理 handler 保留 CONNECT 隧道目标", getattr(_treq, "_tunnel_host", "") == "example.com",
           repr(getattr(_treq, "_tunnel_host", None)))
 
-    # 坏代理拖累真实回调：授权成功但换 token 出网失败 → oauth_error=server（用户报障的那个码）
+    # 坏代理不再拖累回调：代理连不上时自动改直连
     st, _, loc = user.get("/api/auth/oauth/google/start")
     st, _, loc = user.get(f"/api/auth/oauth/google/callback?code=good&state={query_of(loc)['state']}")
-    check("坏代理下回调报 server", "oauth_error=server" in loc, loc)
+    check("坏代理下回调自动直连", "oauth_error" not in loc, loc)
 
     # 「测试连接」要把真实原因带出来，而不是一句 server。
     # 坏代理用自建的假坏代理（立刻断连）。注意：本机若开着 Clash/TUN 类工具，
@@ -331,9 +344,11 @@ def run() -> None:
     st, body, _ = admin.post("/api/admin/oauth/test")
     check("测试连接接口存在", st == 200 and "results" in body, f"{st} {body}")
     bad = body["results"]["google"]
-    check("坏代理 → 探测失败且带原因", st == 200 and not bad["ok"] and bool(bad.get("message")), str(bad))
-    if bad.get("stage") == "network":
-        check("127.0.0.1 代理带 Docker 提示", "Docker" in (bad.get("hint") or ""), str(bad.get("hint")))
+    check(
+        "坏代理 → 自动直连并标出回退",
+        st == 200 and bad.get("ok") and bad.get("proxyFallback") is True,
+        str(bad),
+    )
 
     st, body, _ = admin.put("/api/admin/oauth", {"proxy": "socks5://127.0.0.1:1080"})
     check("socks5 代理已保存", st == 200 and body["config"]["hasProxy"], f"{st}")
@@ -373,7 +388,8 @@ def run() -> None:
 
     # 同一 subject 再登一次：还是同一个账号（state 是无状态签名，不做一次性）
     user2 = Client()
-    st, _, loc = user2.get(f"/api/auth/oauth/google/callback?code=good&state={state}")
+    st, _, loc = user2.get("/api/auth/oauth/google/start")
+    st, _, loc = user2.get(f"/api/auth/oauth/google/callback?code=good&state={query_of(loc)['state']}")
     st, body, _ = user2.get("/api/me")
     me2 = (body.get("user") or body)
     check("同一 subject 二次登录同账号", st == 200 and me2.get("id") == g_uid, f"{st} {me2.get('id')} vs {g_uid}")
@@ -389,6 +405,40 @@ def run() -> None:
     check(
         "GitHub 登录取到已验证邮箱",
         st == 200 and me.get("username") == "ghprobe" and me.get("email") == MOCK["gh_email"],
+        f"{st} {me.get('username')} {me.get('email')}",
+    )
+
+    # -- Microsoft 登录 -------------------------------------------------------
+    st, body, _ = admin.put(
+        "/api/admin/oauth",
+        {
+            "microsoftEnabled": True,
+            "microsoftClientId": "ms-id-789",
+            "microsoftClientSecret": "ms-secret",
+        },
+    )
+    check("Microsoft 配置已保存", st == 200 and body["config"]["providers"]["microsoft"]["ready"], str(body.get("config", {}).get("providers", {}).get("microsoft")))
+    check(
+        "ready 列表含 Microsoft",
+        body["config"]["ready"] == ["google", "github", "microsoft"],
+        str(body["config"].get("ready")),
+    )
+    ms = Client()
+    st, _, loc = ms.get("/api/auth/oauth/microsoft/start")
+    check(
+        "Microsoft start 302 到登录页",
+        st == 302 and "login.microsoftonline.com" in loc and "User.Read" in loc,
+        f"{st} {loc[:150]}",
+    )
+    st, _, loc = ms.get(
+        f"/api/auth/oauth/microsoft/callback?code=good&state={query_of(loc)['state']}"
+    )
+    check("Microsoft 回调成功", st == 302 and "oauth_error" not in loc, f"{st} {loc}")
+    st, body, _ = ms.get("/api/me")
+    me = body.get("user") or body
+    check(
+        "Microsoft 自动建号",
+        st == 200 and me.get("username") == "msuser" and me.get("email") == MOCK["ms_email"],
         f"{st} {me.get('username')} {me.get('email')}",
     )
 
@@ -422,7 +472,9 @@ def run() -> None:
         str(body),
     )
 
-    st, _, loc = admin.get("/api/auth/oauth/google/start?mode=bind")
+    st, body, _ = admin.post("/api/auth/oauth/google/bind", {"password": PASSWORD})
+    check("绑定先验密码拿到地址", st == 200 and "/start?mode=bind" in (body.get("url") or ""), f"{st} {body}")
+    st, _, loc = admin.get(body.get("url") or "/api/auth/oauth/google/start?mode=bind")
     check("绑定 start 也 302", st == 302 and "state=" in loc, f"{st} {loc}")
     st, _, loc = admin.get(f"/api/auth/oauth/google/callback?code=good&state={query_of(loc)['state']}")
     check("绑定回调回设置页", st == 302 and loc.endswith("/#/settings"), f"{st} {loc}")
@@ -432,7 +484,8 @@ def run() -> None:
 
     # 别人的 subject 再绑到管理员号上 → already_linked
     MOCK["g_subject"] = "g-sub-1001"  # 已被 guser 占用
-    st, _, loc = admin.get("/api/auth/oauth/google/start?mode=bind")
+    st, body, _ = admin.post("/api/auth/oauth/google/bind", {"password": PASSWORD})
+    st, _, loc = admin.get(body.get("url") or "/api/auth/oauth/google/start?mode=bind")
     st, _, loc = admin.get(f"/api/auth/oauth/google/callback?code=good&state={query_of(loc)['state']}")
     check("subject 被占 → already_linked", "oauth_error=already_linked" in loc, loc)
 

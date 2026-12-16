@@ -210,6 +210,10 @@ def main() -> int:
             page.click("[data-submit]")
             page.wait_for_selector("#view-root", timeout=25000)
             page.wait_for_timeout(1000)
+            # 新账号会自动弹教程；它会挡住后面的设置页点击，先跳过
+            if page.locator("[data-tut-skip]").count():
+                page.click("[data-tut-skip]")
+                page.wait_for_timeout(300)
 
             # ---------------- 1. WebDAV 地址复制 ----------------
             page.goto(f"{base}/#/settings", wait_until="domcontentloaded")

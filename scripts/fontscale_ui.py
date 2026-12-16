@@ -176,6 +176,78 @@ check("标签字号已放大（>13px）", fs and float(fs.replace('px','')) >= 1
 # 1.8 倍不能把页面撑出横向滚动
 overflow = js("(() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth}))()")
 check("特大号 1.8 倍无横向溢出", overflow and overflow["sw"] <= overflow["iw"] + 2, str(overflow))
+
+# 分段控件 / AI 轮次胶囊：文字不能被挤出格子或裁掉
+def geom_check(label):
+    geo = js(
+        """(() => {
+            const bad = [], overlap = [];
+            document.querySelectorAll('.segmented--wide').forEach((seg) => {
+                if (seg.scrollWidth > seg.clientWidth + 1) {
+                    bad.push(['seg', seg.textContent.trim().slice(0, 18), seg.scrollWidth, seg.clientWidth]);
+                }
+                const btns = [...seg.querySelectorAll('.segmented__btn')];
+                btns.forEach((b) => {
+                    if (b.scrollWidth > b.clientWidth + 1) {
+                        bad.push(['btn', b.textContent.trim(), b.scrollWidth, b.clientWidth]);
+                    }
+                    if (b.scrollHeight > b.clientHeight + 1) {
+                        bad.push(['btn-h', b.textContent.trim(), b.scrollHeight, b.clientHeight]);
+                    }
+                });
+                for (let i = 1; i < btns.length; i += 1) {
+                    const a = btns[i - 1].getBoundingClientRect();
+                    const c = btns[i].getBoundingClientRect();
+                    if (a.right > c.left + 0.5) {
+                        overlap.push([btns[i - 1].textContent.trim(), btns[i].textContent.trim()]);
+                    }
+                }
+            });
+            document.querySelectorAll('.ai-chip').forEach((b) => {
+                if (b.scrollHeight > b.clientHeight + 1 || b.scrollWidth > b.clientWidth + 1) {
+                    bad.push(['chip', b.textContent.trim(), b.scrollWidth, b.clientWidth, b.scrollHeight, b.clientHeight]);
+                }
+            });
+            return {bad, overlap};
+        })()"""
+    )
+    check(label, not geo["bad"] and not geo["overlap"], str(geo))
+
+
+geom_check("特大号分段控件文字不重叠")
+
+# 看板娘页签里的 AI 轮次胶囊
+js("(() => { document.querySelector('[data-settings-tab=\"mascot\"]')?.click(); return 1; })()")
+for _ in range(40):
+    if js("!!document.querySelector('[data-ai-rounds]')"):
+        break
+    time.sleep(0.2)
+time.sleep(0.5)
+geom_check("特大号 AI 轮次胶囊不被裁切")
+
+# 390px 手机：字号 1.8 也不能把分段控件 / 胶囊挤坏
+send("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=2, mobile=True)
+time.sleep(0.6)
+js("(() => { document.querySelector('[data-settings-tab=\"appearance\"]')?.click(); return 1; })()")
+time.sleep(0.4)
+geom_check("手机端特大号分段控件文字不重叠")
+mobile_overflow = js("(() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth}))()")
+check(
+    "手机端特大号无横向溢出",
+    mobile_overflow and mobile_overflow["sw"] <= mobile_overflow["iw"] + 2,
+    str(mobile_overflow),
+)
+js("(() => { document.querySelector('[data-settings-tab=\"mascot\"]')?.click(); return 1; })()")
+time.sleep(0.4)
+geom_check("手机端特大号 AI 轮次胶囊不被裁切")
+
+# Emil 风格把分段按钮写死 26px：特大号下也不能裁字
+js("(() => { document.querySelector('[data-style-id=\"emil\"]')?.click(); return 1; })()")
+time.sleep(0.6)
+js("(() => { document.querySelector('[data-settings-tab=\"appearance\"]')?.click(); return 1; })()")
+time.sleep(0.4)
+geom_check("Emil 风格特大号分段控件不裁字")
+
 # 点「小号」(75)
 js("(() => { [...document.querySelectorAll('[data-font-scale]')].find(b=>b.dataset.fontScale==='75').click(); return 1; })()")
 time.sleep(0.6)
