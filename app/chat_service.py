@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from . import friend_service as fsv
 from . import node_service as ns
 from . import notice_service as notice
+from . import share_service
 from .config import settings
 from .models import (
     ChatBlock,
@@ -56,6 +57,8 @@ MAX_GROUPS = 60
 SEARCH_LIMIT = 20
 
 IMAGE_MAX_BYTES = 8 * 1024 * 1024
+# 与快传 / 分享的拦截文案保持一致：命中举报确认的哈希
+BLOCKED_STICKER_MSG = "此图片包含法律禁止的内容，无法添加为表情"
 # 表情大小：默认值与硬上限都在下面，实际以后台设置（sticker_max_mb / sticker_gif_max_mb）为准
 STICKER_MAX_MB_CAP = 20
 STICKER_GIF_MAX_MB_CAP = 30
@@ -1638,12 +1641,22 @@ def _sticker_hash(row: Sticker) -> str:
 
 
 def _store_sticker(db: Session, me: User, data: bytes, name: str) -> tuple[Sticker, bool]:
-    """归一化后的字节入库，按 sha256 去重。
+    """归一化后的字节入库，按 sha256 去重，并挡掉被举报确认过的内容。
 
     哈希算在**归一化之后**的字节上：同一张图哪怕上传两次元信息不同，
-    落到 webp 也是同一串字节，去重才靠得住。
+    落到 webp 也是同一串字节，去重才靠得住。封禁名单（``blocked_blobs``）里的
+    哈希同样按这个口径比对：表情不走 blob 表、文件名也是随机的，光看文件名
+    拦不住「改个名字再传一遍」。
+
+    两道检查的顺序有意为之：
+      1. 封禁优先 —— 命中就直接 403，别告诉用户「已经在你的表情里了」
+         （那等于确认了这份内容曾经被人保存过）；
+      2. 本人已有 —— 命中就返回原记录、``created=False``，前端提示「已经在表情里了」。
     """
     digest = _sha256(data)
+    # 封禁哈希：举报审核通过后写入，分享 / 快传都按同一张表拦
+    if share_service.is_blocked(db, digest):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, BLOCKED_STICKER_MSG)
     for row in db.scalars(select(Sticker).where(Sticker.user_id == me.id)).all():
         if _sticker_hash(row) == digest:
             return row, False

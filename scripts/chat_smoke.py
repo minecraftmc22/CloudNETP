@@ -611,6 +611,72 @@ def main() -> None:
     code, raw = fetch_bytes(f"/api/chat/media/{sticker_file}", ta)
     check(code == 404, "删掉的表情文件也没了（用旧名取不到）")
 
+    # ---- 表情的哈希检查：重复去重 + 封禁拦截 ----
+    # 归一化后的字节算 sha256：同一张图再传一次应返回 created=False，不占新文件名
+    same = png_bytes(70, 70, (33, 66, 99))
+    code, data = call_raw("/api/chat/stickers?name=dup", ta, same, method="POST")
+    check(code == 201, f"首次上传一张新表情（{code}）")
+    first = data.get("sticker") or {}
+    check(data.get("created") is True, "首次是真新增")
+    code, data = call_raw("/api/chat/stickers?name=dup2", ta, same, method="POST")
+    check(
+        code == 201 and data.get("created") is False,
+        f"同一张图再传不重复占位（{code}/{data.get('created')}）",
+    )
+    check(
+        (data.get("sticker") or {}).get("id") == first.get("id"),
+        "重复上传返回的是原有那张",
+    )
+
+    # 封禁：直接把这张表情归一化后的哈希写进黑名单，再传同一张应 403
+    from app import chat_service as _cs  # noqa: E402
+    from app.models import BlockedBlob  # noqa: E402
+
+    tdb = db_failover.current_sessionmaker()()
+    try:
+        # 表情归一化后的字节才是入库内容，先按同样口径算一遍哈希
+        normalized = _cs._normalize_image(same, max_side=_cs.STICKER_MAX_SIDE, keep_alpha=True, quality=90)
+        blocked_hash = _cs._sha256(normalized)
+        tdb.add(BlockedBlob(sha256=blocked_hash, reason="测试封禁"))
+        tdb.commit()
+    finally:
+        tdb.close()
+    code, data = call_raw("/api/chat/stickers?name=blocked", ta, same, method="POST")
+    check(code == 403, f"封禁哈希的表情被拒（{code}）")
+    check("法律禁止" in str(data.get("detail") or ""), f"提示文案（{data.get('detail')}）")
+    # 清掉封禁，避免影响后续断言
+    tdb = db_failover.current_sessionmaker()()
+    try:
+        tdb.execute(delete(BlockedBlob).where(BlockedBlob.sha256 == blocked_hash))
+        tdb.commit()
+    finally:
+        tdb.close()
+
+    # 「收别人的表情」也要过同一道检查：封禁后不能再收
+    code, data = call("/api/chat/conversations/%d/messages" % conv_id, ta, "POST",
+                      {"kind": "sticker", "payload": {"stickerId": first.get("id")}})
+    check(code == 201, f"先发一张表情到会话（{code}）")
+    recv_msg_id = (data.get("message") or {}).get("id")
+    tdb = db_failover.current_sessionmaker()()
+    try:
+        normalized = _cs._normalize_image(same, max_side=_cs.STICKER_MAX_SIDE, keep_alpha=True, quality=90)
+        tdb.add(BlockedBlob(sha256=_cs._sha256(normalized), reason="测试封禁2"))
+        tdb.commit()
+    finally:
+        tdb.close()
+    code, data = call(f"/api/chat/messages/{recv_msg_id}/sticker", tb, "POST", {})
+    check(code == 403, f"收图时命中封禁也被拒（{code}）")
+    tdb = db_failover.current_sessionmaker()()
+    try:
+        tdb.execute(delete(BlockedBlob).where(BlockedBlob.reason == "测试封禁2"))
+        tdb.commit()
+    finally:
+        tdb.close()
+
+    # 上面为了测哈希去重 / 封禁又加了一张，这里删掉：
+    # 后面的断言假定「Alice 的表情只有一张」，留给那一段一个干净的前提
+    call(f"/api/chat/stickers/{first.get('id')}", ta, "DELETE")
+
     # ================= 7) 举报 =================
     code, data = call(f"/api/chat/messages/{file_msg_id}/report", ta, "POST", {"reason": "举报自己"})
     check(code == 400, f"不能举报自己（{code}）")
