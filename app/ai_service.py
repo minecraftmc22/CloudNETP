@@ -133,7 +133,7 @@ User: Hi, who are you?
 # 兼容旧引用：默认取中文
 DEFAULT_SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPTS["zh-CN"]
 
-# 设置页两个快捷项
+# 设置页的快捷预设
 PRESETS = {
     "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1"},
     "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com"},
@@ -145,6 +145,15 @@ PRESETS = {
     "bailian_anthropic": {
         "label": "百炼 Token Plan (Anthropic)",
         "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+    },
+    # 网易有道 Token Plan（tokenplan.youdao.com）：OpenAI / Anthropic 两套兼容入口
+    "youdao": {
+        "label": "有道 Token Plan",
+        "base_url": "https://openapi.youdao.com/llmgateway/api/v1",
+    },
+    "youdao_anthropic": {
+        "label": "有道 Token Plan (Anthropic)",
+        "base_url": "https://openapi.youdao.com/llmgateway/anthropic",
     },
 }
 
@@ -179,7 +188,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 PROTOCOLS = {"auto", "openai", "anthropic"}
-PROVIDERS = {"", "openai", "deepseek", "custom", "bailian", "bailian_anthropic"}
+PROVIDERS = {
+    "",
+    "openai",
+    "deepseek",
+    "custom",
+    "bailian",
+    "bailian_anthropic",
+    "youdao",
+    "youdao_anthropic",
+}
 
 # 工具往返轮次上限：一轮里模型可以同时调多个工具，所以这不是「工具次数」。
 # 到上限后不再给工具，让它用已有结果收尾，而不是把半截对话直接掐断。
@@ -501,11 +519,15 @@ def endpoints(base_url: str, protocol: str) -> tuple[str, str, str]:
 def headers_for(cfg: dict, protocol: str) -> dict[str, str]:
     key = cfg.get("key") or ""
     if protocol == "anthropic":
-        return {
+        headers = {
             "x-api-key": key,
             "anthropic-version": "2023-06-01",
             "anthropic-beta": "prompt-caching-2024-07-31",
         }
+        # 有道网关官方口径是统一 Authorization: Bearer 鉴权；Anthropic 入口两个头都带上最稳
+        if "youdao.com" in (cfg.get("baseUrl") or "").lower():
+            headers["Authorization"] = f"Bearer {key}"
+        return headers
     return {"Authorization": f"Bearer {key}"}
 
 
@@ -580,6 +602,13 @@ def _http_error_text(exc: urllib.error.HTTPError) -> str:
 # --------------------------------------------------------------------------- #
 # 模型列表 / 连通性
 # --------------------------------------------------------------------------- #
+def _auto_model_first(models: list[str], base_url: str) -> list[str]:
+    """有道 Token Plan 支持 model=auto 自动路由：不在列表里时补到最前面。"""
+    if "youdao.com" in (base_url or "").lower() and "auto" not in models:
+        return ["auto", *models]
+    return models
+
+
 def list_models(cfg: dict) -> dict:
     """探测接口：返回 {ok, models, message, latency}。"""
     protocol = protocol_of(cfg)
@@ -617,11 +646,14 @@ def list_models(cfg: dict) -> dict:
             models.append(name.strip())
 
     models = sorted(dict.fromkeys(models), key=str.lower)
+    count = len(models)
+    # 有道网关认 model=auto：列表里没有时补在最前，计数仍按真实模型数算
+    models = _auto_model_first(models, cfg["baseUrl"])
     latency = int((datetime.now() - started).total_seconds() * 1000)
     return {
         "ok": True,
         "models": models[:300],
-        "message": f"连接成功，检测到 {len(models)} 个模型" if models else "连接成功（该接口不返回模型列表，请手动填写）",
+        "message": f"连接成功，检测到 {count} 个模型" if count else "连接成功（该接口不返回模型列表，请手动填写）",
         "latency": latency,
         "protocol": protocol,
     }
@@ -630,7 +662,11 @@ def list_models(cfg: dict) -> dict:
 def _probe_by_chat(cfg: dict, protocol: str, started: datetime) -> dict:
     _, chat_url, _ = endpoints(cfg["baseUrl"], protocol)
     headers = headers_for(cfg, protocol)
-    model = cfg.get("model") or ("claude-3-5-haiku-latest" if protocol == "anthropic" else "gpt-4o-mini")
+    # 有道网关认 model=auto：没选模型时用它探活，别拿一个不存在的 Claude 名字去敲门
+    fallback = "auto" if "youdao.com" in (cfg.get("baseUrl") or "").lower() else (
+        "claude-3-5-haiku-latest" if protocol == "anthropic" else "gpt-4o-mini"
+    )
+    model = cfg.get("model") or fallback
     payload = {
         "model": model,
         "max_tokens": 8,
@@ -641,7 +677,8 @@ def _probe_by_chat(cfg: dict, protocol: str, started: datetime) -> dict:
     latency = int((datetime.now() - started).total_seconds() * 1000)
     return {
         "ok": True,
-        "models": [],
+        # 有道 Anthropic 入口没有模型列表：把 auto 给出去，用户能直接选自动路由
+        "models": ["auto"] if "youdao.com" in (cfg.get("baseUrl") or "").lower() else [],
         "message": "连接成功（该地址不支持模型列表，请手动填写模型名）",
         "latency": latency,
         "protocol": protocol,

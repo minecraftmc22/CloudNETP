@@ -244,7 +244,14 @@ class AiConfigIn(CamelModel):
     """AI 接口配置。key 缺省 = 不改；空串 = 清空；"__keep__" 也按不改处理。"""
 
     provider: Literal[
-        "", "openai", "deepseek", "custom", "bailian", "bailian_anthropic"
+        "",
+        "openai",
+        "deepseek",
+        "custom",
+        "bailian",
+        "bailian_anthropic",
+        "youdao",
+        "youdao_anthropic",
     ] | None = None
     base_url: str | None = Field(default=None, max_length=300)
     model: str | None = Field(default=None, max_length=120)

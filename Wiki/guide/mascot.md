@@ -92,7 +92,7 @@ order: 8
 | 配置项 | 说明 |
 | --- | --- |
 | 接口地址 | OpenAI 兼容（`https://.../v1`）或 Anthropic 的地址；也可以点上面的快速预设一键填入 |
-| 快速预设 | OpenAI、DeepSeek，以及阿里云百炼 **Token Plan** 的 OpenAI 兼容 / Anthropic 兼容两套入口 |
+| 快速预设 | OpenAI、DeepSeek，以及阿里云百炼与网易有道 **Token Plan**（各有 OpenAI 兼容 / Anthropic 兼容两套入口） |
 | 密钥 | 落库前用 Fernet 加密，接口只回掩码，页面上看不到明文 |
 | 模型 | 填完地址与密钥后可点「测试连接」拉取可用模型列表下拉选；接口不返回列表时会自动退化成一次最小对话来验证密钥 |
 | 协议 | OpenAI 兼容 / Anthropic，跟随地址自动识别，也可手动指定 |

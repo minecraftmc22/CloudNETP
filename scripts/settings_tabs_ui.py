@@ -256,6 +256,17 @@ def main() -> int:
             check("AI 卡在这页里", ai_card_before and mascot["aiAttached"], str(mascot))
             check("外观页收起", mascot["appearHidden"], str(mascot))
             check("页签记进了 localStorage", mascot["saved"] == "mascot", str(mascot["saved"]))
+            presets = page.evaluate(
+                """() => ({
+                  buttons: [...document.querySelectorAll('[data-ai-preset]')].map((b) => b.dataset.aiPreset),
+                  off: !!document.querySelector('.ai-off-note'),
+                })"""
+            )
+            check(
+                "对话设置渲染有道 Token Plan 预设按钮",
+                presets["off"] or {"youdao", "youdao_anthropic"} <= set(presets["buttons"]),
+                str(presets),
+            )
             page.screenshot(path=str(OUT / "settings_tabs_mascot.png"))
 
             print("\n[C] 切回外观页：主题模式滑块要重新排")

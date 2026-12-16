@@ -150,6 +150,17 @@ def main() -> int:
         "百炼 Anthropic 预设",
         "bailian_anthropic" in ai.PRESETS and "apps/anthropic" in ai.PRESETS["bailian_anthropic"]["base_url"],
     )
+    check("有道 Token Plan 预设", "youdao" in ai.PRESETS and "llmgateway/api/v1" in ai.PRESETS["youdao"]["base_url"])
+    check(
+        "有道 Anthropic 预设",
+        "youdao_anthropic" in ai.PRESETS and "llmgateway/anthropic" in ai.PRESETS["youdao_anthropic"]["base_url"],
+    )
+    check("有道 provider 白名单", {"youdao", "youdao_anthropic"} <= ai.PROVIDERS)
+    check(
+        "有道模型列表自动补 auto",
+        ai._auto_model_first(["deepseek-flash"], "https://openapi.youdao.com/llmgateway/api/v1") == ["auto", "deepseek-flash"],
+    )
+    check("别家不补 auto", ai._auto_model_first(["gpt-4o"], "https://api.openai.com/v1") == ["gpt-4o"])
     print(f"\n===== {PASS} 通过 / {FAIL} 失败 =====")
     return 1 if FAIL else 0
 

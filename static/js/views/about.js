@@ -150,6 +150,14 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.68",
+    title: "接入有道 Token Plan",
+    items: [
+      "看板娘对话设置新增网易有道 Token Plan 快速预设：OpenAI 兼容（/llmgateway/api/v1）与 Anthropic 兼容（/llmgateway/anthropic）两套入口一键填入，测试连接可拉取模型列表",
+      "有道接口支持 model=auto 自动路由：模型列表里没有 auto 时自动补到最前；Anthropic 入口拉不到模型列表时退化成 auto 最小对话探活，鉴权同时带 x-api-key 与 Bearer",
+    ],
+  },
+  {
     version: "0.6.67",
     title: "第三方注册补设密码 / 修改密码弹窗",
     items: [

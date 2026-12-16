@@ -99,6 +99,8 @@ function configMarkup() {
         <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="deepseek">DEEPSEEK</button>
         <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="bailian">百炼 TOKEN PLAN</button>
         <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="bailian_anthropic">百炼 TOKEN PLAN · ANTHROPIC</button>
+        <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="youdao">有道 TOKEN PLAN</button>
+        <button class="btn btn--subtle btn--sm" type="button" data-ai-preset="youdao_anthropic">有道 TOKEN PLAN · ANTHROPIC</button>
       </div>
     </div>
 
@@ -110,7 +112,7 @@ function configMarkup() {
           <input data-ai-base placeholder="https://api.openai.com/v1" spellcheck="false"
                  value="${escapeHtml(cfg.baseUrl || "")}">
         </span>
-        <span class="field__hint">OpenAI 兼容接口一般填到 <code>/v1</code>；Anthropic 填 <code>https://api.anthropic.com</code>。百炼 Token Plan 直接点上面的预设；接口不返回模型列表时，「测试连接」会退化成一次最小对话来验证密钥。</span>
+        <span class="field__hint">OpenAI 兼容接口一般填到 <code>/v1</code>；Anthropic 填 <code>https://api.anthropic.com</code>。有道 / 百炼 Token Plan 直接点上面的预设；接口不返回模型列表时，「测试连接」会退化成一次最小对话来验证密钥。</span>
       </label>
     </div>
 
