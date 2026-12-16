@@ -176,10 +176,14 @@ export function renderFiles(root) {
   /* ------------------------------------------------------------------ */
   /* 数据加载                                                            */
   /* ------------------------------------------------------------------ */
-  async function load({ keepScroll = false } = {}) {
+  async function load({ keepScroll = false, silent = false } = {}) {
     state.loading = true;
-    setLoading(true);
-    if (!keepScroll) bodyEl.scrollTop = 0;
+    // silent：后台自动刷新（上传完成 / AI 改文件）不盖遮罩、不清选中、不重置滚动，
+    // 只在数据回来后重画列表——否则用户正在操作时整页一闪，看起来像页面被刷新了。
+    if (!silent) {
+      setLoading(true);
+      if (!keepScroll) bodyEl.scrollTop = 0;
+    }
     try {
       if (state.searchMode) {
         const data = await api.get(`/api/search?q=${encodeURIComponent(state.keyword)}`);
@@ -193,17 +197,25 @@ export function renderFiles(root) {
         state.items = data.items || [];
         state.breadcrumb = data.breadcrumb || [{ id: null, name: "我的文件" }];
       }
-      state.selected.clear();
-      state.cursor = -1;
+      // 只保留仍然存在的选中项
+      for (const id of [...state.selected]) {
+        if (!state.items.some((item) => item.id === id)) state.selected.delete(id);
+      }
+      if (!silent) {
+        state.selected.clear();
+        state.cursor = -1;
+      }
     } catch (err) {
-      bodyEl.innerHTML = H`<div class="empty"><div class="empty__art"><svg class="icon"><use href="#i-alert"/></svg></div>
-        <div class="empty__title">加载失败</div><div class="empty__desc">${escapeHtml(err.message)}</div></div>`;
+      if (!silent) {
+        bodyEl.innerHTML = H`<div class="empty"><div class="empty__art"><svg class="icon"><use href="#i-alert"/></svg></div>
+          <div class="empty__title">加载失败</div><div class="empty__desc">${escapeHtml(err.message)}</div></div>`;
+      }
       state.loading = false;
-      setLoading(false);
+      if (!silent) setLoading(false);
       return;
     }
     state.loading = false;
-    setLoading(false);
+    if (!silent) setLoading(false);
     render();
   }
 
@@ -219,12 +231,13 @@ export function renderFiles(root) {
 
   // 上传队列是全局的，切页回来要能看到期间传完的文件
   let refreshTimer = 0;
+  // 上传队列 / 云奈 AI 改文件后的自动刷新：静默重拉，不盖遮罩、不清选中、不跳滚动
   function scheduleRefresh() {
     if (view.signal.aborted || !root.isConnected) return;
     window.clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => {
       if (view.signal.aborted || !root.isConnected) return;
-      load({ keepScroll: true });
+      load({ keepScroll: true, silent: true });
       refreshUser();
     }, 600);
   }
@@ -233,6 +246,8 @@ export function renderFiles(root) {
   onUploadChange(scheduleRefresh);
   // 云奈 的 AI 工具改了文件（建/写/移动/删除/取件保存）后自动刷新：
   // 对话浮层盖在文件页上时，工具结果一回来列表就跟着更新，不用手动点刷新。
+  // 注意：监听挂在 view.signal 上，切到别的视图就自动解绑——否则旧的文件页
+  // 监听会在回收站等页面上继续响应 files:changed，把当前页面的列表数据串掉。
   window.addEventListener("files:changed", scheduleRefresh, on);
 
   async function refreshUser() {

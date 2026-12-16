@@ -44,7 +44,7 @@ import { renderProfile } from "./views/profile.js";
 import { showTutorial } from "./views/tutorial.js";
 import { renderQuick } from "./views/quick.js";
 import { renderShares } from "./views/shares.js";
-import { renderTrash } from "./views/trash.js";
+import { disposeTrashView, renderTrash } from "./views/trash.js";
 import {
   initNoticeBell,
   openNotices,
@@ -398,6 +398,7 @@ function showAuth() {
   hideBanNotice();
   // 文件视图的 Delete 键监听挂在 document 上，不撤掉的话退出登录后还能触发删除
   disposeFilesView();
+  disposeTrashView();
   store.set({ user: null });
   if (location.hash.startsWith("#/appeal")) {
     // 离开申诉页时把 hash 抹掉，否则刷新又跳回去
@@ -505,6 +506,7 @@ function showAppeal(detail, ticket) {
   stopNoticeWatch();
   hideBanNotice();
   disposeFilesView();
+  disposeTrashView();
   store.set({ user: null });
   el("shell").hidden = true;
   el("mascot").classList.add("is-hidden");
@@ -747,6 +749,23 @@ function applyNavState(collapsed) {
   el("nav-toggle").title = collapsed ? t("展开导航") : t("折叠导航");
 }
 
+/** 只刷新侧栏底部的存储条数字：不重建导航节点，避免节点头像/角标闪一下 */
+function paintNavQuota(user) {
+  const nav = el("nav");
+  if (!nav || !user) return;
+  const quota = user.quotaBytes || 0;
+  const used = user.usedBytes || 0;
+  const pct = quota ? Math.min(100, Math.round((used / quota) * 100)) : 0;
+  const nums = nav.querySelectorAll(".nav__storage .nav__storage-num");
+  if (nums.length >= 3) {
+    nums[0].textContent = `${pct}%`;
+    nums[1].textContent = formatBytes(used);
+    nums[2].textContent = formatBytes(quota);
+  }
+  const bar = nav.querySelector(".nav__storage .progress__bar");
+  if (bar) bar.style.width = `${pct}%`;
+}
+
 let collapseTimer = 0;
 function setupNavToggle() {
   el("nav-toggle").addEventListener("click", () => {
@@ -834,6 +853,10 @@ function route() {
   }
 
   const root = el("view-root");
+  // 离开上一个视图前先解绑它挂在 window/document 上的监听（files:changed / 键盘等），
+  // 否则切到「回收站」「我的文件」后旧监听仍在响应，会串改当前视图。
+  disposeFilesView();
+  disposeTrashView();
   // 云奈 页把看板娘和对话框搬进了视图里，清空视图之前得先让她搬回右下角
   unmountMascotPage();
   root.innerHTML = "";
@@ -1128,14 +1151,14 @@ window.addEventListener("session:expired", () => {
   }
 });
 
-// 文件页改动配额后，刷新导航栏的存储条
+// 文件页改动配额后，刷新导航栏的存储条（只改数字，不重建导航）
 window.addEventListener("user:refresh", (event) => {
   const user = event.detail;
   if (!user) return;
   store.set({ user });
   paintUserChip(user);
   updateEmailTip(user);
-  renderNav();
+  paintNavQuota(user);
   void refreshNoticeBadge();
 });
 

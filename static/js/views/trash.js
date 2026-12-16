@@ -10,7 +10,19 @@ import { openMenu } from "../ui/menu.js";
 
 const RETENTION_FALLBACK = 30;
 
+/** 上一页（files / trash 等）挂在 window 上的 files:changed 监听的清理器 */
+let lastAbort = null;
+
+/** 离开视图时调用：把上一个视图留下的 files:changed / 定时器清理掉 */
+export function disposeTrashView() {
+  lastAbort?.abort();
+  lastAbort = null;
+}
+
 export function renderTrash(root) {
+  lastAbort?.abort();
+  const viewAbort = new AbortController();
+  lastAbort = viewAbort;
   const state = {
     items: [],
     view: store.get().user?.settings?.viewMode || "grid",
@@ -82,9 +94,10 @@ export function renderTrash(root) {
   /* ------------------------------------------------------------------ */
   /* 数据                                                                */
   /* ------------------------------------------------------------------ */
-  async function load() {
+  async function load({ silent = false } = {}) {
     state.loading = true;
-    if (!state.items.length) bodyEl.innerHTML = '<div class="empty"><div class="spinner"></div></div>';
+    // 静默刷新（AI 改文件 / 上传完成）：保留已有列表与选中，不闪骨架屏
+    if (!silent && !state.items.length) bodyEl.innerHTML = '<div class="empty"><div class="spinner"></div></div>';
     try {
       const data = await api.get("/api/trash");
       state.items = data.items || [];
@@ -92,8 +105,8 @@ export function renderTrash(root) {
         if (!state.items.some((item) => item.id === id)) state.selected.delete(id);
       }
     } catch (err) {
-      Toast.error(err.message);
-      state.items = [];
+      if (!silent) Toast.error(err.message);
+      if (!silent) state.items = [];
     } finally {
       state.loading = false;
       render();
@@ -473,6 +486,25 @@ export function renderTrash(root) {
       render();
     });
   });
+
+  // 云奈 AI 改文件（删除 / 还原 / 清空回收站等）后静默刷新回收站列表：
+  // 只重拉数据，不整页重绘、不跳滚动。挂在 viewAbort 信号上，切走视图即解绑，
+  // 免得旧监听留在 window 上影响下一个页面。
+  let trashRefreshTimer = 0;
+  window.addEventListener(
+    "files:changed",
+    () => {
+      if (viewAbort.signal.aborted || !root.isConnected) return;
+      window.clearTimeout(trashRefreshTimer);
+      trashRefreshTimer = window.setTimeout(() => {
+        if (viewAbort.signal.aborted || !root.isConnected) return;
+        load({ silent: true });
+        window.dispatchEvent(new CustomEvent("user:refresh", { detail: store.get().user }));
+      }, 600);
+    },
+    { signal: viewAbort.signal }
+  );
+  viewAbort.signal.addEventListener("abort", () => window.clearTimeout(trashRefreshTimer), { once: true });
 
   load();
 }
