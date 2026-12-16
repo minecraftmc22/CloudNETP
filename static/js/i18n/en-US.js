@@ -1941,6 +1941,8 @@ export default {
     "Passkeys are unavailable on this page (HTTPS required) — use an email code instead",
   "账户密码": "Account password",
   "先验证一次密码，确认是本人操作": "Confirm it is you before changing the mailbox",
+  "先验证一次密码，确认是本人操作。": "Confirm it is you with your password first.",
+  "请输入账户密码": "Enter your account password",
   "新邮箱": "New email",
   "上一步": "Back",
   "完成绑定": "Finish",

@@ -589,6 +589,16 @@
   flex-direction: column;
   gap: var(--sp-3);
 }
+/* 邮箱绑定 / 注销账号弹窗：同样是多字段纵向排布，步骤之间也要有间距 */
+.email-dialog,
+.delete-account-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.delete-account-dialog .danger-list {
+  margin: 0;
+}
 
 /* 服务端签发的确认码：等宽字母、逐字间距拉开，方便照着抄 */
 .code-display {

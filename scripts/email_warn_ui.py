@@ -40,10 +40,25 @@ def check(label: str, ok: bool, extra: str = "") -> None:
         print(f"  FAIL {label} {extra}")
 
 
+# Chrome 禁止访问的端口（ERR_UNSAFE_PORT）：随机端口偶尔会撞上 6000 这类保留口，
+# 撞上时 Playwright 连页面导航都进不去，换一个重取即可。
+UNSAFE_PORTS = {
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87,
+    95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139,
+    143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548,
+    554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659,
+    4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
+}
+
+
 def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+    for _ in range(50):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = int(sock.getsockname()[1])
+        if port not in UNSAFE_PORTS:
+            return port
+    return 0
 
 
 RUNNER = r"""
@@ -170,6 +185,16 @@ def main() -> int:
             )
             check("注册成功（邮箱已验证）", r.ok, str(r.status) + " " + r.text()[:120])
 
+            # 新注册用户登录会先弹新手教程，遮罩会挡住设置页：本脚本不测教程，直接标成已看过
+            con = sqlite3.connect(db_path)
+            con.execute(
+                "UPDATE user_settings SET tutorial_done = 1 WHERE user_id = "
+                "(SELECT id FROM users WHERE username = ?)",
+                (username,),
+            )
+            con.commit()
+            con.close()
+
             page = ctx.new_page()
             page.add_init_script(
                 "document.addEventListener('DOMContentLoaded', () => {"
@@ -231,22 +256,21 @@ def main() -> int:
             verify_btn = page.locator('[data-act="email-verify"]')
             check("红字旁显示「去验证」", verify_btn.is_visible(), verify_btn.inner_text().strip())
 
-            # 点「去验证」应直接展开邮箱面板并停在密码步
+            # 点「去验证」应直接打开邮箱弹窗并停在密码步
             verify_btn.click()
-            page.wait_for_timeout(250)
-            check("点去验证展开面板", page.is_visible("[data-email-panel]"))
-            check(
-                "面板停在密码步",
-                page.is_visible('[data-email-step="password"]'),
-            )
+            page.wait_for_selector(".dialog [data-ed-password]", timeout=8000)
+            check("点去验证打开邮箱弹窗", page.is_visible(".dialog [data-ed-password]"))
+            page.fill(".dialog [data-ed-password]", password)
+            page.click(".dialog [data-act='ok']")
+            page.wait_for_selector(".dialog [data-ed-step='code']:not([hidden])", timeout=8000)
             check(
                 "邮箱已预填当前地址",
-                page.input_value("[data-email-address]") == email,
-                page.input_value("[data-email-address]"),
+                page.input_value(".dialog [data-ed-address]") == email,
+                page.input_value(".dialog [data-ed-address]"),
             )
-            page.click('[data-act="email-cancel"]')
-            page.wait_for_timeout(200)
-            check("取消后收起面板", page.is_hidden("[data-email-panel]"))
+            page.click(".dialog [data-act='cancel']")
+            page.wait_for_timeout(400)
+            check("取消后弹窗关闭", page.is_hidden(".dialog [data-ed-password]"))
 
             size = page.evaluate(
                 "() => { const r = document.querySelector('[data-email-warn]').getBoundingClientRect();"
@@ -274,15 +298,16 @@ def main() -> int:
             # 4. 端到端：点「去验证」走完密码 + 验证码，红字应消失
             open_account()
             page.click('[data-act="email-verify"]')
-            page.fill("[data-email-password]", password)
-            page.click('[data-act="email-next"]')
-            page.wait_for_timeout(200)
-            page.click('[data-act="email-send"]')
+            page.wait_for_selector(".dialog [data-ed-password]", timeout=8000)
+            page.fill(".dialog [data-ed-password]", password)
+            page.click(".dialog [data-act='ok']")
+            page.wait_for_selector(".dialog [data-ed-step='code']:not([hidden])", timeout=8000)
+            page.click(".dialog [data-ed-send]")
             page.wait_for_timeout(900)
             bind_code = last_code(code_log, "bind")
             check("去验证能发码", bool(bind_code), bind_code)
-            page.fill("[data-email-code]", bind_code)
-            page.click('[data-act="email-save"]')
+            page.fill(".dialog [data-ed-code]", bind_code)
+            page.click(".dialog [data-act='ok']")
             page.wait_for_timeout(900)
             check("验证后红字消失", page.is_hidden("[data-email-warn]"))
             check(

@@ -353,6 +353,92 @@ check(
 )
 check("密码校验函数可用", verify_password("Passw0rd!2024", hash_password("Passw0rd!2024")))
 
+print("== 注销语句不能是 MySQL 禁止的「同表 DELETE + 子查询」==")
+# 0.6.69 之前的 delete(QuickTransfer).where(id.in_(select(QuickTransfer.id)...)) 在 SQLite
+# 上一切正常，MySQL 上必报 1093，线上表现就是「输入验证码后 500」。这里按 SQL 结构扫一遍，
+# 任何 delete(X) 的 WHERE 里出现对 X 自己的子查询都算失败。
+import re  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+src = Path(ROOT / "app" / "account_service.py").read_text(encoding="utf-8")
+self_ref = []
+for match in re.finditer(r"delete\((\w+)\)\.where\((.*?)\)\n", src, re.S):
+    model, cond = match.group(1), match.group(2)
+    if f"select({model}.id)" in cond or f"select({model}" in cond:
+        self_ref.append(model)
+check("注销服务里没有自引用 DELETE", not self_ref, str(self_ref))
+
+# 防御性断言：purge_account 里所有 IN 子句的目标 id 都应来自 Python 列表
+check("删快传用的是 id 列表", "id.in_(quick_ids)" in src and "id.in_(select" not in src)
+
+print("== 注销要顺手清掉附件 blob 引用 / 表情与壁纸文件 ==")
+from app import node_service as ns  # noqa: E402
+from app import storage as st  # noqa: E402
+from app.models import AppealAttachment, BanAppeal, Sticker  # noqa: E402
+
+ATT_SHA = "c" * 64
+notice_png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+with SessionLocal() as db:
+    rich = make_user(db, "delrich")
+    db.commit()
+    rich_id = rich.id
+    # 共用 blob：节点一份 + 申诉附件一份，删除账号后只该减到这个用户的引用为止
+    db.add(Blob(sha256=ATT_SHA, size=len(notice_png), ref_count=2, created_at=utcnow()))
+    db.add(
+        Node(
+            user_id=rich_id,
+            parent_id=None,
+            name="申诉截图.png",
+            type="file",
+            size=len(notice_png),
+            blob_sha256=ATT_SHA,
+            created_at=utcnow(),
+        )
+    )
+    appeal = BanAppeal(user_id=rich_id, message="冤枉", status="pending", created_at=utcnow())
+    db.add(appeal)
+    db.flush()
+    db.add(
+        AppealAttachment(
+            user_id=rich_id,
+            appeal_id=appeal.id,
+            sha256=ATT_SHA,
+            name="申诉截图.png",
+            size=len(notice_png),
+            kind="image",
+            created_at=utcnow(),
+        )
+    )
+    sticker_file = f"stk-{rich_id:016x}.webp"
+    db.add(Sticker(user_id=rich_id, name="猫猫", file=sticker_file, size=128, created_at=utcnow()))
+    db.add(
+        UserSetting(
+            user_id=rich_id,
+            background_image=f"{rich_id}-0123456789ab.webp",
+        )
+    )
+    db.commit()
+    sticker_path = settings.chat_dir / sticker_file
+    sticker_path.parent.mkdir(parents=True, exist_ok=True)
+    sticker_path.write_bytes(b"sticker")
+    bg_path = settings.background_dir / f"{rich_id}-0123456789ab.webp"
+    bg_path.parent.mkdir(parents=True, exist_ok=True)
+    bg_path.write_bytes(b"bg")
+    st.commit_tmp  # noqa: B018  只为确认 storage 模块可导入
+
+with SessionLocal() as db:
+    rich = db.get(User, rich_id)
+    out = auth_router.delete_me(AccountDeleteIn(password="Passw0rd!2024"), req(), Response(), rich, db)
+    check("带附件与表情的账号能注销", out.get("deleted") is True, str(out))
+
+with SessionLocal() as db:
+    check("附件行已删", count(db, AppealAttachment, AppealAttachment.user_id == rich_id) == 0)
+    blob = db.get(Blob, ATT_SHA)
+    check("附件 blob 引用已释放（不再残留）", blob is None, str(blob.ref_count if blob else None))
+check("表情文件已从磁盘删除", not sticker_path.exists(), str(sticker_path))
+check("壁纸文件已从磁盘删除", not bg_path.exists(), str(bg_path))
+check("blob 磁盘文件也删了", not st.blob_path(ATT_SHA).exists())
+
 print()
 print(f"通过 {PASS} / {PASS + FAIL}")
 sys.exit(1 if FAIL else 0)

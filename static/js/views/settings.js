@@ -8,6 +8,8 @@ import { appVersion, store, siteOrigin } from "../store.js";
 import { Toast } from "../ui/toast.js";
 import { Dialog } from "../ui/dialog.js";
 import { openPasswordDialog } from "../ui/password-dialog.js";
+import { openEmailDialog } from "../ui/email-dialog.js";
+import { openDeleteAccountDialog } from "../ui/delete-account-dialog.js";
 import { avatarMarkup } from "../ui/avatar.js";
 import { copyText } from "../ui/clipboard.js";
 import { sendCode } from "../ui/email-code.js";
@@ -195,8 +197,6 @@ export function renderSettings(root, { tab } = {}) {
   // 通用取值工具：danger 区那段在 if (davUrlEl) { } 之外，必须放在函数顶部
   const q = (sel) => root.querySelector(sel);
   const currentUser = () => store.get().user || {};
-  // 注销时要不要邮箱码：绑过且验证过邮箱、站点也配了邮件服务
-  const deleteNeedsCode = Boolean(user?.emailVerified && store.get().meta?.mailReady);
   const s = user?.settings || {};
   const mode = s.themeMode ?? 2;
   const accent = (s.accentColor || "#c084fc").toLowerCase();
@@ -765,46 +765,6 @@ export function renderSettings(root, { tab } = {}) {
               </div>
               <button class="btn" type="button" data-act="email">${user?.email ? t("换绑") : t("绑定邮箱")}</button>
             </div>
-            <div class="setting-panel" data-email-panel hidden>
-              <div data-email-step="password">
-                <label class="field">
-                  <span class="field__label">账户密码</span>
-                  <span class="textbox">
-                    <input type="password" data-email-password autocomplete="current-password"
-                           placeholder="先验证一次密码，确认是本人操作" maxlength="128">
-                  </span>
-                </label>
-                <div class="setting-panel__foot">
-                  <button class="btn btn--subtle" type="button" data-act="email-cancel">取消</button>
-                  <button class="btn btn--accent" type="button" data-act="email-next">下一步</button>
-                </div>
-              </div>
-              <div data-email-step="code" hidden>
-                <label class="field">
-                  <span class="field__label">新邮箱</span>
-                  <span class="textbox">
-                    <input type="email" data-email-address autocomplete="email" maxlength="254"
-                           placeholder="you@example.com" value="${escapeHtml(user?.email || "")}">
-                  </span>
-                </label>
-                <div class="field" data-email-code-row>
-                  <span class="field__label">邮箱验证码</span>
-                  <div class="code-row">
-                    <span class="textbox">
-                      <input type="text" inputmode="numeric" autocomplete="one-time-code"
-                             maxlength="6" data-email-code placeholder="6 位数字">
-                    </span>
-                    <button class="btn" type="button" data-act="email-send"
-                            data-idle-label="发送验证码">发送验证码</button>
-                  </div>
-                </div>
-                <p class="setting-panel__hint" data-email-hint hidden></p>
-                <div class="setting-panel__foot">
-                  <button class="btn btn--subtle" type="button" data-act="email-back">上一步</button>
-                  <button class="btn btn--accent" type="button" data-act="email-save">完成绑定</button>
-                </div>
-              </div>
-            </div>
 
             <div class="setting-row">
               <div class="setting-row__main">
@@ -1022,40 +982,6 @@ export function renderSettings(root, { tab } = {}) {
               <button class="btn btn--danger" type="button" data-act="delete-account">${t("注销账号")}</button>
             </div>
 
-            <div class="setting-panel" data-delete-panel hidden>
-              <p class="setting-panel__hint">${
-                deleteNeedsCode
-                  ? t("确认要注销的话，请再验证一次身份：输入登录密码，并填写发送到绑定邮箱的验证码。")
-                  : t("确认要注销的话，请输入登录密码来确认是本人操作。")
-              }</p>
-              <label class="field">
-                <span class="field__label">${t("登录密码")}</span>
-                <span class="textbox">
-                  <input type="password" data-delete-password autocomplete="current-password"
-                         maxlength="128" placeholder="${t("当前登录密码")}">
-                </span>
-              </label>
-              <div class="field" data-delete-code-row ${deleteNeedsCode ? "" : "hidden"}>
-                <span class="field__label">${t("邮箱验证码")}</span>
-                <div class="code-row">
-                  <span class="textbox">
-                    <input type="text" inputmode="numeric" autocomplete="one-time-code"
-                           maxlength="6" data-delete-code placeholder="${t("6 位数字")}">
-                  </span>
-                  <button class="btn" type="button" data-act="delete-send"
-                          data-idle-label="发送验证码">${t("发送验证码")}</button>
-                </div>
-              </div>
-              <p class="setting-panel__hint" data-delete-hint ${deleteNeedsCode ? "hidden" : ""}>${
-                deleteNeedsCode
-                  ? ""
-                  : t("这个账号没有已验证的邮箱，或站点未配置邮件服务，输入密码即可确认是本人操作。")
-              }</p>
-              <div class="setting-panel__foot">
-                <button class="btn btn--subtle" type="button" data-act="delete-cancel">${t("取消")}</button>
-                <button class="btn btn--danger" type="button" data-act="delete-confirm">${t("永久删除")}</button>
-              </div>
-            </div>
           </div>
         </section>
 
@@ -1128,7 +1054,6 @@ export function renderSettings(root, { tab } = {}) {
   let pwdCaptchaId = "";
   let twofaCaptchaId = "";
 
-  const emailPanel = q("[data-email-panel]");
   const pwdPanel = q("[data-password-panel]");
   const twofaPanel = q("[data-twofa-panel]");
   const passkeyPanel = q("[data-passkey-panel]");
@@ -1136,12 +1061,6 @@ export function renderSettings(root, { tab } = {}) {
   const emailFactorOn = () =>
     Boolean(security?.emailFactorAvailable ?? (currentUser().emailVerified && meta.mailReady));
   const passkeyList = () => security?.passkeys || [];
-
-  function setEmailStep(step) {
-    emailPanel?.querySelectorAll("[data-email-step]").forEach((node) => {
-      node.hidden = node.dataset.emailStep !== step;
-    });
-  }
 
   async function fetchCaptcha(which) {
     try {
@@ -1174,101 +1093,21 @@ export function renderSettings(root, { tab } = {}) {
     if (btn) btn.textContent = next?.email ? t("换绑") : t("绑定邮箱");
   }
 
-  /* 邮箱：先验证密码，再填新邮箱 + 验证码（「换绑」与红字旁的「去验证」共用） */
-  function openEmailPanel() {
-    if (!emailPanel) return;
-    emailPanel.hidden = false;
-    setEmailStep("password");
-    q("[data-email-password]").value = "";
-    q("[data-email-address]").value = currentUser().email || "";
-    q("[data-email-code]").value = "";
-    const hint = q("[data-email-hint]");
-    if (hint) hint.hidden = true;
-    q("[data-email-password]")?.focus();
-  }
+  /* 邮箱：弹窗两步（先密码、再新邮箱 + 验证码）；「换绑」与红字旁的「去验证」共用 */
+  const runEmailDialog = async (options) => {
+    const saved = await openEmailDialog(options);
+    if (!saved) return;
+    const next = store.get().user || {};
+    updateEmailDesc(next);
+    refreshSecurity();
+  };
 
-  q('[data-act="email"]')?.addEventListener("click", () => {
-    if (!emailPanel) return;
-    if (!emailPanel.hidden) {
-      emailPanel.hidden = true;
-      return;
-    }
-    openEmailPanel();
-  });
+  q('[data-act="email"]')?.addEventListener("click", () => void runEmailDialog({}));
 
-  /* 未验证邮箱旁的「去验证」：直接展开面板，邮箱已预填，走完流程即完成验证 */
-  q('[data-act="email-verify"]')?.addEventListener("click", openEmailPanel);
-
-  q('[data-act="email-cancel"]')?.addEventListener("click", () => {
-    if (emailPanel) emailPanel.hidden = true;
-  });
-
-  q('[data-act="email-back"]')?.addEventListener("click", () => setEmailStep("password"));
-
-  q('[data-act="email-next"]')?.addEventListener("click", () => {
-    if (!q("[data-email-password]").value) {
-      Toast.error("请输入账户密码");
-      return;
-    }
-    setEmailStep("code");
-    q("[data-email-address]")?.focus();
-  });
-
-  q('[data-act="email-send"]')?.addEventListener("click", async (event) => {
-    const btn = event.currentTarget;
-    const address = q("[data-email-address]").value.trim();
-    if (!address) {
-      Toast.error("请先填写邮箱");
-      return;
-    }
-    try {
-      await sendCode({
-        url: "/api/me/email/code",
-        scene: "bind",
-        body: { target: address, password: q("[data-email-password]").value },
-        button: btn,
-      });
-      const hint = q("[data-email-hint]");
-      if (hint) {
-        hint.hidden = false;
-        hint.textContent = t("验证码已发送到 {email}", { email: address });
-      }
-      q("[data-email-code]")?.focus();
-    } catch (err) {
-      Toast.error(err?.message || "发送失败，请稍后再试");
-    }
-  });
-
-  q('[data-act="email-save"]')?.addEventListener("click", async (event) => {
-    const btn = event.currentTarget;
-    const address = q("[data-email-address]").value.trim();
-    const code = q("[data-email-code]").value.trim();
-    if (!address) {
-      Toast.error("请填写邮箱");
-      return;
-    }
-    if (emailFactorOn() && meta.mailReady && !code) {
-      Toast.error("请填写邮箱验证码");
-      return;
-    }
-    btn.disabled = true;
-    try {
-      const res = await api.patch("/api/me/email", {
-        email: address,
-        code,
-        password: q("[data-email-password]").value,
-      });
-      applyUser(res.user);
-      updateEmailDesc(res.user);
-      emailPanel.hidden = true;
-      Toast.success(res.user.emailVerified ? "邮箱已绑定并验证" : "邮箱已保存（未验证）");
-      refreshSecurity();
-    } catch (err) {
-      Toast.error(err?.message || "保存失败");
-    } finally {
-      btn.disabled = false;
-    }
-  });
+  /* 未验证邮箱旁的「去验证」：邮箱已预填，走完流程即完成验证 */
+  q('[data-act="email-verify"]')?.addEventListener("click", () =>
+    void runEmailDialog({ verifyOnly: true })
+  );
 
   /* 密码：旧密码 + 邮箱验证码（有邮箱因子时）+ 图形验证码 */
   q('[data-act="password"]')?.addEventListener("click", () => {
@@ -2913,109 +2752,9 @@ export function renderSettings(root, { tab } = {}) {
     showTutorial();
   });
 
-  /* --- 注销账号：先说清后果，再在面板里验密码 + 邮箱验证码 --- */
-  const deletePanel = q("[data-delete-panel]");
-  const deleteCodeRow = q("[data-delete-code-row]");
-  const deleteEmailOn = () => deleteNeedsCode;
-  const deleteHint = (msg) => {
-    const hint = q("[data-delete-hint]");
-    if (!hint) return;
-    hint.hidden = !msg;
-    hint.textContent = msg || "";
-  };
-
-  function closeDeletePanel() {
-    if (!deletePanel) return;
-    deletePanel.hidden = true;
-    const pwd = q("[data-delete-password]");
-    const code = q("[data-delete-code]");
-    if (pwd) pwd.value = "";
-    if (code) code.value = "";
-    deleteHint("");
-  }
-
-  root.querySelector('[data-act="delete-account"]')?.addEventListener("click", async () => {
-    const res = await Dialog.confirm({
-      title: t("注销账号"),
-      message: H`
-        <p>${t("这一步会把 {name} 这个账号永久删除，无法撤销：", {
-          name: `<b>${escapeHtml(currentUser().username || "")}</b>`,
-        })}</p>
-        <ul class="danger-list">
-          <li>${t("登录名会释放，之后任何人都可能注册它，你的旧链接与分享也会失效")}</li>
-          <li>${t("网盘里的全部文件、相册、分享链接、快传送出的文件与取件码一起删除")}</li>
-          <li>${t("看板娘的历史对话与长期记忆、意见反馈、封禁申诉一并清除")}</li>
-          <li>${t("如果同一份文件别人也在用，别人那份不受影响（磁盘上只存一份）")}</li>
-        </ul>
-        <p>${t("确认要继续的话，下一步需要再验证一次身份。")}</p>`,
-      confirmText: t("我了解，继续"),
-      cancelText: t("再想想"),
-      danger: true,
-    });
-    if (!res || !deletePanel) return;
-    deletePanel.hidden = false;
-    if (deleteCodeRow) deleteCodeRow.hidden = !deleteEmailOn();
-    deleteHint(
-      deleteEmailOn()
-        ? ""
-        : t("这个账号没有已验证的邮箱，或站点未配置邮件服务，输入密码即可确认是本人操作。")
-    );
-    deletePanel.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    q("[data-delete-password]")?.focus();
-  });
-
-  q('[data-act="delete-cancel"]')?.addEventListener("click", closeDeletePanel);
-
-  q('[data-act="delete-send"]')?.addEventListener("click", async (event) => {
-    const btn = event.currentTarget;
-    const password = q("[data-delete-password]")?.value || "";
-    if (!password) {
-      deleteHint(t("请先填写登录密码，再发送验证码"));
-      q("[data-delete-password]")?.focus();
-      return;
-    }
-    try {
-      await sendCode({
-        url: "/api/me/email/code",
-        scene: "delete",
-        body: { password },
-        button: btn,
-      });
-      Toast.success("验证码已发送，请查收邮件");
-      deleteHint("");
-      q("[data-delete-code]")?.focus();
-    } catch (err) {
-      Toast.error(err?.message || t("发送失败，请稍后再试"));
-    }
-  });
-
-  q('[data-act="delete-confirm"]')?.addEventListener("click", async (event) => {
-    const btn = event.currentTarget;
-    const password = q("[data-delete-password]")?.value || "";
-    const code = (q("[data-delete-code]")?.value || "").trim();
-
-    if (!password) {
-      deleteHint(t("请输入登录密码"));
-      q("[data-delete-password]")?.focus();
-      return;
-    }
-    if (deleteEmailOn() && !/^\d{6}$/.test(code)) {
-      deleteHint(t("请输入 6 位邮箱验证码"));
-      q("[data-delete-code]")?.focus();
-      return;
-    }
-
-    btn.disabled = true;
-    deleteHint("");
-    try {
-      await api.post("/api/me/delete", { password, emailCode: code });
-      Toast.success(t("账号已注销，正在退出…"));
-      // 服务端已经清了 cookie，这里整页重载回到登录页，顺便丢掉内存里的用户态
-      window.setTimeout(() => window.location.assign("/"), 700);
-    } catch (err) {
-      btn.disabled = false;
-      deleteHint(err.message || t("注销失败，请稍后再试"));
-    }
+  /* --- 注销账号：弹窗里先看后果，再验密码 +（可选）邮箱验证码 --- */
+  root.querySelector('[data-act="delete-account"]')?.addEventListener("click", () => {
+    void openDeleteAccountDialog();
   });
 
   /* --- 标签页：只切 class / hidden，不重建 DOM ---
