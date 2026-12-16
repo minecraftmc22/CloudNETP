@@ -252,6 +252,8 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "oauth_google": "VARCHAR(128) NULL",
         "oauth_github": "VARCHAR(64) NULL",
         "oauth_microsoft": "VARCHAR(255) NULL",
+        # 放最后：backfill 要用上面的 oauth_* 列，老库必须先把它们补齐
+        "password_set": "BOOLEAN NOT NULL DEFAULT 1",
     },
     "shares": {
         # 合集分享：根节点 id 的 JSON 数组；NULL = 单节点分享
@@ -283,6 +285,12 @@ _COLUMN_BACKFILLS: dict[tuple[str, str], str] = {
     # 补 scope 之前，管理类通知的链接都指向后台（notify_admins 全部用 #/admin/…）；
     # 其余（好友、聊天、快传）保持 user，正好就是网盘消息中心的范围
     ("notices", "scope"): "UPDATE notices SET scope = 'admin' WHERE link LIKE '#/admin%'",
+    # 升级前第三方自动建号留下的随机密码：邮箱又没验证的，允许登录后补设密码
+    ("users", "password_set"): (
+        "UPDATE users SET password_set = 0 "
+        "WHERE (oauth_google IS NOT NULL OR oauth_github IS NOT NULL "
+        "OR oauth_microsoft IS NOT NULL) AND email_verified = 0"
+    ),
 }
 
 # 需要改类型/长度的老列：{表名: {列名: 新定义}}

@@ -337,6 +337,8 @@ def _create_user(
     user = User(
         username=username,
         password_hash=hash_password(password),
+        # 随机密码没人知道：标记为未设置，首次登录后引导补设
+        password_set=False,
         email=email,
         email_verified=bool(email and ident["emailVerified"]),
         display_name=(ident.get("name") or username)[:32],

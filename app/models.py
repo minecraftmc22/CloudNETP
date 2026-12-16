@@ -39,6 +39,9 @@ class User(Base):
     id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 第三方自动建号时密码是随机的、没人知道；置 0 后允许首次登录补设密码。
+    # 普通注册 / 补设完成后为 1。
+    password_set: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # 绑定邮箱：可用于登录、找回密码；未验证时只做「联系方式」用
     email: Mapped[str | None] = mapped_column(String(254), nullable=True, index=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

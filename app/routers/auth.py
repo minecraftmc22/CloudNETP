@@ -44,6 +44,7 @@ from ..schemas import (
     PasskeyLoginOptionsIn,
     PasskeyLoginVerifyIn,
     PasswordIn,
+    PasswordInitIn,
     PasswordOnlyIn,
     ProfileIn,
     RegisterIn,
@@ -1690,6 +1691,30 @@ def switch_trash(
     log_action(db, "trash_disable", user.id, None, request)
     db.commit()
     return {"settings": user_payload(db, user)["settings"]}
+
+
+@router.post("/me/password/init")
+def init_password(
+    payload: PasswordInitIn,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """第三方自动建号后的首次补设密码：只允许 password_set=0 的账号。"""
+    check_origin(request)
+    if bool(user.password_set):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "密码已经设置过了，请使用「修改密码」"
+        )
+    problem = password_problem(payload.password)
+    if problem:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
+    user.password_hash = hash_password(payload.password)
+    user.password_set = True
+    user.dav_ha1 = da.ha1(user.username, payload.password)
+    log_action(db, "password_init", user.id, {"via": "oauth_first_login"}, request)
+    db.commit()
+    return {"user": user_payload(db, user)}
 
 
 @router.put("/me/password")

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
   id            BIGINT       NOT NULL AUTO_INCREMENT,
   username      VARCHAR(32)  NOT NULL,
   password_hash VARCHAR(255) NOT NULL COMMENT 'scrypt$n$r$p$salt$hash',
+  password_set  TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '0 = 第三方自动建号，首次登录需补设密码',
   display_name  VARCHAR(32)  NULL COMMENT '昵称，空则回落到 username',
   bio           VARCHAR(200) NULL COMMENT '个人简介',
   avatar        VARCHAR(64)  NULL COMMENT '头像文件名，文件在 storage/avatars/',

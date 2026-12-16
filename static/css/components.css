@@ -530,6 +530,9 @@
 .dialog {
   position: relative;
   width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   border-radius: var(--radius-l);
   background: color-mix(
     in srgb,
@@ -579,6 +582,12 @@
 .dialog__body b {
   color: var(--text-1);
   font-weight: 600;
+}
+/* 密码弹窗把多个 field 塞在 dialog__body 里，补回纵向间距 */
+.password-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
 }
 
 /* 服务端签发的确认码：等宽字母、逐字间距拉开，方便照着抄 */

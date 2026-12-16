@@ -104,6 +104,12 @@ class PasswordIn(CamelModel):
     captcha: str = Field(default="", max_length=16)
 
 
+class PasswordInitIn(CamelModel):
+    """第三方自动建号后的首次补设密码：不需要旧密码。"""
+
+    password: str = Field(min_length=8, max_length=128)
+
+
 class TwoFactorIn(CamelModel):
     """开启/关闭两步验证：密码必填，另需邮箱验证码或图形验证码之一。"""
 

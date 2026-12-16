@@ -385,6 +385,22 @@ def run() -> None:
         f"{st} {me.get('username')} {me.get('email')}",
     )
     g_uid = me.get("id")
+    check("自动建号标记密码未设置", me.get("passwordSet") is False, str(me.get("passwordSet")))
+
+    # 第三方随机密码没人知道：首次登录补设一个，之后邮箱验证 / 找回密码才走得通
+    st, body, _ = user.post("/api/me/password/init", {"password": "OAuthPass123!"})
+    check("第三方账号可补设密码", st == 200, f"{st} {body}")
+    st, body, _ = user.get("/api/me")
+    me = body.get("user") or body
+    check("补设后 passwordSet=true", me.get("passwordSet") is True, str(me.get("passwordSet")))
+    st, body, _ = user.post("/api/me/password/init", {"password": "OAuthPass456!"})
+    check("已设置后拒绝再次初始化", st == 400, f"{st} {body}")
+
+    pw_login = Client()
+    st, body, _ = pw_login.post(
+        "/api/auth/login", {"username": "guser", "password": "OAuthPass123!"}
+    )
+    check("补设后能用密码登录", st == 200, f"{st} {body}")
 
     # 同一 subject 再登一次：还是同一个账号（state 是无状态签名，不做一次性）
     user2 = Client()

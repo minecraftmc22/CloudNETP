@@ -26,6 +26,7 @@ import { installState, promptInstall, registerPwa } from "./pwa.js";
 import { initLive2DMascot } from "./ui/live2d.js";
 import { applyMascotLock, bindMascotActions } from "./ui/mascot-actions.js";
 import { primeChatConfig, toggleMascotChat } from "./ui/mascot-chat.js";
+import { maybePromptInitialPassword } from "./ui/password-dialog.js";
 import { checkForUpdates } from "./ui/update.js";
 import { renderAppeal, rememberBanTicket, storedBanTicket } from "./views/appeal.js";
 import { banNoticeOpen, hideBanNotice, showBanNotice } from "./ui/ban.js";
@@ -617,10 +618,17 @@ function enterApp(user) {
   startNotifier();
   void autoCheckUpdates(user);
 
-  // 新用户（注册/第三方登录时被置为 tutorialDone=false）自动过一遍新手教程；
-  // 老用户是 null 不弹，想看走「设置 → 账号 → 新手教程」。
-  // 后台端口不弹：教程讲的全是网盘界面的东西，那里根本没有。
-  if (!ADMIN_EDITION && user.settings?.tutorialDone === false) {
+  // 第三方自动建号的账号还没有可用的登录密码：先引导补设，
+  // 否则「验证邮箱要密码、改密要旧密码」会变成死循环。
+  if (user.passwordSet === false) {
+    window.setTimeout(async () => {
+      await maybePromptInitialPassword(user);
+      if (!ADMIN_EDITION && user.settings?.tutorialDone === false) showTutorial();
+    }, 700);
+  } else if (!ADMIN_EDITION && user.settings?.tutorialDone === false) {
+    // 新用户（注册/第三方登录时被置为 tutorialDone=false）自动过一遍新手教程；
+    // 老用户是 null 不弹，想看走「设置 → 账号 → 新手教程」。
+    // 后台端口不弹：教程讲的全是网盘界面的东西，那里根本没有。
     window.setTimeout(() => showTutorial(), 600);
   }
 }

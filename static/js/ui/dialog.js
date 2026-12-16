@@ -127,7 +127,24 @@ function open(options) {
     const inputs = [...el.querySelectorAll("input, select, textarea")];
     const restoreFocus = document.activeElement;
 
-    const submit = () => {
+    const submit = async () => {
+      if (options.onSubmit) {
+        const okBtn = el.querySelector('[data-act="ok"]');
+        if (okBtn) okBtn.disabled = true;
+        try {
+          const result = await options.onSubmit(el);
+          if (result === false) {
+            if (okBtn) okBtn.disabled = false;
+            return;
+          }
+          closeDialog(result === undefined ? true : result);
+        } catch (err) {
+          // 自定义表单自己负责提示错误；异常时保持对话框打开
+          console.error(err);
+          if (okBtn) okBtn.disabled = false;
+        }
+        return;
+      }
       const values = {};
       let firstInvalid = null;
       for (const input of inputs) {
@@ -154,7 +171,7 @@ function open(options) {
       closeDialog(inputs.length ? values : true);
     };
 
-    el.querySelector('[data-act="ok"]').addEventListener("click", submit);
+    el.querySelector('[data-act="ok"]').addEventListener("click", () => void submit());
     el.querySelector('[data-act="cancel"]')?.addEventListener("click", () => closeDialog(false));
     el.querySelector(".dialog-backdrop").addEventListener("click", () => closeDialog(false));
 
@@ -163,7 +180,7 @@ function open(options) {
         // textarea 里回车是换行，不能当提交
         if (e.key === "Enter" && input.tagName !== "TEXTAREA") {
           e.preventDefault();
-          submit();
+          void submit();
         }
       });
       input.addEventListener("input", () => {
@@ -181,6 +198,7 @@ function open(options) {
     document.addEventListener("keydown", keyHandler);
 
     active = { el, resolve, keyHandler, restoreFocus };
+    options.onMount?.(el);
     window.requestAnimationFrame(() => (inputs[0] || el.querySelector('[data-act="ok"]')).focus());
   });
 }
@@ -208,6 +226,33 @@ export const Dialog = {
   /** 提示框 → Promise<void> */
   async alert({ title = "提示", message = "", confirmText = "好的", tone = "info" } = {}) {
     await open({ title, message, tone, confirmText, cancelText: "", showCancel: false, fields: [] });
+  },
+
+  /** 自定义 HTML 表单 → Promise<unknown>
+   *  onMount(el) 绑定自定义按钮；onSubmit(el) 返回 false 保持打开，
+   *  返回其它值则以该值关闭（默认 true）。
+   */
+  custom({
+    title = "",
+    html = "",
+    confirmText = "保存",
+    cancelText = "取消",
+    tone = "info",
+    showCancel = true,
+    onMount,
+    onSubmit,
+  } = {}) {
+    return open({
+      title,
+      message: html,
+      tone,
+      confirmText,
+      cancelText,
+      showCancel,
+      fields: [],
+      onMount,
+      onSubmit,
+    });
   },
 
   /** 多字段表单 → Promise<Record<string, string> | null> */

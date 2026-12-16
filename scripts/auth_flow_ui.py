@@ -58,6 +58,9 @@ def fake_deliver(to, scene, code):
         fh.write(json.dumps({"to": to, "scene": scene, "code": code}) + "\n")
 
 email_code.deliver = fake_deliver
+# 旧 dev.db 可能落后几个迁移：先把副本的列补齐再启动
+from app.db import ensure_schema, engine
+ensure_schema(engine)
 import app.main as m
 import uvicorn
 uvicorn.run(m.app, host="127.0.0.1", port=int(os.environ["SMOKE_PORT"]), log_level="warning")
@@ -96,7 +99,11 @@ def main() -> int:
     from playwright.sync_api import sync_playwright
 
     work = Path(tempfile.mkdtemp(prefix="cloudnetp-authflow-"))
-    shutil.copy(ROOT / "dev.db", work / "test.db")
+    # dev.db 可能停在旧 schema；优先用现役 fallback.db，并在 runner 里补列
+    src_db = ROOT / "storage" / "db" / "fallback.db"
+    if not src_db.is_file():
+        src_db = ROOT / "dev.db"
+    shutil.copy(src_db, work / "test.db")
     code_log = work / "codes.jsonl"
     port = free_port()
     base = f"http://localhost:{port}"

@@ -7,6 +7,7 @@ import { passwordProblem } from "../password.js";
 import { appVersion, store, siteOrigin } from "../store.js";
 import { Toast } from "../ui/toast.js";
 import { Dialog } from "../ui/dialog.js";
+import { openPasswordDialog } from "../ui/password-dialog.js";
 import { avatarMarkup } from "../ui/avatar.js";
 import { copyText } from "../ui/clipboard.js";
 import { sendCode } from "../ui/email-code.js";
@@ -808,9 +809,15 @@ export function renderSettings(root, { tab } = {}) {
             <div class="setting-row">
               <div class="setting-row__main">
                 <div class="setting-row__label">登录密码</div>
-                <div class="setting-row__desc">修改后其它设备上的登录状态会立即失效</div>
+                <div class="setting-row__desc">${
+                  user.passwordSet === false
+                    ? t("第三方登录创建的账号还没有登录密码，设置后才能验证邮箱或找回密码")
+                    : t("修改后其它设备上的登录状态会立即失效")
+                }</div>
               </div>
-              <button class="btn" type="button" data-act="password">修改密码</button>
+              <button class="btn" type="button" data-act="password-modal">${
+                user.passwordSet === false ? t("设置密码") : t("修改密码")
+              }</button>
             </div>
             <div class="setting-panel" data-password-panel hidden>
               <label class="field">
@@ -1354,6 +1361,13 @@ export function renderSettings(root, { tab } = {}) {
     } finally {
       btn.disabled = false;
     }
+  });
+
+  /* 登录密码：统一用弹窗；第三方自动建号先补设，已有密码则走修改 */
+  q('[data-act="password-modal"]')?.addEventListener("click", () => {
+    void openPasswordDialog({
+      mode: currentUser().passwordSet === false ? "init" : "change",
+    });
   });
 
   /* 两步验证开关 */

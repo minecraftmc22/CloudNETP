@@ -100,6 +100,8 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         "avatarUrl": f"/api/avatar/{user.avatar}" if user.avatar else None,
         "email": user.email or "",
         "emailVerified": bool(user.email_verified),
+        # 第三方自动建号的随机密码没人知道：前端据此引导补设
+        "passwordSet": bool(getattr(user, "password_set", True)),
         # 没绑邮箱时前端会在右上角提醒（可关闭）
         "needEmail": not bool(user.email),
         # 两步验证开关（第二因子清单由 /api/me/security 另行返回）
