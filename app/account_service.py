@@ -134,9 +134,11 @@ def purge_account(db: Session, user: User, *, drop_avatar_file: bool = True) -> 
     # 节点 / 分享 / 上传会话 / 设置 / 好友 / 通知 / 用户本身 + blob 引用归零
     result = admin_service.purge_user(db, user)
 
-    # 行都删完了再动磁盘：外键与 ref_count 都已经落定，删文件不会让事务回滚
+    # 行都删完了再动磁盘：外键与 ref_count 都已经落定，删文件不会让事务回滚。
+    # 表情文件可能还被群聊 / 私聊里的历史表情消息引用，交给 drop_sticker_file
+    # 自己按引用判断，别把别人聊天记录里的表情删成 404。
     for name in dict.fromkeys(sticker_files):
-        chat_service.drop_sticker_file(name)
+        chat_service.drop_sticker_file(name, db)
     if drop_avatar_file:
         profile_service.drop_avatar(avatar)
         if saved_avatar and saved_avatar != avatar:

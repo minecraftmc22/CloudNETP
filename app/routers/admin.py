@@ -416,6 +416,9 @@ def reset_password(
         )
     temp = _temp_password()
     target.password_hash = hash_password(temp)
+    # 管理员重置密码同样算「已经设置过密码」：否则 password_set=0 的第三方账号
+    # 被重置后还能走免旧密码的 init 接口再改一次密码，重置等于白做。
+    target.password_set = True
     target.dav_ha1 = da.ha1(target.username, temp)  # WebDAV 用 Digest，得同步
     target.token_version += 1  # 踢掉该用户所有已登录设备
     session_service.revoke_all(db, target.id)  # 设备列表同步成事实

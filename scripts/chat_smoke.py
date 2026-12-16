@@ -609,7 +609,16 @@ def main() -> None:
     code, data = call(f"/api/chat/stickers/{sticker.get('id')}", ta, "DELETE")
     check(code == 200, f"能删表情（{code}）")
     code, raw = fetch_bytes(f"/api/chat/media/{sticker_file}", ta)
-    check(code == 404, "删掉的表情文件也没了（用旧名取不到）")
+    check(code == 200, "已被消息引用的表情文件不删（群里发过的不裂图）")
+
+    # 没发过消息的表情，删掉后磁盘文件也要清掉
+    code, data = call_raw("/api/chat/stickers?name=lonely", ta, png_bytes(44, 44, (7, 8, 9)), method="POST")
+    lonely = data.get("sticker") or {}
+    lonely_file = str(lonely.get("url") or "").rsplit("/", 1)[-1]
+    code, data = call(f"/api/chat/stickers/{lonely.get('id')}", ta, "DELETE")
+    check(code == 200, f"删掉没发过的表情（{code}）")
+    code, raw = fetch_bytes(f"/api/chat/media/{lonely_file}", ta)
+    check(code == 404, "没用过的表情删完文件就没了")
 
     # ---- 表情的哈希检查：重复去重 + 封禁拦截 ----
     # 归一化后的字节算 sha256：同一张图再传一次应返回 created=False，不占新文件名
@@ -657,6 +666,14 @@ def main() -> None:
                       {"kind": "sticker", "payload": {"stickerId": first.get("id")}})
     check(code == 201, f"先发一张表情到会话（{code}）")
     recv_msg_id = (data.get("message") or {}).get("id")
+    first_payload_name = ((data.get("message") or {}).get("payload") or {}).get("name", "")
+
+    # 表情文件与消息共享：删掉自己的这张表情，聊天里已经发出去的消息不能跟着裂图
+    code, data = call(f"/api/chat/stickers/{first.get('id')}", ta, "DELETE")
+    check(code == 200, f"删掉已经发过消息的表情（{code}）")
+    code, raw = fetch_bytes(f"/api/chat/media/{first_payload_name}", tb)
+    check(code == 200, f"消息里发过的表情仍能取到（{code}）")
+
     tdb = db_failover.current_sessionmaker()()
     try:
         normalized = _cs._normalize_image(same, max_side=_cs.STICKER_MAX_SIDE, keep_alpha=True, quality=90)

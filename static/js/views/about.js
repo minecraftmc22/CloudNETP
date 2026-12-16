@@ -150,6 +150,18 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.71",
+    title: "安全与一致性修复：直传配额 / 改密标记 / 表情文件 / i18n",
+    items: [
+      "直传并发配额预留的旧值问题：upload_reserve 锁用户行时加 populate_existing，避免 SQLAlchemy identity map 里请求开始时的旧 used_bytes 蒙住眼睛；4 轮 8 并发 4000B 直传只成功 1 个，不再出现 2 个文件落库、used_bytes 超配额",
+      "改密 / 忘记密码重置 / 管理员重置 / 第三方补设都置回 password_set=True，并在 init 成功时递增 token_version、吊销旧会话；「免旧密码的补设入口」不会在重置后继续开放",
+      "删表情 / 注销账号时先看聊天消息是否还引用这个表情文件，被引用就不删：群里已经发过的表情不再裂图",
+      "英文翻译补齐：补 9 条缺译（正在准备快传… / 正在打开主页… / 由 CloudNETP 提供 / 设置登录密码 / 验证邮箱等）与常见后端错误详情的英文译文",
+      "英文译文里的角色名统一为 Yunai（原来有 18 处还留着「云奈」，同一页面两种写法）",
+      "api.js 的 errorText() 对后端返回的中文 detail 也过 t() 翻译，后台报错在英文界面不再原样弹中文",
+    ],
+  },
+  {
     version: "0.6.70",
     title: "表情包哈希检查：去重与被封禁内容拦截",
     items: [

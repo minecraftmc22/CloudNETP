@@ -202,6 +202,9 @@ def main() -> None:
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
             page.wait_for_selector(".admin-nav", timeout=15000)
             page.click('[data-tab="settings"]')
+            # 设置页后来分成「站点 / 功能 / 系统」三组，数据库卡在「系统」组里
+            page.wait_for_selector('.admin-subtab[data-settings-section="system"]', timeout=15000)
+            page.click('.admin-subtab[data-settings-section="system"]')
             page.wait_for_selector('[data-card="db"]', timeout=15000)
             page.wait_for_timeout(800)
             page.screenshot(path=str(OUT / "i18n_admin_settings.png"), full_page=True)

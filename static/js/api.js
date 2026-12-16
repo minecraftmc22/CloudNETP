@@ -54,19 +54,23 @@ async function request(path, { method = "GET", body, headers = {}, raw = false }
   return data;
 }
 
-/** 把后端各种形态的 detail 统一成可读文案（422 校验错误是数组） */
+/** 把后端各种形态的 detail 统一成可读文案（422 校验错误是数组）
+ *
+ * 后端的报错文案都是中文原文：字典里有就换成英文、没有就原样返回。
+ * 这样新加的后端报错不用改后端代码也能被翻，翻不到的仍可读。
+ */
 function errorText(data, status) {
   const detail = data?.detail;
-  if (typeof detail === "string" && detail) return detail;
+  if (typeof detail === "string" && detail) return t(detail);
   if (Array.isArray(detail)) {
     const parts = detail
       .map((item) => (typeof item === "string" ? item : item?.msg || item?.loc?.join(".") || ""))
       .filter(Boolean);
-    if (parts.length) return t("参数有误：{parts}", { parts: parts.join(t("；")) });
+    if (parts.length) return t("参数有误：{parts}", { parts: parts.map((part) => t(part)).join(t("；")) });
   }
   if (detail && typeof detail === "object") {
     // 结构化 detail（例如封禁信息）里带 message，优先用它，别把 JSON 甩给用户
-    if (typeof detail.message === "string" && detail.message) return detail.message;
+    if (typeof detail.message === "string" && detail.message) return t(detail.message);
     return JSON.stringify(detail);
   }
   return t("请求失败（{status}）", { status });

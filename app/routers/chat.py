@@ -630,7 +630,8 @@ def delete_sticker(sticker_id: int, request: Request, db: DbSession, user: Curre
     check_origin(request)
     file = cs.delete_sticker(db, user, sticker_id)
     db.commit()
-    cs.drop_sticker_file(file)
+    # 消息里还引用着这张表情就先不删文件，否则群里发过的表情会一起裂图
+    cs.drop_sticker_file(file, db)
     return {"ok": True, "limit": cs.sticker_max(db)}
 
 

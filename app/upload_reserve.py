@@ -69,8 +69,15 @@ def reserve(
     with _lock:
         # MySQL 下锁住用户行，让两个进程的「查配额 + 插入」串行；SQLite 会忽略
         # FOR UPDATE，但同进程还有 _lock，且 SQLite 写事务本身就是串行的。
+        #
+        # 必须 populate_existing=True：当前会话刚通过 get_current_user 把 User 装进
+        # identity map，with_for_update() 默认「不覆盖已加载对象」，拿回来的是请求
+        # 开始时那条旧 used_bytes —— 另一个连接刚写入的用量看不见，配额校验形同虚设。
         row = db.execute(
-            select(User).where(User.id == user.id).with_for_update()
+            select(User)
+            .where(User.id == user.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         ).scalar_one_or_none()
         if row is None:
             return None

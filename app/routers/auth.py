@@ -1146,6 +1146,9 @@ def reset_password(
 
     user.password_hash = hash_password(payload.password)
     user.dav_ha1 = da.ha1(user.username, payload.password)
+    # 重置密码也是「设置了密码」：不置回 True，password_set=0 的账号会在重置之后
+    # 仍然能调 POST /api/me/password/init 免旧密码/免验证码/免邮箱码改密码。
+    user.password_set = True
     user.token_version += 1  # 旧会话全部失效
     session_service.revoke_all(db, user.id)
     log_action(db, "password_reset", user.id, None, request)
@@ -1697,6 +1700,7 @@ def switch_trash(
 def init_password(
     payload: PasswordInitIn,
     request: Request,
+    response: Response,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -1712,8 +1716,13 @@ def init_password(
     user.password_hash = hash_password(payload.password)
     user.password_set = True
     user.dav_ha1 = da.ha1(user.username, payload.password)
+    # init 是「免旧密码、免验证码」改密码的入口，必须和普通改密一样把旧会话踢掉：
+    # 否则别人拿着补设前泄露的旧会话还能继续用。
+    user.token_version += 1
+    session_service.revoke_all(db, user.id)
     log_action(db, "password_init", user.id, {"via": "oauth_first_login"}, request)
     db.commit()
+    _set_session(db, response, user, request)
     return {"user": user_payload(db, user)}
 
 
@@ -1754,6 +1763,9 @@ def change_password(
 
     user.password_hash = hash_password(payload.new_password)
     user.dav_ha1 = da.ha1(user.username, payload.new_password)
+    # 改密即视为已经设置过密码：第三方建号走「补设密码」入口改完这一条，
+    # 之后不能再拿 password_set=0 反复走免旧密码的 init（包一层保险）。
+    user.password_set = True
     user.token_version += 1  # 踢掉其它设备
     session_service.revoke_all(db, user.id)
     log_action(db, "change_password", user.id, {"via": "email" if email_ok else "captcha"}, request)

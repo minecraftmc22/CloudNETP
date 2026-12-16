@@ -1737,6 +1737,29 @@ def add_sticker_from_message(db: Session, me: User, message_id: int) -> tuple[St
     return _store_sticker(db, me, data, label)
 
 
+def sticker_in_use(db: Session, file: str | None) -> bool:
+    """该表情文件是否还被聊天里的表情消息引用。
+
+    失败/撤回消息的 payload 会被清空，所以只看未撤回且 kind=sticker 的 payload。
+    文件名是随机 16 位十六进制，直接按子串查（不用 JSON 函数，SQLite/MySQL 都稳）。
+    """
+    if not file or not MEDIA_RE.fullmatch(file):
+        return False
+    return (
+        db.scalar(
+            select(ChatMessage.id)
+            .where(
+                ChatMessage.kind == "sticker",
+                ChatMessage.recalled_at.is_(None),
+                ChatMessage.payload.is_not(None),
+                ChatMessage.payload.contains(file),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def delete_sticker(db: Session, me: User, sticker_id: int) -> str | None:
     row = db.get(Sticker, int(sticker_id))
     if not row or row.user_id != me.id:
@@ -1747,8 +1770,11 @@ def delete_sticker(db: Session, me: User, sticker_id: int) -> str | None:
     return file
 
 
-def drop_sticker_file(file: str | None) -> None:
+def drop_sticker_file(file: str | None, db: Session | None = None) -> None:
+    """删掉表情磁盘文件；给了 db 时先看有没有聊天消息还在用，别把群聊表情删裂图。"""
     if not file or not MEDIA_RE.fullmatch(file):
+        return
+    if db is not None and sticker_in_use(db, file):
         return
     (settings.chat_dir / file).unlink(missing_ok=True)
 

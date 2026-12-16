@@ -439,6 +439,107 @@ check("表情文件已从磁盘删除", not sticker_path.exists(), str(sticker_p
 check("壁纸文件已从磁盘删除", not bg_path.exists(), str(bg_path))
 check("blob 磁盘文件也删了", not st.blob_path(ATT_SHA).exists())
 
+print("== 删表情不裂图（消息还在引用就保留文件） ==")
+from app import chat_service as cs  # noqa: E402
+from app.models import ChatConversation, ChatMember, ChatMessage, Sticker  # noqa: E402
+
+with SessionLocal() as db:
+    owner = make_user(db, "stkowner")
+    friend = make_user(db, "stkfriend")
+    db.commit()
+    owner_id, friend_id = owner.id, friend.id
+    conv = ChatConversation(
+        kind="direct", title="", owner_id=owner_id,
+        direct_key=f"{min(owner_id, friend_id)}-{max(owner_id, friend_id)}",
+        created_at=utcnow(), updated_at=utcnow(),
+    )
+    db.add(conv)
+    db.flush()
+    db.add(ChatMember(conversation_id=conv.id, user_id=owner_id, joined_at=utcnow()))
+    db.add(ChatMember(conversation_id=conv.id, user_id=friend_id, joined_at=utcnow()))
+    sticker_file = f"stk-{0xABCDEF0123456789:016x}.webp"
+    st_row = Sticker(user_id=owner_id, name="猫猫", file=sticker_file, size=6, created_at=utcnow())
+    db.add(st_row)
+    db.flush()
+    path = settings.chat_dir / sticker_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"stkimg")
+    db.add(
+        ChatMessage(
+            conversation_id=conv.id,
+            sender_id=owner_id,
+            kind="sticker",
+            body="",
+            payload='{"name":"%s","stickerId":%d}' % (sticker_file, st_row.id),
+            created_at=utcnow(),
+        )
+    )
+    db.commit()
+    sticker_id = st_row.id
+
+with SessionLocal() as db:
+    row = db.get(Sticker, sticker_id)
+    out = cs.delete_sticker(db, db.get(User, owner_id), sticker_id)
+    db.commit()
+    check("删表情记录成功", row is not None and out == sticker_file, out)
+    cs.drop_sticker_file(out, db)
+    check("被消息引用的表情文件不删", path.exists())
+
+with SessionLocal() as db:
+    # 把消息撤回（引用清空）后再删同文件（用一张新的表情模拟）
+    orphan_file = f"stk-{0x1111111111111111:016x}.webp"
+    opath = settings.chat_dir / orphan_file
+    opath.write_bytes(b"orphan")
+    cs.drop_sticker_file(orphan_file, db)
+    check("没被引用的表情文件照常删掉", not opath.exists())
+
+print("== password_set：改密/重置/管理员重置后不再开放 init ==")
+from app.routers import admin as admin_router  # noqa: E402
+from app.schemas import PasswordInitIn, ResetPasswordIn  # noqa: E402
+from app.security import sign_reset  # noqa: E402
+
+with SessionLocal() as db:
+    oauth_user = make_user(db, "pwoauth")
+    oauth_user.password_set = False
+    oauth_user.status = getattr(oauth_user, "status", None)  # no-op，保持对象有效
+    db.commit()
+    oauth_id = oauth_user.id
+
+# a) 忘记密码重置 → password_set=True，init 被拒
+with SessionLocal() as db:
+    u = db.get(User, oauth_id)
+    token = sign_reset(u.id, u.password_hash)
+    auth_router.reset_password(ResetPasswordIn(token=token, password="ResetPass123!"), req(), db)
+    db.commit()
+with SessionLocal() as db:
+    u = db.get(User, oauth_id)
+    check("重置后 password_set=True", u.password_set is True)
+    try:
+        auth_router.init_password(PasswordInitIn(password="HackPass123!"), req(), Response(), u, db)
+        check("重置后 init 被拒", False)
+    except HTTPException as exc:
+        check("重置后 init 被拒", exc.status_code == 400 and "已经设置过" in str(exc.detail), str(exc.detail))
+
+# b) 管理员重置 → password_set=True
+with SessionLocal() as db:
+    target = make_user(db, "pwadminreset")
+    target.password_set = False
+    boss = make_user(db, "pwboss", role=1, is_super=True)
+    db.commit()
+    target_id = target.id
+    boss_id = boss.id
+with SessionLocal() as db:
+    admin_router.reset_password(target_id, req(), db, db.get(User, boss_id))
+    db.commit()
+with SessionLocal() as db:
+    u = db.get(User, target_id)
+    check("管理员重置后 password_set=True", u.password_set is True)
+    try:
+        auth_router.init_password(PasswordInitIn(password="HackPass123!"), req(), Response(), u, db)
+        check("管理员重置后 init 被拒", False)
+    except HTTPException as exc:
+        check("管理员重置后 init 被拒", exc.status_code == 400, str(exc.detail))
+
 print()
 print(f"通过 {PASS} / {PASS + FAIL}")
 sys.exit(1 if FAIL else 0)
