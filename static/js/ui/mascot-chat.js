@@ -1127,8 +1127,14 @@ async function copyShareLink(card) {
   }
 }
 
-/** 工具结果卡片：定位 / 下载 / 分享；auto 字段用于单条命中时直接执行 */
-function renderCards(target, cards) {
+/** 工具结果卡片：定位 / 下载 / 分享。
+ *
+ * ``auto`` 由服务端在单结果时给出（locate_item / download_item）。这里只把它
+ * 收集到 autoActions 交给本轮结束后的统一处理——不能边收边跳：模型常常先用
+ * locate 确认路径、紧接着再 move/delete，中途跳转 + 关闭面板会把仍在进行的
+ * SSE 流直接中断（用户看到的就是「页面莫名刷新 / 已停止，没收到回复」）。
+ */
+function renderCards(target, cards, autoActions) {
   const box = target?.cards;
   if (!box || !Array.isArray(cards) || !cards.length) return;
   box.hidden = false;
@@ -1178,10 +1184,35 @@ function renderCards(target, cards) {
     row.querySelector("[data-card-locate]")?.addEventListener("click", () => goToFilesNode(card));
     row.querySelector("[data-card-download]")?.addEventListener("click", () => downloadNode(card));
     box.appendChild(row);
-    if (card.auto === "locate") goToFilesNode(card);
-    else if (card.auto === "download") downloadNode(card);
+    if (Array.isArray(autoActions) && card.auto) {
+      autoActions.push({ kind: card.auto, card });
+    }
   }
   scrollFeed();
+}
+
+/** 本轮结束后才执行自动动作（定位 / 下载）。
+ *
+ * ``allow=false``（本轮发生过文件写操作、或流被中断/出错）时一个都不执行：
+ * 用户只是让云奈移动 / 删除文件，不应该被强制跳去源文件夹或触发下载；
+ * 卡片仍在对话里，需要时手动点「打开 / 下载」即可。
+ */
+function runAutoActions(autoActions, allow) {
+  if (!allow || !Array.isArray(autoActions) || !autoActions.length) return;
+  const seen = new Set();
+  for (const entry of autoActions) {
+    if (!entry || !entry.card) continue;
+    if (entry.kind === "download") {
+      const id = entry.card.nodeId || "";
+      if (!id || seen.has(`download:${id}`)) continue;
+      seen.add(`download:${id}`);
+      downloadNode(entry.card);
+    }
+  }
+  // 定位只执行最后一个：多次定位时停在最终指向的那个文件夹
+  const locates = autoActions.filter((entry) => entry.kind === "locate" && entry.card);
+  const last = locates[locates.length - 1];
+  if (last) goToFilesNode(last.card);
 }
 
 function appendNotice(text, tone = "info") {
@@ -1443,6 +1474,11 @@ async function streamReply(item) {
   let thinking = "";
   let serverError = "";
   let stopped = false;
+  // 卡片的自动定位 / 自动下载不边收边执行：等本轮 SSE 全部结束再统一处理，
+  // 并且本轮只要发生过文件改动（比如先 locate 确认路径再 move），就只展示卡片、
+  // 不自动跳转——否则中途跳走会打断仍在进行的工具调用，用户看到的是「莫名刷新 / 已停止」。
+  const autoActions = [];
+  let mutated = false;
 
   try {
     const res = await fetch("/api/ai/chat", {
@@ -1483,11 +1519,12 @@ async function streamReply(item) {
         if (data.status === "done" && data.settings) applyToolSettings(data.settings);
         // 定位 / 下载 / 分享结果：在对话里出卡片，可点按钮跳转或下载
         if (data.status === "done" && Array.isArray(data.cards) && data.cards.length) {
-          renderCards(target, data.cards);
+          renderCards(target, data.cards, autoActions);
         }
         // 工具动了文件（建/写/改名/移动/复制/删除/取件保存）：让「我的文件」自动刷新，
         // 不用用户手动点刷新才看到结果。纯主题色 / 只生成取件码的工具不算。
         if (data.status === "done" && isFileMutation(data.name)) {
+          mutated = true;
           window.dispatchEvent(new CustomEvent("files:changed", { detail: { tool: data.name } }));
         }
         scrollFeed();
@@ -1560,6 +1597,8 @@ async function streamReply(item) {
     scrollFeed();
     // 一轮落定（成功 / 失败 / 停止都算）：把这段对话整存进历史记录
     persistSchedule();
+    // 自动定位 / 自动下载只在「本轮干净结束、且没动过文件」时执行
+    runAutoActions(autoActions, !failed && !stopped && !mutated);
   }
 }
 

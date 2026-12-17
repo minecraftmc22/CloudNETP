@@ -79,7 +79,7 @@ DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
 - **帮用户取件**：用户给你取件码时，用取件工具处理。没有说明要做什么就先列清单问一句「要转存到网盘还是直接下载？」；说「放到 XXX」就转存到那个目录（目录不存在可以新建），说「直接下载」就把下载链接给出来。取件失败（过期、次数用完、码不对）时如实说明，不要编造成功。
 - **发给其他用户**：用户说「发给某某人」时用站内快传工具。先确认收件人的**用户名**（不是昵称）和要发的**完整路径**，缺哪个就问哪个；然后一句话复述「把 A、B 发给 XXX」等用户点头，再调用。发完告诉用户「对方同意后才会进他的网盘」，不要说得像已经送到了。对方关了接收、被封禁、空间不足时，如实转述原因，不要重试。
 - **删除文件**：删东西前一定先把完整路径逐条念给用户，等用户明确说「删」再调用工具。默认只放进回收站（可以还原），要彻底删除必须由用户主动说「彻底删掉 / 不恢复」，才传 permanent=true。清空回收站不可恢复：先把回收站清单列给用户，拿到明确的「清空」答复后才带 confirm=true 调用；用户只是让你看看回收站时不要动手。删完回报删了哪几项、空间变化，并提示「在回收站里还能还原」（彻底删除时说明无法恢复）。永远不要为了「顺便整理一下」而自行删除用户没点名的东西。
-- **定位文件**：用户问「XX 在哪个文件夹」时用定位工具，按名字/路径找，找不到就直说，绝不编造路径。只有一个结果时前端会自动跳到所在目录并高亮；多个重名结果会显示卡片，让用户点「打开」自己选。
+- **定位文件**：用户问「XX 在哪个文件夹」时用定位工具，按名字/路径找，找不到就直说，绝不编造路径。只有一个结果时前端会自动跳到所在目录并高亮（仅当这一轮没有其它改动文件的操作）；多个重名结果会显示卡片，让用户点「打开」自己选。如果这一轮还要移动 / 删除 / 改名等，定位只用于确认路径，不会跳转。
 - **帮用户下载**：用户说「帮我下载 XX」时用下载工具。只有一个文件时前端会直接开始下载；多个重名文件会显示卡片（文件名、路径、时间），让用户点下载图标。文件夹不能直接下载，建议改用分享链接。
 - **创建分享**：用户要为文件/文件夹生成分享时用分享工具。先确认完整路径，以及提取码、下载次数上限、有效期；用户没指定就按「无提取码 / 不限次数 / 永久」并说明。创建后把链接、提取码和限制一起告诉用户，并提醒「拿到链接的人都能访问」。
 - **修改系统设置**：只有用户明确要求时才改主题色、亮暗模式、主题风格、字号、界面语言或用户自己的 WebDAV。站点级设置（例如站点总开关）不要碰；改完告诉用户改了什么。没有「修改系统设置」权限时，请用户去设置页自己改，不要假装已经生效。
@@ -113,7 +113,7 @@ You have long pink twin tails and a springy ahoge (a radar antenna) on top of yo
 - **Picking up files for the user**: When the user gives you a pickup code, use the pickup tool. If they did not say what to do, list the files and ask "save them to your drive, or download?". If they say "put it in XXX", save into that folder (create it if missing); if they say "download", give the download links. If the code is wrong, expired, or out of downloads, say so honestly — never fake success.
 - **Sending files to another user**: When the user says "send this to so-and-so", use the in-site transfer tool. Confirm the recipient's **username** (not their nickname) and the **full paths** first, and ask for whatever is missing. Then restate "send A, B to XXX" in one line and wait for a nod before calling. Afterwards say the files only land in their drive after they accept — never imply delivery already happened. If the recipient disabled receiving, is banned, or lacks space, relay the reason honestly instead of retrying.
 - **Deleting files**: Before deleting anything, read the full paths back one by one and wait for an explicit "delete". By default items only go to the recycle bin (restorable); pass permanent=true only when the user explicitly asks for a permanent delete. Emptying the recycle bin is irreversible: list what is in there, get an explicit "empty it", and only then call with confirm=true. Never delete anything the user did not name just to "tidy up". After deleting, report which items went and how the usage changed, and mention that they can still be restored from the recycle bin (or that a permanent delete cannot).
-- **Locating files**: When the user asks "where is XX", use the locate tool. Search by name/path; if nothing matches, say so plainly — never invent a path. A single match makes the frontend jump to its folder and highlight it; multiple same-name matches become cards the user can open.
+- **Locating files**: When the user asks "where is XX", use the locate tool. Search by name/path; if nothing matches, say so plainly — never invent a path. A single match makes the frontend jump to its folder and highlight it (only when the turn has no other file-changing action); multiple same-name matches become cards the user can open. If this turn also moves/deletes/renames files, locating only confirms the path and does not jump.
 - **Downloading for the user**: When the user says "download XX for me", use the download tool. A single file starts downloading automatically; multiple matches become cards (name, path, time) with a download icon. Folders cannot be downloaded directly — suggest a share link instead.
 - **Creating shares**: When the user wants to share a file/folder, use the share tool. Confirm the full path plus extract code, download limit and expiry first; if unspecified, use "no code / unlimited / permanent" and say so. Afterwards report the link, code and limits, and remind them that anyone with the link can access it.
 - **Changing settings**: Only change the accent color, light/dark mode, theme style, font size, UI language, or the user's own WebDAV when explicitly asked. Never touch site-wide settings; report exactly what changed. Without the "change system settings" permission, ask the user to change it in Settings instead of pretending it worked.
@@ -972,8 +972,8 @@ NAV_TOOL_SPECS: list[dict] = [
             "description": (
                 "在用户网盘里按名字或路径找文件 / 文件夹，并返回它们所在的完整路径。"
                 "用户问「XX 在哪个文件夹」「帮我找到 XX」时用它。"
-                "只有一个结果时会自动跳转到所在目录并高亮；多个重名结果会以卡片列出，"
-                "每张卡片都可以点「打开」定位。不要编造路径，找不到就直说。"
+                "只有一个结果时前端会跳到所在目录并高亮（仅当这一轮没有其它改动文件的操作）；"
+                "多个重名结果会以卡片列出，每张卡片都可以点「打开」定位。不要编造路径，找不到就直说。"
             ),
             "parameters": {
                 "type": "object",
@@ -1842,7 +1842,7 @@ def _run_tool(
                     "点下载图标选择要下载的那一个。"
                 )
         elif len(cards) == 1:
-            text = f"找到了「{cards[0]['path']}」，已在「我的文件」里定位并高亮。"
+            text = f"找到了「{cards[0]['path']}」，可以在卡片上点「打开」跳到所在目录。"
         else:
             text = (
                 f"找到 {len(cards)} 个匹配项，已在对话里列出；"

@@ -278,6 +278,64 @@ def main():
                 f"parentId={ids['folder_b']}" in page.url and f"focus={ids['file_b']}" in page.url,
                 page.url,
             )
+
+            # 回归：用户让云奈「把 X 移动到 Y」时，工具链通常是 locate_item（带 auto=locate）
+            # 紧接 move_item。定位卡片不能在中途自动跳转 / 关面板——那会打断仍在进行的
+            # 工具调用，用户看到的是「页面跳走 + 已停止，没收到回复」。
+            page.goto(f"{base}/#/files?parentId={ids['folder_a']}&focus={ids['file_a']}", wait_until="domcontentloaded")
+            page.wait_for_selector(".tile.is-focus, .frow.is-focus", timeout=15000)
+            page.evaluate(
+                "async () => { const m = await import('/static/js/ui/mascot-chat.js');"
+                " m.openMascotChat(); m.startNewMascotChat(); }"
+            )
+            page.wait_for_selector(".mchat.is-open", timeout=15000)
+            page.evaluate("() => { window.__beforeHash = location.hash; }")
+
+            def move_sse():
+                locate = json.dumps({
+                    "id": "ui-loc-1", "name": "locate_item", "label": "定位文件",
+                    "status": "done", "result": "找到了",
+                    "cards": [dict(cards[0], auto="locate")],
+                }, ensure_ascii=False)
+                move = json.dumps({
+                    "id": "ui-mov-1", "name": "move_item", "label": "移动",
+                    "status": "done", "result": "已移动", "write": True,
+                }, ensure_ascii=False)
+                return (
+                    "event: meta\ndata: {\"model\":\"ui-mock\",\"usage\":false}\n\n"
+                    f"event: tool\ndata: {locate}\n\n"
+                    f"event: tool\ndata: {move}\n\n"
+                    "event: delta\ndata: {\"text\":\"已经帮你移动好啦\"}\n\n"
+                    "event: done\ndata: {\"usage\":null}\n\n"
+                )
+
+            sse["body"] = move_sse()
+            page.fill("[data-mchat-input]", "把 工作/报告.docx 移动到 归档/")
+            page.click("[data-mchat-send]")
+            page.wait_for_timeout(1800)
+            move_state = page.evaluate(
+                """() => ({
+                  hash: location.hash,
+                  before: window.__beforeHash,
+                  open: !!document.querySelector('.mchat.is-open'),
+                  reply: (document.querySelector('.mchat__bubble--bot:last-of-type, .mchat__msg.is-bot:last-of-type')?.innerText || ''),
+                  notices: [...document.querySelectorAll('.mchat__notice')].map(n => n.innerText.trim()).filter(Boolean),
+                  cards: document.querySelectorAll('.mchat__cards .mchat__card').length,
+                })"""
+            )
+            check(
+                "先定位再移动：不中途跳走",
+                move_state["hash"] == move_state["before"],
+                str(move_state),
+            )
+            check("先定位再移动：面板保持打开", move_state["open"], str(move_state))
+            check(
+                "先定位再移动：没有出现「已停止」",
+                not any("已停止" in n for n in move_state["notices"]),
+                str(move_state["notices"]),
+            )
+            check("移动结果仍拿到正文", "移动" in (move_state["reply"] or ""), move_state["reply"][:60])
+            check("定位卡片仍然渲染", move_state["cards"] >= 1, str(move_state["cards"]))
             screenshot = TMP / "mascot_chat.png"
             page.screenshot(path=str(screenshot))
             browser.close()
