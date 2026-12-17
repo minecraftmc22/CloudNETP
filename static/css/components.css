@@ -599,6 +599,40 @@
 .delete-account-dialog .danger-list {
   margin: 0;
 }
+/* 后台「修改用户资料」弹窗：头像区 + 表单纵向排布 */
+.admin-profile-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.admin-profile-avatar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.admin-profile-avatar .profile__avatar {
+  width: 64px;
+  height: 64px;
+  box-shadow: var(--shadow-1);
+}
+.admin-profile-avatar .profile__avatar-inner {
+  font-size: calc(24px * var(--font-scale));
+}
+.admin-profile-avatar__ops {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.admin-profile-avatar__ops .field__hint {
+  margin: 0;
+}
+.admin-profile-avatar .profile__avatar:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  transform: none;
+}
 
 /* 服务端签发的确认码：等宽字母、逐字间距拉开，方便照着抄 */
 .code-display {

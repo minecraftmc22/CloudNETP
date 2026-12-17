@@ -78,6 +78,10 @@ ACTIONS: dict[str, dict[str, str]] = {
     "dav_activate": {"label": "启用 WebDAV", "tone": "success", "group": "WebDAV"},
     # ---- 管理后台 ----
     "admin_user_quota": {"label": "调整配额", "tone": "warn", "group": "管理"},
+    "admin_user_profile": {"label": "修改用户资料", "tone": "info", "group": "管理"},
+    "admin_user_profile_ban": {"label": "封禁头像 / 昵称", "tone": "warn", "group": "管理"},
+    "admin_user_avatar_update": {"label": "更换用户头像", "tone": "info", "group": "管理"},
+    "admin_user_avatar_remove": {"label": "移除用户头像", "tone": "info", "group": "管理"},
     "admin_user_ban": {"label": "封禁用户", "tone": "danger", "group": "管理"},
     "admin_user_unban": {"label": "解封用户", "tone": "success", "group": "管理"},
     "admin_user_role": {"label": "变更角色", "tone": "warn", "group": "管理"},

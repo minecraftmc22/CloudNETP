@@ -218,6 +218,12 @@ def main() -> int:
                 "[A] 超管能看到用户名字段",
                 page.locator('input[name="username"]').count() == 1,
             )
+            check(
+                "[A] 资料弹窗有头像区与上传入口",
+                page.locator("[data-ap-avatar-pick]").count() >= 1
+                and page.locator("[data-ap-avatar-input]").count() == 1,
+                str(page.locator("[data-ap-avatar-pick]").count()),
+            )
             page.fill('input[name="displayName"]', NEW_NAME)
             page.fill('input[name="email"]', "ui-new@example.test")
             page.fill('textarea[name="bio"]', "新简介")
@@ -232,6 +238,46 @@ def main() -> int:
                 status == 200 and item.get("displayName") == NEW_NAME and item.get("email") == "ui-new@example.test",
                 f"{item.get('displayName')} {item.get('email')}",
             )
+
+            # 后台替用户改头像：弹窗里选图上传 → 列表头像 URL 变化 → 移除后恢复首字
+            row.locator("[data-menu]").click()
+            page.get_by_text("修改用户资料", exact=True).click()
+            page.wait_for_selector("[data-ap-avatar-pick]", timeout=8000)
+            page.set_input_files(
+                "[data-ap-avatar-input]",
+                str(ROOT / "static" / "assets" / "brand-avatar-256.png"),
+            )
+            page.wait_for_timeout(1400)
+            avatar_img = row.locator(".admin-avatar img.avatar-img")
+            check(
+                "[B] 上传后列表显示真实头像",
+                avatar_img.count() == 1,
+                avatar_img.get_attribute("src") if avatar_img.count() else "none",
+            )
+            new_src = avatar_img.get_attribute("src") or ""
+            check(
+                "[B] 头像 URL 指向规格化后的文件",
+                new_src.startswith("/api/avatar/") and new_src.endswith(".webp") and new_src != "/api/avatar/ui-avatar.webp",
+                new_src,
+            )
+            status, body = api(base, "GET", f"/api/admin/users?query={TARGET}", cookie)
+            item = next((u for u in (body.get("items") or []) if u.get("id") == target_id), {})
+            check("[B] 接口回传新头像地址", item.get("avatarUrl") == new_src, f"{item.get('avatarUrl')}")
+
+            page.locator("[data-ap-avatar-clear]").click()
+            page.wait_for_timeout(200)
+            check(
+                "[B] 移除头像要按两下（第一下只变成确认移除）",
+                page.locator("[data-ap-avatar-clear]").inner_text().strip() == "确认移除",
+                page.locator("[data-ap-avatar-clear]").inner_text().strip(),
+            )
+            page.locator("[data-ap-avatar-clear]").click()
+            page.wait_for_timeout(900)
+            status, body = api(base, "GET", f"/api/admin/users?query={TARGET}", cookie)
+            item = next((u for u in (body.get("items") or []) if u.get("id") == target_id), {})
+            check("[B] 移除头像后 avatarUrl 为空", status == 200 and item.get("avatarUrl") is None, str(item.get("avatarUrl")))
+            page.click('[data-act="cancel"]')
+            page.wait_for_timeout(400)
 
             row.locator("[data-menu]").click()
             page.get_by_text("封禁账号", exact=True).click()

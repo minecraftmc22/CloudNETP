@@ -11,6 +11,7 @@ import { openPasswordDialog } from "../ui/password-dialog.js";
 import { openEmailDialog } from "../ui/email-dialog.js";
 import { openDeleteAccountDialog } from "../ui/delete-account-dialog.js";
 import { avatarMarkup } from "../ui/avatar.js";
+import { prepareAvatarFile } from "../ui/avatar-upload.js";
 import { copyText } from "../ui/clipboard.js";
 import { sendCode } from "../ui/email-code.js";
 import {
@@ -2683,17 +2684,9 @@ export function renderSettings(root, { tab } = {}) {
     const file = avatarInput.files?.[0];
     avatarInput.value = "";
     if (!file) return;
-    if (!/^image\//.test(file.type)) {
-      Toast.error("请选择图片文件");
-      return;
-    }
-    if (file.size > 12 * 1024 * 1024) {
-      Toast.error("图片太大了，请选 12 MB 以内的");
-      return;
-    }
     if (avatarBusy) avatarBusy.hidden = false;
     try {
-      const blob = await squareBlob(file, 256); // 先在前端裁方压好，服务端再兜底处理
+      const blob = await prepareAvatarFile(file); // 先在前端裁方压好，服务端再兜底处理
       const res = await api.raw("/api/me/avatar", blob, "PUT");
       applyUser(res.user);
       Toast.success("头像已更新");

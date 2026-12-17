@@ -7,6 +7,7 @@ import { api, escapeHtml, formatBytes, formatTime, percent } from "../api.js";
 import { H, t } from "../i18n.js";
 import { store } from "../store.js";
 import { avatarMarkup } from "../ui/avatar.js";
+import { openAdminProfileDialog } from "../ui/admin-profile-dialog.js";
 import { absTime } from "../ui/ban.js";
 import { Dialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
@@ -1181,75 +1182,7 @@ export function renderAdmin(root, { tab } = {}) {
   }
 
   async function editProfile(user, reload) {
-    const me = store.get().user || {};
-    const self = me.id === user.id;
-    // 用户名是登录标识，只有超管能动，而且不能在这里改自己（会把自己踢下线）
-    const canRename = Boolean(me.isSuper) && !self;
-    const fields = [];
-    if (canRename) {
-      fields.push({
-        name: "username",
-        label: t("用户名（登录名）"),
-        value: user.username,
-        maxlength: 32,
-        validate: (v) => (String(v || "").trim().length < 4 ? t("用户名至少 4 个字符") : null),
-      });
-    }
-    fields.push(
-      {
-        name: "displayName",
-        label: t("昵称"),
-        value: user.displayName === user.username ? "" : user.displayName || "",
-        placeholder: t("留空则显示用户名"),
-        maxlength: 32,
-      },
-      {
-        name: "email",
-        label: t("邮箱"),
-        value: user.email || "",
-        placeholder: t("留空表示解绑"),
-        maxlength: 254,
-      },
-      {
-        name: "emailVerified",
-        type: "checkbox",
-        label: t("标记邮箱为已验证"),
-        value: Boolean(user.emailVerified),
-      },
-      {
-        name: "bio",
-        type: "textarea",
-        label: t("个人简介"),
-        value: user.bio || "",
-        maxlength: 200,
-        rows: 3,
-      }
-    );
-    const values = await Dialog.form({
-      title: t("修改用户资料 · {name}", { name: user.username }),
-      message: t(
-        "直接修改该用户的昵称、邮箱与简介。用户名改动会让该用户退出所有已登录设备，WebDAV 需要重新网页登录一次后恢复；昵称 / 邮箱 / 简介立即生效。"
-      ),
-      confirmText: "保存",
-      fields,
-    });
-    if (!values) return;
-    const payload = {
-      displayName: String(values.displayName || "").trim(),
-      email: String(values.email || "").trim(),
-      emailVerified: Boolean(values.emailVerified),
-      bio: String(values.bio || "").trim(),
-    };
-    if (canRename && String(values.username || "").trim() !== user.username) {
-      payload.username = String(values.username || "").trim();
-    }
-    try {
-      await api.patch(`/api/admin/users/${user.id}`, payload);
-      Toast.success(t("用户资料已更新"));
-      reload();
-    } catch (err) {
-      Toast.error(err.message);
-    }
+    await openAdminProfileDialog(user, { reload });
   }
 
   async function changeQuota(user, reload) {

@@ -65,6 +65,7 @@ from ..security import (
     email_problem,
     hash_password,
     normalize_email,
+    read_body_limited,
     username_problem,
 )
 from ..settings_store import set_value
@@ -425,6 +426,82 @@ def reset_password(
     log_action(db, "admin_user_password", me.id, {"target": target.username}, request)
     db.commit()
     return {"password": temp, "username": target.username}
+
+
+def _check_admin_avatar_target(db: DbSession, me: User, target: User) -> None:
+    """后台代改头像的权限与封禁校验。
+
+    头像和昵称/简介同属资料，权限沿用「修改用户资料」那一套：普通管理员
+    不能改管理员 / 超管的资料；头像被单独封禁时先解禁再改，否则解封恢复
+    原头像的行为会被覆盖。
+    """
+    if target.role == 1 and not me.is_super:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "只有超级管理员能修改管理员 / 超管的资料"
+        )
+    if target.avatar_banned:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "该用户的头像已被封禁，请先在封禁设置里解禁"
+        )
+
+
+@router.put("/users/{user_id}/avatar")
+async def upload_user_avatar(
+    user_id: int, request: Request, db: DbSession, me: AdminUser
+) -> dict:
+    """后台替用户更换头像：原始字节上传，和「我的头像」走同一套规格化与落盘。"""
+    check_origin(request)
+    target = _load_user(db, user_id)
+    _check_admin_avatar_target(db, me, target)
+
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "头像不能超过 4 MB"
+        )
+    raw = await read_body_limited(request, ps.AVATAR_MAX_BYTES)
+    if not raw:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有收到图片数据")
+    try:
+        name = ps.save_avatar(target.id, raw)
+    except ValueError as exc:
+        if str(exc) == "too-large":
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "头像不能超过 4 MB"
+            ) from None
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "图片读取失败，请换一张试试"
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "无法识别这张图片，请用 png / jpg / webp"
+        ) from None
+
+    old = target.avatar
+    target.avatar = name
+    log_action(db, "admin_user_avatar_update", me.id, {"target": target.username}, request)
+    db.commit()
+    db.refresh(target)
+    ps.drop_avatar(old)  # 落库成功再删旧文件，避免中途失败丢头像
+    return {"user": admin.user_row(db, target)}
+
+
+@router.delete("/users/{user_id}/avatar")
+def remove_user_avatar(
+    user_id: int, request: Request, db: DbSession, me: AdminUser
+) -> dict:
+    """后台移除用户头像，恢复成昵称首字。"""
+    check_origin(request)
+    target = _load_user(db, user_id)
+    _check_admin_avatar_target(db, me, target)
+    old = target.avatar
+    if old:
+        target.avatar = None
+        log_action(db, "admin_user_avatar_remove", me.id, {"target": target.username}, request)
+        db.commit()
+        db.refresh(target)
+        ps.drop_avatar(old)
+    return {"user": admin.user_row(db, target)}
 
 
 @router.delete("/users/{user_id}")
