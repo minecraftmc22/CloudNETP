@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import node_service as ns
+from .. import quota_service
 from .. import storage
 from .. import upload_reserve
 from .. import lyrics_service
@@ -124,6 +125,8 @@ def copy_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) 
     node = ns.get_node(db, user.id, node_id)
 
     # 配额预检：复制子树的逻辑字节装得下才动手（回收站里的也算 used，recalc 是全量口径）
+    # MySQL 下先刷新并锁住 users 行，避免用请求开头的旧 used_bytes 放行并发写入。
+    user = quota_service.lock_user_for_quota(db, user.id) or user
     if node.type == "folder":
         ids = ns.subtree_ids(db, user.id, node.id)
         total_add = int(
@@ -138,7 +141,7 @@ def copy_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) 
         )
     else:
         total_add = int(node.size or 0)
-    if user.used_bytes + total_add > user.quota_bytes:
+    if int(user.used_bytes or 0) + total_add > int(user.quota_bytes or 0):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"网盘空间不足：还需 {_fmt_bytes(total_add)}，请先清理或扩容",
@@ -244,7 +247,7 @@ def preview(node_id: int, request: Request, db: DbSession, user: CurrentUser):
     if node.type != "file" or not node.blob_sha256:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件夹不支持在线预览")
 
-    kind = ns.preview_kind(node)
+    kind = ns.preview_kind(node, is_admin=user.role == 1)
     if kind == "none":
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "该类型暂不支持在线预览")
 
@@ -280,7 +283,7 @@ def preview_text(
     node = ns.get_node(db, user.id, node_id)
     if node.type != "file" or not node.blob_sha256:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件夹不支持在线预览")
-    if ns.preview_kind(node) not in ("text", "markdown"):
+    if ns.preview_kind(node, is_admin=user.role == 1) not in ("text", "markdown"):
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "该文件不是文本类型")
 
     try:

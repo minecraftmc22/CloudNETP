@@ -801,7 +801,7 @@ def leave_group(db: Session, me: User, conversation_id: int) -> dict[str, Any]:
         db.flush()
         from . import group_service
 
-        group_service.purge_storage(conv_id)
+        group_service.purge_storage(conv_id, db)
         return {"ok": True, "closed": True}
     # 群主退群 → 顺位交给最早加入的人，否则没人能邀请/移除
     if conv.owner_id == me.id:
@@ -1394,22 +1394,47 @@ def save_files(db: Session, me: User, message_id: int) -> dict[str, Any]:
     ids = node_ids(payload)
     if not ids:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件信息已损坏")
-    nodes = [n for n in db.scalars(select(Node).where(Node.id.in_(ids))).all() if not n.deleted_at]
+    # 节点必须属于消息发送者：SQLite 自增主键没有 AUTOINCREMENT，删除最大 id 后
+    # 新节点可能复用同一个 rowid，旧消息 payload 就指向了别人的新文件；
+    # 与下载接口 message_file 的校验口径保持一致。
+    nodes = [
+        n
+        for n in db.scalars(select(Node).where(Node.id.in_(ids))).all()
+        if not n.deleted_at and n.user_id == msg.sender_id and not n.quick_owned
+    ]
     if not nodes:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件已被对方删除")
+
+    # 先锁用户行刷新用量（MySQL 下丢掉旧快照），并预先算好要复制的字节数，
+    # 配额不够直接拒绝；copy_subtree 本身不再查配额，不能等复制完再回滚。
+    from . import quota_service
+
+    me = quota_service.lock_user_for_quota(db, me.id) or me
+    pending_nodes = [n for n in nodes if n.user_id != me.id]
+    add_plan = 0
+    for node in pending_nodes:
+        if node.type == "folder":
+            ids_sub = ns.subtree_ids(db, node.user_id, node.id)
+            add_plan += int(
+                db.scalar(
+                    select(func.coalesce(func.sum(Node.size), 0)).where(
+                        Node.id.in_(ids_sub), Node.type == "file", Node.deleted_at.is_(None)
+                    )
+                )
+                or 0
+            )
+        else:
+            add_plan += int(node.size or 0)
+    if int(me.used_bytes or 0) + add_plan > int(me.quota_bytes or 0):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "空间不足，先清理一下再保存")
 
     folder = _inbox_folder(db, me)
     added = 0
     saved = 0
-    for node in nodes:
-        if node.user_id == me.id:
-            continue
+    for node in pending_nodes:
         _, size = ns.copy_subtree(db, me, node, folder.id)
         added += int(size)
         saved += 1
-    if me.used_bytes + added > me.quota_bytes:
-        db.rollback()
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "空间不足，先清理一下再保存")
     me.used_bytes = int(me.used_bytes or 0) + added
     return {"saved": saved, "size": added, "folder": folder.name}
 
@@ -1770,13 +1795,22 @@ def delete_sticker(db: Session, me: User, sticker_id: int) -> str | None:
     return file
 
 
-def drop_sticker_file(file: str | None, db: Session | None = None) -> None:
-    """删掉表情磁盘文件；给了 db 时先看有没有聊天消息还在用，别把群聊表情删裂图。"""
+def drop_sticker_file(file: str | None, db: Session | None = None, *, defer: bool = False) -> None:
+    """删掉表情磁盘文件；给了 db 时先看有没有聊天消息还在用，别把群聊表情删裂图。
+
+    ``defer=True`` 且给了 db 时把物理删除延迟到事务提交后（删号 / 清理路径用）。
+    """
     if not file or not MEDIA_RE.fullmatch(file):
         return
     if db is not None and sticker_in_use(db, file):
         return
-    (settings.chat_dir / file).unlink(missing_ok=True)
+    path = settings.chat_dir / file
+    if defer and db is not None:
+        from .storage import defer_unlink
+
+        defer_unlink(db, path)
+        return
+    path.unlink(missing_ok=True)
 
 
 def total_unread(db: Session, me: User) -> int:

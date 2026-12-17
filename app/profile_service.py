@@ -125,10 +125,15 @@ def save_avatar(user_id: int, raw: bytes) -> str:
     return name
 
 
-def drop_avatar(name: str | None) -> None:
+def drop_avatar(name: str | None, db=None, *, defer: bool = False) -> None:
     path = avatar_path(name)
     if path:
-        path.unlink(missing_ok=True)
+        if defer and db is not None:
+            from .storage import defer_unlink
+
+            defer_unlink(db, path)
+        else:
+            path.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -191,10 +196,15 @@ def save_background(user_id: int, raw: bytes) -> str:
     return name
 
 
-def drop_background(name: str | None) -> None:
+def drop_background(name: str | None, db=None, *, defer: bool = False) -> None:
     path = background_path(name)
     if path:
-        path.unlink(missing_ok=True)
+        if defer and db is not None:
+            from .storage import defer_unlink
+
+            defer_unlink(db, path)
+        else:
+            path.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -274,10 +284,15 @@ def save_cover(user_id: int, raw: bytes) -> str:
     return name
 
 
-def drop_cover(name: str | None) -> None:
+def drop_cover(name: str | None, db=None, *, defer: bool = False) -> None:
     path = cover_path(name)
     if path:
-        path.unlink(missing_ok=True)
+        if defer and db is not None:
+            from .storage import defer_unlink
+
+            defer_unlink(db, path)
+        else:
+            path.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- #

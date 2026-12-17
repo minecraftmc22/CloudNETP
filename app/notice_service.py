@@ -135,8 +135,13 @@ def mark_read(
         Notice.scope == _scope(scope),
         Notice.read_at.is_(None),
     )
-    if ids:
-        stmt = stmt.where(Notice.id.in_([int(i) for i in ids]))
+    # 不传 ids（None）= 全部标已读；显式传空列表 [] 表示「一个都不标」，
+    # 不能因为 falsy 被当成全部标掉。
+    if ids is not None:
+        clean = [int(i) for i in ids]
+        if not clean:
+            return 0
+        stmt = stmt.where(Notice.id.in_(clean))
     result = db.execute(stmt.values(read_at=utcnow()))
     return int(result.rowcount or 0)
 

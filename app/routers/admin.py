@@ -522,14 +522,7 @@ def delete_user(user_id: int, request: Request, db: DbSession, me: AdminUser) ->
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名管理员")
 
     name = target.username
-    avatar = target.avatar
-    saved_avatar = target.ban_avatar_saved
-    cover = target.profile_cover
     result = admin.purge_user(db, target)
-    ps.drop_avatar(avatar)  # 数据库行没了，头像文件也别留在盘上
-    if saved_avatar and saved_avatar != avatar:
-        ps.drop_avatar(saved_avatar)
-    ps.drop_cover(cover)
     log_action(
         db,
         "admin_user_delete",

@@ -663,12 +663,21 @@ def check_access(request: Request, share: Share, code: str | None = None) -> boo
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "提取码不正确")
 
 
-def public_payload(request: Request, share: Share, node: Node, db: Session) -> dict:
+def public_payload(
+    request: Request, share: Share, node: Node, db: Session, *, unlocked: bool | None = None
+) -> dict:
     ids = root_ids(share)
+    has_code = bool(share.extract_code)
+    if unlocked is None:
+        unlocked = _has_access(request, share)
+    # 带提取码且还没解锁时，不能把文件名 / 大小 / 清单泄露出去；只给页面渲染
+    # 提取码门槛所需的元数据（是否要码、项数、分享者）。解锁后（cookie 或本次 code）
+    # 才返回完整信息。合集尤其不能在这种状态下返回 items。
+    locked = has_code and not unlocked
     base = {
         "token": share.token,
-        "hasCode": bool(share.extract_code),
-        "unlocked": _has_access(request, share),
+        "hasCode": has_code,
+        "unlocked": unlocked,
         "expiresAt": _iso(share.expires_at),
         "maxDownloads": share.max_downloads,
         "downloadCount": share.download_count,
@@ -680,6 +689,22 @@ def public_payload(request: Request, share: Share, node: Node, db: Session) -> d
     }
 
     if len(ids) == 1:
+        if locked:
+            alive = bool(node and not node.deleted_at)
+            base.update(
+                {
+                    "name": "",
+                    "type": node.type if alive else "file",
+                    "size": 0,
+                    "mime": None,
+                    "icon": "i-file",
+                    "previewKind": "none",
+                    "itemCount": 1,
+                    "items": None,
+                    "locked": True,
+                }
+            )
+            return base
         base.update(
             {
                 "name": node.name,
@@ -690,6 +715,7 @@ def public_payload(request: Request, share: Share, node: Node, db: Session) -> d
                 "previewKind": ns.preview_kind(node),
                 "itemCount": 1,
                 "items": None,
+                "locked": False,
             }
         )
         return base
@@ -700,6 +726,22 @@ def public_payload(request: Request, share: Share, node: Node, db: Session) -> d
     ).all()
     order = {rid: idx for idx, rid in enumerate(ids)}
     nodes.sort(key=lambda n: order.get(n.id, len(order)))
+    if locked:
+        # 未解锁：只告诉有 N 项（用于门页文案），不返回 itemCount 之外的文件信息
+        base.update(
+            {
+                "name": "",
+                "type": "multi",
+                "size": 0,
+                "mime": None,
+                "icon": "i-folder",
+                "previewKind": "none",
+                "itemCount": len(nodes),
+                "items": None,
+                "locked": True,
+            }
+        )
+        return base
     folder_ids = [n.id for n in nodes if n.type == "folder"]
     counts: dict[int, int] = {}
     if folder_ids:
@@ -724,6 +766,7 @@ def public_payload(request: Request, share: Share, node: Node, db: Session) -> d
             "previewKind": "none",
             "itemCount": len(items),
             "items": items,
+            "locked": False,
         }
     )
     return base

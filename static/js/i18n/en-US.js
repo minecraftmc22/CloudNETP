@@ -2907,4 +2907,7 @@ export default {
   "审计动作:更换用户头像": "User avatar changed",
   "审计动作:移除用户头像": "User avatar removed",
   "确认移除": "Confirm remove",
+  "名称不能包含控制字符": "Names cannot contain control characters",
+  "不能把内容覆盖到它的上级目录": "Cannot overwrite a destination that is a parent of the source",
+  "待接收的快传文件不能生成取件码": "Pending quick-transfer files cannot be used to create a pickup code",
 };

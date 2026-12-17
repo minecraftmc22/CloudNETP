@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from .. import dav_auth as da
 from .. import dav_service as ds
 from .. import node_service as ns
+from .. import quota_service
 from .. import storage
 from ..config import settings
 from ..models import Node, User, utcnow
@@ -390,8 +391,10 @@ async def _put(request: Request, db: Session, user: User, segments: list[str]) -
 
     old_size = existing.size if existing is not None else 0
     max_size = get_int(db, "max_file_size_bytes") or settings.max_file_size_bytes
-    quota = user.quota_bytes
-    allowance = quota - user.used_bytes + old_size
+    # MySQL 一致性读快照会让 user.used_bytes 停在请求开头，先刷新并锁住 users 行
+    user = quota_service.lock_user_for_quota(db, user.id) or user
+    quota = int(user.quota_bytes or 0)
+    allowance = quota - int(user.used_bytes or 0) + old_size
     if allowance <= 0:
         raise HTTPException(
             status.HTTP_507_INSUFFICIENT_STORAGE, "存储空间不足，请清理回收站或联系管理员扩容"
@@ -527,6 +530,10 @@ def _prepare_destination(
             raise HTTPException(status.HTTP_412_PRECONDITION_FAILED, "目标已存在且禁止覆盖")
         if target.id == source.id:
             return source.parent_id, source
+        # 目标节点不能是源的祖先：MOVE/COPY /a/b → /a 时 target=a，直接 purge 会把
+        # 源 b 连同 /a 下其它文件一起删掉。所有祖先判断都必须放在 purge 之前。
+        if target.id in ns.ancestor_ids(db, user.id, source.parent_id):
+            raise HTTPException(status.HTTP_409_CONFLICT, "不能把内容覆盖到它的上级目录")
         ns.purge_node(db, user, target)
         ns.recalc_usage(db, user)
     return parent.id if parent else None, target
@@ -565,6 +572,7 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
     if dest == segments:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "源和目标是同一个资源")
     # 复制前先按子树大小做配额预检：copy_subtree 只建节点、不再查配额
+    user = quota_service.lock_user_for_quota(db, user.id) or user
     if source.type == "folder":
         ids = ns.subtree_ids(db, user.id, source.id)
         add = int(
@@ -579,7 +587,7 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
         )
     else:
         add = int(source.size or 0)
-    if user.used_bytes + add > user.quota_bytes:
+    if int(user.used_bytes or 0) + add > int(user.quota_bytes or 0):
         raise HTTPException(status.HTTP_507_INSUFFICIENT_STORAGE, "存储空间不足，请清理或联系管理员扩容")
     dest_parent_id, target = _prepare_destination(request, db, user, source, segments, dest)
     code = status.HTTP_204_NO_CONTENT if target is not None else status.HTTP_201_CREATED

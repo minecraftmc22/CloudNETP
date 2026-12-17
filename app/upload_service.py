@@ -24,6 +24,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import node_service as ns
+from . import quota_service
 from . import storage
 from . import upload_reserve
 from .config import settings
@@ -177,20 +178,25 @@ def _check_quota(
     quick: bool,
     exclude: str | None = None,
 ) -> None:
-    """配额总账 = 已入库 + 未完成会话预占 + 本次要写的。"""
-    pending = pending_bytes(db, user.id, quick=quick, exclude=exclude)
+    """配额总账 = 已入库 + 未完成会话预占 + 本次要写的。
+
+    MySQL REPEATABLE READ 下必须先丢掉请求开头建立的只读快照并锁住 users 行，
+    否则两个并发 init 各自看到的预留 / 会话都是旧的，都会通过检查。
+    """
+    row = quota_service.lock_user_for_quota(db, user.id) or user
+    pending = pending_bytes(db, row.id, quick=quick, exclude=exclude)
     if quick:
         # 快传文件不占网盘配额，但不能变成「无限暂存」：按账号配额再算一道总账，
         # 否则任何登录用户都能用 quick=true 把服务器磁盘写满。
-        if quick_bytes(db, user.id) + pending + size > user.quota_bytes:
+        if quick_bytes(db, row.id) + pending + size > row.quota_bytes:
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 "快传暂存空间已满，请先清理过期的取件码或稍后再试",
             )
         return
     # 直传没有会话，靠 upload_reservations 记「正在写入」的字节
-    reserved = upload_reserve.reserved_bytes(db, user.id)
-    if int(user.used_bytes or 0) + pending + reserved + size > user.quota_bytes:
+    reserved = upload_reserve.reserved_bytes(db, row.id)
+    if int(row.used_bytes or 0) + pending + reserved + size > row.quota_bytes:
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
         )
@@ -370,17 +376,19 @@ def complete_upload(
     抛异常即放弃合并，临时文件由 finally 清掉，不会留下半个 blob。
     """
     session = get_session(db, user_id=user.id, session_id=session_id)
+    # MySQL 一致性读快照会让下面的配额检查读到旧用量，先刷新并锁住用户行。
+    row = quota_service.lock_user_for_quota(db, user.id) or user
     # init 到 complete 之间可能又传了别的文件：落库前按当前用量再查一次。
     # 这时会话的分片已经全在盘上，配额不够就作废并清掉，不能留下没人收的分片。
     if session.quick_owned:
-        if quick_bytes(db, user.id) + int(session.size or 0) > user.quota_bytes:
+        if quick_bytes(db, row.id) + int(session.size or 0) > row.quota_bytes:
             _discard_session(db, session)
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "快传暂存空间已满，请先清理后再试"
             )
-    elif int(user.used_bytes or 0) + upload_reserve.reserved_bytes(db, user.id) + int(
+    elif int(row.used_bytes or 0) + upload_reserve.reserved_bytes(db, row.id) + int(
         session.size or 0
-    ) > user.quota_bytes:
+    ) > row.quota_bytes:
         _discard_session(db, session)
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"

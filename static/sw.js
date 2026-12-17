@@ -10,7 +10,7 @@
  *
  * 改版本号时记得同步改这里的 VERSION 与 app/config.py 的 VERSION。
  */
-const VERSION = "0.6.74";
+const VERSION = "0.6.75";
 const SHELL = `cloudnetp-shell-${VERSION}`;
 const RUNTIME = `cloudnetp-runtime-${VERSION}`;
 const CACHE_PREFIX = "cloudnetp-";
@@ -97,6 +97,31 @@ const PRECACHE = [
   "/static/js/ui/docparse.js",
   "/static/js/ui/viewer.js",
   "/static/js/ui/artplayer-plugins.js",
+  "/static/js/i18n/en-US.js",
+  "/static/js/i18n.js",
+  "/static/js/quick-public.js",
+  "/static/js/ui/admin-profile-dialog.js",
+  "/static/js/ui/ai-config.js",
+  "/static/js/ui/announce.js",
+  "/static/js/ui/avatar-upload.js",
+  "/static/js/ui/ban.js",
+  "/static/js/ui/clipboard.js",
+  "/static/js/ui/delete-account-dialog.js",
+  "/static/js/ui/drag-move.js",
+  "/static/js/ui/drop-tree.js",
+  "/static/js/ui/email-code.js",
+  "/static/js/ui/email-dialog.js",
+  "/static/js/ui/file-browser.js",
+  "/static/js/ui/fuzzy.js",
+  "/static/js/ui/mascot-actions.js",
+  "/static/js/ui/mascot-chat.js",
+  "/static/js/ui/password-dialog.js",
+  "/static/js/ui/select.js",
+  "/static/js/ui/send-browser.js",
+  "/static/js/ui/update.js",
+  "/static/js/ui/webauthn.js",
+  "/static/js/views/feedback.js",
+  "/static/js/views/quick.js",
 ];
 
 const NAV_TIMEOUT = 4500;
@@ -274,9 +299,28 @@ self.addEventListener("fetch", (event) => {
 
   if (dynamicAsset) {
     event.respondWith(
-      networkFirst(request, SHELL, ASSET_TIMEOUT).catch(
-        () => caches.match("/static/offline.html").then((r) => r || offlineFallback())
-      )
+      networkFirst(request, SHELL, ASSET_TIMEOUT).catch(async () => {
+        const cached = await caches.match(request, { ignoreSearch: true });
+        if (cached) return cached;
+        // 离线时缺的 JS 模块退回离线页会变成 HTML，动态 import 直接语法错误；
+        // 这里返回正确的错误响应，让调用方即便失败也能看到明确原因。
+        const wantsScript = path.endsWith(".js");
+        const wantsStyle = path.endsWith(".css");
+        const type = wantsScript
+          ? "text/javascript; charset=utf-8"
+          : wantsStyle
+            ? "text/css; charset=utf-8"
+            : "application/json; charset=utf-8";
+        const body = wantsScript
+          ? 'throw new Error("offline: asset not cached");'
+          : wantsStyle
+            ? ""
+            : "{}";
+        return new Response(body, {
+          status: 503,
+          headers: { "Content-Type": type, "Cache-Control": "no-store" },
+        });
+      })
     );
     return;
   }

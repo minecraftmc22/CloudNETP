@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from .. import node_service as ns
 from .. import notice_service
 from .. import profile_service as ps
+from .. import quota_service
 from .. import share_service as ss
 from .. import storage
 from ..db import get_db
@@ -183,8 +184,8 @@ def unlock_share(
     node = ss.root_node(db, share)
     if ss.check_access(request, share, body.code):
         ss.set_access_cookie(response, share)
-    payload = ss.public_payload(request, share, node, db)
-    # Cookie 是刚写到响应上的，本次请求的 request.cookies 里还没有，直接标记为已解锁
+    # Cookie 是刚写到响应上的，本次请求的 request.cookies 里还没有，直接按已解锁算
+    payload = ss.public_payload(request, share, node, db, unlocked=True)
     payload["unlocked"] = True
     return {"share": payload, "unlocked": True}
 
@@ -299,7 +300,9 @@ def public_preview(
     code: str | None = Query(default=None),
     node_id: int | None = Query(default=None, alias="nodeId"),
 ):
-    share = ss.load_share(db, token)
+    # 与下载接口一致：次数用完也要能进来续传正在播放的视频/文本分段，
+    # 真正的新访问由 count_content_access 的原子计数拦住。
+    share = ss.load_share(db, token, allow_exhausted=True)
     fresh = ss.check_access(request, share, code)
     node = ss.node_of(db, share, node_id)
     if node.type != "file" or not node.blob_sha256:
@@ -349,7 +352,7 @@ def public_text(
     node_id: int | None = Query(default=None, alias="nodeId"),
     max_bytes: int = Query(default=storage.TEXT_PREVIEW_BYTES, ge=1024, le=4_000_000),
 ) -> dict:
-    share = ss.load_share(db, token)
+    share = ss.load_share(db, token, allow_exhausted=True)
     if ss.check_access(request, share, code):
         ss.set_access_cookie(response, share)
     node = ss.node_of(db, share, node_id)
@@ -505,7 +508,9 @@ def save_share(
         else:
             download_units += 1
             total_add += int(node.size or 0)
-    if user.used_bytes + total_add > user.quota_bytes:
+    # MySQL 一致性读快照下先刷新并锁住 users 行，配额检查才看得到并发写入
+    user = quota_service.lock_user_for_quota(db, user.id) or user
+    if int(user.used_bytes or 0) + total_add > int(user.quota_bytes or 0):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"网盘空间不足：还需 {format_bytes(total_add)}，请先清理或扩容",

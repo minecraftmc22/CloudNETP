@@ -17,7 +17,7 @@ import json
 import re
 import secrets
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request, Response, status
@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from . import dl_ticket
 from . import node_service as ns
 from . import notice_service
+from . import quota_service
 from . import storage
 from .models import (
     BlockedBlob,
@@ -470,7 +471,11 @@ def send_files(
         if _has_blocked_content(db, sender.id, node):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"「{node.name}」{BLOCKED_UPLOAD_MSG}")
 
-    receiver = db.scalars(select(User).where(User.username == to_username.strip())).first()
+    target = to_username.strip()
+    # MySQL 默认排序规则不区分大小写、SQLite 区分；统一用 lower() 比较，两边行为一致
+    receiver = db.scalars(
+        select(User).where(func.lower(User.username) == target.lower()).limit(1)
+    ).first()
     if receiver is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "找不到这个用户")
     if receiver.id == sender.id:
@@ -497,7 +502,22 @@ def send_files(
                 ).all()
             )
         )
-    if receiver.used_bytes + total > receiver.quota_bytes:
+    # 对方暂存区里的待接收文件同样要占配额上限：只看 used_bytes 的话，
+    # 多个发送方可以反复投递未接收的大文件把磁盘暂存撑爆。接收方之后同意时
+    # 还会再查一次 used_bytes；这里把 quick_owned 暂存也一起算上。
+    receiver = quota_service.lock_user_for_quota(db, receiver.id) or receiver
+    staged_other = int(
+        db.scalar(
+            select(func.coalesce(func.sum(Node.size), 0)).where(
+                Node.user_id == receiver.id,
+                Node.quick_owned.is_(True),
+                Node.pending_send_id.is_not(None),
+                Node.deleted_at.is_(None),
+            )
+        )
+        or 0
+    )
+    if (receiver.used_bytes or 0) + staged_other + total > (receiver.quota_bytes or 0):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "对方空间不足，先让他清理一下")
 
     name, _, count = _summary(nodes)
@@ -580,8 +600,9 @@ def _purge_staging(db: Session, qt: QuickTransfer) -> int:
     # 先删节点再减 blob 引用：node.blob_sha256 有外键，顺序反了会撞 FK
     db.execute(Node.__table__.delete().where(Node.id.in_(ids)))
     db.flush()
-    for sha in {s for s in shas if s}:
-        ns.release_blob(db, sha)
+    # 同一份内容可能在子树里出现多次：按出现次数递减，集合去重会少减
+    for sha, times in Counter(s for s in shas if s).items():
+        ns.release_blob(db, sha, times)
     db.flush()
     # 历史数据里可能有普通文件被存进过暂存目录：删掉后把接收方的用量重算一遍，
     # 别让已经不存在的数据继续占配额（正常路径下这里不会改变 used_bytes）。
@@ -597,6 +618,7 @@ def accept_send(db: Session, user: User, qt: QuickTransfer) -> list[Node]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "这条快传已经处理过了")
     if send_status(qt) == "expired":
         raise HTTPException(status.HTTP_410_GONE, "这条快传已经过期了")
+    user = quota_service.lock_user_for_quota(db, user.id) or user
     roots = _send_staging(db, qt)
     if not roots:
         raise HTTPException(status.HTTP_410_GONE, "文件已经不在暂存区了")
@@ -827,7 +849,8 @@ def mark_seen(db: Session, user_id: int, ids: list[int] | None = None) -> int:
     ).all()
     changed = 0
     for row in rows:
-        if ids and row.id not in ids:
+        # 不传 ids = 全部标已读；显式传空列表 [] 表示「一个都不标」，不能当成全部
+        if ids is not None and row.id not in ids:
             continue
         row.seen = True
         changed += 1
@@ -1271,6 +1294,7 @@ def pickup_save(
 ) -> list[dict]:
     """登录用户把取件码里的文件转存到自己的网盘（正常文件，占自己的配额）。"""
     ns.require_parent(db, user.id, parent_id)
+    user = quota_service.lock_user_for_quota(db, user.id) or user
     entries = [entry for entry in pickup_entries(db, qt) if entry["alive"]]
     if not entries:
         raise HTTPException(status.HTTP_410_GONE, "这条取件码里没有可取的文件了")
@@ -1336,6 +1360,14 @@ def cleanup_expired(db: Session, *, retention_days: int | None = None) -> dict:
     removed_bytes = 0
     removed_codes = 0
     doomed: list[Node] = []
+    doomed_ids: set[int] = set()
+
+    def _mark(node: Node) -> None:
+        if node.id in doomed_ids:
+            return
+        doomed_ids.add(node.id)
+        doomed.append(node)
+
     for qt in rows:
         if not _dead(qt):
             continue
@@ -1362,9 +1394,10 @@ def cleanup_expired(db: Session, *, retention_days: int | None = None) -> dict:
                     break
             if busy:
                 continue
-            removed_bytes += int(node.size or 0)
-            doomed.append(node)
-            removed_files += 1
+            if node.id not in doomed_ids:
+                removed_bytes += int(node.size or 0)
+                removed_files += 1
+            _mark(node)
         db.execute(
             delete(QuickPickupItem).where(QuickPickupItem.quick_id == qt.id)
         )
@@ -1381,22 +1414,25 @@ def cleanup_expired(db: Session, *, retention_days: int | None = None) -> dict:
         )
     ).all()
     for node in orphans:
+        if node.id in doomed_ids:
+            continue
         used = db.scalars(
             select(QuickPickupItem.id).where(QuickPickupItem.node_id == node.id).limit(1)
         ).first()
         if used is not None:
             continue
         removed_bytes += int(node.size or 0)
-        doomed.append(node)
         removed_files += 1
+        _mark(node)
 
     # 先删节点再减 blob 引用：node.blob_sha256 有外键，顺序反了会撞 FK 约束
-    shas = [node.blob_sha256 for node in doomed if node.blob_sha256]
+    # 同一份内容可能对应多个节点：按出现次数递减，不能按哈希去重只减一次
+    sha_counts = Counter(node.blob_sha256 for node in doomed if node.blob_sha256)
     for node in doomed:
         db.delete(node)
     db.flush()
-    for sha in shas:
-        ns.release_blob(db, sha)
+    for sha, times in sha_counts.items():
+        ns.release_blob(db, sha, times)
     db.flush()
     sends = cleanup_sends(db)
     return {
@@ -1506,12 +1542,12 @@ def purge(db: Session, qt: QuickTransfer) -> None:
                 continue
             doomed.append(node)
         # 先删节点再减 blob 引用（node.blob_sha256 有外键，顺序反了会撞 FK）
-        shas = [node.blob_sha256 for node in doomed if node.blob_sha256]
+        # 同一份内容可能被多个节点引用：按出现次数递减
         for node in doomed:
             db.delete(node)
         db.flush()
-        for sha in shas:
-            ns.release_blob(db, sha)
+        for sha, times in Counter(n.blob_sha256 for n in doomed if n.blob_sha256).items():
+            ns.release_blob(db, sha, times)
         db.flush()
     db.delete(qt)
 

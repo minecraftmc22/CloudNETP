@@ -431,6 +431,8 @@ def normalize_name(name: str) -> str:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "名称过长（上限 255 字符）")
     if _ILLEGAL_NAME_CHARS & set(name):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, '名称不能包含 \\ / : * ? " < > | 等字符')
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "名称不能包含控制字符")
     if name.split(".")[0].upper() in _RESERVED_NAMES:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "该名称是系统保留名")
     return name

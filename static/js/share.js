@@ -70,7 +70,9 @@ function shareName(share) {
   if (share?.type === "multi" && Number.isFinite(Number(share.itemCount))) {
     return t("{n} 个项目", { n: Number(share.itemCount) });
   }
-  return share?.name || "";
+  if (share?.name) return share.name;
+  // 带提取码的分享未解锁时后端不下发文件名：门槛页显示通用名称
+  return share?.type === "folder" ? t("文件夹") : t("文件");
 }
 
 function apiUrl(path, params = {}) {

@@ -1685,6 +1685,24 @@ def _resolve_path(db: Session, user_id: int, path: str) -> Node | None:
     return node
 
 
+def _clean_name(name: Any) -> str:
+    """AI 工具的文件 / 目录名走和网页、上传同一套 normalize_name 校验。
+
+    以前只按斜杠拆路径就落库：超过 255 字符 / 含控制字符在 MySQL 上直接 DataError 500。
+    校验失败转成 ToolError，让模型能把原因转述给用户。
+    """
+    from .security import normalize_name
+
+    try:
+        return normalize_name(str(name if name is not None else ""))
+    except HTTPException as exc:
+        raise ToolError(str(exc.detail)) from None
+
+
+def _clean_parts(parts: list[str]) -> list[str]:
+    return [_clean_name(part) for part in parts]
+
+
 def _path_parts(path: Any) -> list[str]:
     return [p for p in re.split(r"[\\/]+", str(path or "")) if p and p != "."]
 
@@ -1704,7 +1722,8 @@ def _ensure_folder(db: Session, user: User, parts: list[str], *, create: bool = 
     """按路径逐级找文件夹，缺的就建出来。返回 (最深的文件夹 or None, 是否新建过)。"""
     parent: Node | None = None
     created = False
-    for name in parts:
+    for raw_name in parts:
+        name = _clean_name(raw_name)
         parent_id = parent.id if parent is not None else None
         node = _find_child(db, user.id, parent_id, name)
         if node is None:
@@ -2065,6 +2084,7 @@ def _run_tool(
         parts = _path_parts(args.get("path"))
         if not parts:
             raise ToolError("要给出文件夹路径")
+        parts = _clean_parts(parts)
         parent, _ = _ensure_folder(db, user, parts[:-1])
         parent_id = parent.id if parent is not None else None
         if _find_child(db, user.id, parent_id, parts[-1]) is not None:
@@ -2079,10 +2099,16 @@ def _run_tool(
         parts = _path_parts(args.get("path"))
         if not parts:
             raise ToolError("要给出文件路径")
+        parts = _clean_parts(parts)
         content = str(args.get("content") or "")
         if len(content) > 200_000:
             raise ToolError("内容太长（超过 20 万字），先写个短版本或者分几段写吧")
         file_name = parts[-1]
+        # 配额锁必须在任何写操作（包括 _ensure_folder 建目录）之前，MySQL 下才能
+        # 结束旧只读快照；否则会把刚建的目录随 rollback 一起丢掉。
+        from . import quota_service
+
+        user = quota_service.lock_user_for_quota(db, user.id) or user
         parent, _ = _ensure_folder(db, user, parts[:-1])
         parent_id = parent.id if parent is not None else None
         existing = _find_child(db, user.id, parent_id, file_name)
@@ -2104,13 +2130,14 @@ def _run_tool(
         mime = mimetypes.guess_type(file_name)[0] or "text/plain"
         if existing is not None:
             old_sha = existing.blob_sha256
-            node_service.retain_blob(db, sha, size)
-            existing.blob_sha256 = sha
+            if old_sha != sha:
+                node_service.retain_blob(db, sha, size)
+                existing.blob_sha256 = sha
+                if old_sha:
+                    node_service.release_blob(db, old_sha)
             existing.size = size
             existing.mime = mime
             existing.updated_at = utcnow()
-            if old_sha and old_sha != sha:
-                node_service.release_blob(db, old_sha)
             action = "覆盖"
         else:
             node_service.create_file(db, user, parent_id, file_name, sha, size, mime)
@@ -2127,8 +2154,7 @@ def _run_tool(
         new_name = str(args.get("new_name") or "").strip().strip("/\\")
         if not new_name:
             raise ToolError("新名字不能为空")
-        if len(new_name) > 255:
-            raise ToolError("新名字太长了")
+        new_name = _clean_name(new_name)
         old_name = node.name
         node_service.rename_node(db, user, node, new_name)
         log_action(db, "ai_tool", user.id, {"tool": name, "from": old_name, "to": node.name})
@@ -2139,6 +2165,9 @@ def _run_tool(
         source = _resolve_path(db, user.id, str(args.get("source") or ""))
         if source is None:
             raise ToolError("找不到要复制的内容")
+        from . import quota_service
+
+        user = quota_service.lock_user_for_quota(db, user.id) or user
         target, _ = _ensure_folder(db, user, _path_parts(args.get("target_dir")))
         try:
             clone, added = node_service.copy_subtree(db, user, source, target.id if target is not None else None)

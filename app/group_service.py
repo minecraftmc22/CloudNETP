@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from . import chat_service as cs
 from . import notice_service as notice
 from .config import settings
+from .storage import defer_unlink
 from .models import (
     ChatConversation,
     ChatMember,
@@ -133,7 +134,7 @@ def save_avatar(db: Session, me: User, conv_id: int, raw: bytes) -> str:
     conv.updated_at = utcnow()
     db.flush()
     if old and old != name:
-        drop_avatar(old)
+        defer_unlink(db, avatar_path(old))
     cs._system_message(db, conv, f"{cs._name_of(me)} 更新了群头像")
     return name
 
@@ -144,9 +145,15 @@ def drop_avatar(name: str | None) -> None:
         path.unlink(missing_ok=True)
 
 
-def purge_storage(conv_id: int) -> None:
-    """群解散：删掉这个群的整个目录（群文件 + 群文件临时文件）。"""
+def purge_storage(conv_id: int, db=None) -> None:
+    """群解散：删掉这个群的整个目录（群文件 + 群文件临时文件）。
+
+    给了 db 且事务未提交时延迟到 commit 后执行，回滚不会丢群文件。
+    """
     root = _group_root(conv_id)
+    if db is not None:
+        defer_unlink(db, root)
+        return
     if root.is_dir():
         shutil.rmtree(root, ignore_errors=True)
 
@@ -331,7 +338,7 @@ def dissolve_group(db: Session, me: User, conv_id: int) -> dict[str, Any]:
     db.execute(delete(ChatMember).where(ChatMember.conversation_id == conv_id))
     db.delete(conv)
     db.flush()
-    purge_storage(conv_id)
+    defer_unlink(db, _group_root(conv_id))
     return {"ok": True, "dissolved": True}
 
 
@@ -713,5 +720,6 @@ def delete_file(db: Session, me: User, file_id: int) -> dict[str, Any]:
     )
     db.flush()
     db.refresh(conv)
-    path.unlink(missing_ok=True)
+    # 物理删除等路由层 commit 成功后再执行，事务回滚不会丢文件
+    defer_unlink(db, path)
     return {"ok": True, "used": int(conv.file_bytes)}

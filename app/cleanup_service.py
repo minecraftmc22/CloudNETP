@@ -200,7 +200,7 @@ def scan_unreferenced(
                 kept_by_refs += 1
                 continue
             db.execute(delete(Blob).where(Blob.sha256 == sha))
-            storage.delete_blob(sha)
+            storage.defer_delete_blob(db, sha)
             removed += 1
             freed += size
         db.flush()

@@ -18,15 +18,30 @@ from .config import settings
 from .fuzzy import matches as fuzzy_matches
 from .fuzzy import split_tokens as fuzzy_tokens
 from .models import (
+    AiChatMessage,
+    AiChatSession,
+    AppealAttachment,
+    AudioPref,
     AuditLog,
+    BanAppeal,
     Blob,
     BlockedBlob,
+    ChatBlock,
+    ChatConversation,
+    ChatMember,
+    ChatMemberNote,
+    ChatMessage,
+    ChatReport,
+    Feedback,
     Friendship,
+    GroupFile,
     Node,
     Notice,
+    QuickPickupItem,
     QuickTransfer,
     Share,
     ShareReport,
+    Sticker,
     UploadReservation,
     UploadSession,
     User,
@@ -448,9 +463,26 @@ def super_count(db: Session, *, exclude_id: int | None = None) -> int:
     return int(db.scalar(stmt) or 0)
 
 
+def _user_owned_ids(values) -> list[int]:
+    """物化成 Python id 列表：MySQL 不允许 DELETE 的子查询引用同一张表（1093）。"""
+    return [int(v) for v in values if v is not None]
+
+
 def purge_user(db: Session, user: User) -> dict:
-    """删除用户及其全部数据：节点、分享、上传会话、设置；blob 引用归零后自动清盘。"""
+    """删除用户及其全部数据：节点、分享、上传会话、设置；blob 引用归零后自动清盘。
+
+    这是后台删用户与自助注销共用的底层清理：除节点 / 分享外，还要把申诉附件
+    （blob 引用）、个人表情文件、意见反馈、聊天举报、看板娘会话、快传等一并处理，
+    否则只靠外键 CASCADE 会遗留 blob 引用和磁盘文件。磁盘删除全部延迟到事务
+    commit 之后，调用方回滚不会误删任何文件。
+    """
     uid = user.id
+    avatar = user.avatar
+    saved_avatar = user.ban_avatar_saved
+    cover = user.profile_cover
+    settings_row = db.scalar(select(UserSetting).where(UserSetting.user_id == uid))
+    background = settings_row.background_image if settings_row is not None else None
+
     shas = [
         s
         for s in db.scalars(
@@ -464,14 +496,107 @@ def purge_user(db: Session, user: User) -> dict:
     share_count = int(
         db.scalar(select(func.count()).select_from(Share).where(Share.user_id == uid)) or 0
     )
+    # 所有 id 列表都在删除前物化：MySQL 1093 不允许同表子查询 DELETE
+    node_ids = _user_owned_ids(db.scalars(select(Node.id).where(Node.user_id == uid)).all())
+    share_ids = _user_owned_ids(db.scalars(select(Share.id).where(Share.user_id == uid)).all())
+    quick_ids = _user_owned_ids(
+        db.scalars(
+            select(QuickTransfer.id).where(
+                or_(QuickTransfer.owner_id == uid, QuickTransfer.peer_id == uid)
+            )
+        ).all()
+    )
+    session_ids = _user_owned_ids(
+        db.scalars(select(AiChatSession.id).where(AiChatSession.user_id == uid)).all()
+    )
+    feedback_count = int(
+        db.scalar(select(func.count()).select_from(Feedback).where(Feedback.user_id == uid)) or 0
+    )
 
-# 分享先删：node_id 不是外键，留着会变成指向空气的记录
+    # 申诉附件：先删行并 flush、再 release_blob，否则归零兜底会查到自己这一行把
+    # ref_count 加回 1（与 account_service / appeal_attach_service 同一套顺序）。
+    attachment_shas = [
+        str(sha)
+        for sha in db.scalars(
+            select(AppealAttachment.sha256).where(AppealAttachment.user_id == uid)
+        ).all()
+        if sha
+    ]
+    db.execute(delete(AppealAttachment).where(AppealAttachment.user_id == uid))
+    db.flush()
+    for sha, times in Counter(attachment_shas).items():
+        ns.release_blob(db, sha, times)
+
+    # 个人表情：文件在 storage/chat 下、不进 blob 表，CASCADE 只删行不删盘
+    sticker_files = [
+        str(name)
+        for name in db.scalars(select(Sticker.file).where(Sticker.user_id == uid)).all()
+        if name
+    ]
+    db.execute(delete(Sticker).where(Sticker.user_id == uid))
+
+    # 举报记录先清：share_id / quick_id 都不是外键，留着会指向空气
+    if share_ids:
+        db.execute(delete(ShareReport).where(ShareReport.share_id.in_(share_ids)))
+    if quick_ids:
+        db.execute(delete(ShareReport).where(ShareReport.quick_id.in_(quick_ids)))
+        db.execute(delete(QuickPickupItem).where(QuickPickupItem.quick_id.in_(quick_ids)))
+        db.execute(delete(QuickTransfer).where(QuickTransfer.id.in_(quick_ids)))
+    # 看板娘：消息 → 会话；长期记忆存在 user_settings 里，跟着设置一起没
+    if session_ids:
+        db.execute(delete(AiChatMessage).where(AiChatMessage.session_id.in_(session_ids)))
+    db.execute(delete(AiChatSession).where(AiChatSession.user_id == uid))
+    # 每首歌的歌词偏好挂在节点上
+    if node_ids:
+        db.execute(delete(AudioPref).where(AudioPref.node_id.in_(node_ids)))
+    # 反馈与申诉属于账号数据，一并删除
+    db.execute(delete(Feedback).where(Feedback.user_id == uid))
+    db.execute(delete(BanAppeal).where(BanAppeal.user_id == uid))
+
+    # 聊天数据：被举报记录（reporter / target 任一涉及的 pending/已处理都留作审核记录）
+    # 不因删号丢失；拉黑关系、群备注、成员身份显式删，私聊会话若只剩对方则照样保留。
+    db.execute(
+        delete(ChatBlock).where(or_(ChatBlock.blocker_id == uid, ChatBlock.blocked_id == uid))
+    )
+    db.execute(
+        delete(ChatMemberNote).where(
+            or_(ChatMemberNote.owner_id == uid, ChatMemberNote.target_id == uid)
+        )
+    )
+    # 群文件：上传者被删不影响群文件本体（群共享副本），只把成员身份移除
+    db.execute(delete(ChatMember).where(ChatMember.user_id == uid))
+    # 已经删掉的群成员身份之外：群主被删要把群主顺位交给最早加入的成员，避免群
+    # 永远没人能管理；成员全走光的群连会话 / 消息 / 群文件一起回收。
+    owned_groups = db.scalars(
+        select(ChatConversation).where(
+            ChatConversation.kind == "group", ChatConversation.owner_id == uid
+        )
+    ).all()
+    for conv in owned_groups:
+        rest = [
+            row
+            for row in db.scalars(
+                select(ChatMember)
+                .where(ChatMember.conversation_id == conv.id)
+                .order_by(ChatMember.joined_at, ChatMember.user_id)
+            ).all()
+        ]
+        if rest:
+            conv.owner_id = int(rest[0].user_id)
+        else:
+            conv_id = conv.id
+            db.execute(delete(ChatMessage).where(ChatMessage.conversation_id == conv_id))
+            db.execute(delete(ChatMemberNote).where(ChatMemberNote.conversation_id == conv_id))
+            db.execute(delete(GroupFile).where(GroupFile.conversation_id == conv_id))
+            db.delete(conv)
+            storage.defer_unlink(db, settings.group_dir / str(int(conv_id)))
+
+    # 分享先删：node_id 不是外键，留着会变成指向空气的记录
     db.execute(delete(Share).where(Share.user_id == uid))
     db.execute(delete(Node).where(Node.user_id == uid))
     # 同一份内容可能出现在多个节点里：按出现次数递减，去重只减一次会让 ref_count 偏高、
     # blob 永远删不掉（purge_node 里用的是同一套 Counter 口径）
-    counts = Counter(shas)
-    for sha, times in counts.items():
+    for sha, times in Counter(shas).items():
         ns.release_blob(db, sha, times)
     db.execute(delete(UploadSession).where(UploadSession.user_id == uid))
     db.execute(delete(UploadReservation).where(UploadReservation.user_id == uid))
@@ -485,10 +610,26 @@ def purge_user(db: Session, user: User) -> dict:
     db.execute(delete(Notice).where(Notice.user_id == uid))
     db.delete(user)
     db.flush()
+
+    # 磁盘清理延迟到事务提交后：回滚不会把还在用的表情 / 头像文件删掉。
+    from . import chat_service, profile_service
+
+    for name in dict.fromkeys(sticker_files):
+        chat_service.drop_sticker_file(name, db, defer=True)
+    profile_service.drop_avatar(avatar, db, defer=True)
+    if saved_avatar and saved_avatar != avatar:
+        profile_service.drop_avatar(saved_avatar, db, defer=True)
+    profile_service.drop_cover(cover, db, defer=True)
+    if background:
+        profile_service.drop_background(background, db, defer=True)
+
     return {
         "nodes": node_count,
         "shares": share_count,
         "blobs": len(set(shas)),
+        "chats": len(session_ids),
+        "quick": len(quick_ids),
+        "feedback": feedback_count,
     }
 
 

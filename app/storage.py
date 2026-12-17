@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import mimetypes
 import os
 import re
@@ -19,8 +20,12 @@ from urllib.parse import quote
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from .config import settings
+
+log = logging.getLogger("uvicorn.error").getChild("cloudnetp.storage")
 
 CHUNK = 1024 * 1024  # 1 MiB
 
@@ -84,6 +89,86 @@ def delete_blob(sha256: str) -> None:
         blob_path(sha256).unlink(missing_ok=True)
     except ValueError:
         return
+
+
+# --------------------------------------------------------------------------- #
+# 事务提交后再删磁盘文件
+# --------------------------------------------------------------------------- #
+# release_blob / 群文件删除 / 盘符头像替换 等场景都发生在数据库事务提交之前。
+# 如果当场 unlink，后面任何异常导致事务回滚，数据库行还在、物理文件却没了。
+# 这里把删除动作挂在 Session.info 队列里：commit 成功才真正落盘，rollback /
+# 直接 close 则丢弃队列。
+_DEFERRED_KEY = "_cloudnetp_deferred_unlinks"
+_DEFERRED_COMMITTED = "_cloudnetp_deferred_committed"
+
+
+def _unlink_now(path: Path) -> None:
+    try:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:  # 删文件失败不能把业务请求变成 500
+        log.warning("清理磁盘文件失败 %s：%s", path, exc)
+
+
+def defer_unlink(db: Session, path: Path | None) -> None:
+    """把磁盘删除延迟到本事务 commit 之后；事务回滚则保留文件。
+
+    调用时没有活跃事务（例如刚 commit 完的收尾清理）就直接删，避免动作滞留在
+    一个永远等不到下次提交的队列里。
+    """
+    if path is None:
+        return
+    if db is None or not db.in_transaction():
+        _unlink_now(path)
+        return
+    queue = db.info.setdefault(_DEFERRED_KEY, [])
+    if path not in queue:
+        queue.append(path)
+
+
+def defer_delete_blob(db: Session, sha256: str) -> None:
+    try:
+        path = blob_path(sha256)
+    except ValueError:
+        return
+    defer_unlink(db, path)
+
+
+def _flush_deferred(db: Session) -> None:
+    queue = db.info.pop(_DEFERRED_KEY, None) or []
+    db.info.pop(_DEFERRED_COMMITTED, None)
+    for path in queue:
+        _unlink_now(path)
+
+
+def _discard_deferred(db: Session) -> None:
+    db.info.pop(_DEFERRED_KEY, None)
+    db.info.pop(_DEFERRED_COMMITTED, None)
+
+
+@event.listens_for(Session, "after_commit")
+def _deferred_after_commit(session: Session) -> None:  # pragma: no cover - 运行时副作用
+    if session.info.get(_DEFERRED_KEY):
+        session.info[_DEFERRED_COMMITTED] = True
+
+
+@event.listens_for(Session, "after_rollback")
+def _deferred_after_rollback(session: Session) -> None:  # pragma: no cover - 运行时副作用
+    _discard_deferred(session)
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _deferred_tx_end(session: Session, _transaction) -> None:  # pragma: no cover - 运行时副作用
+    # commit 后 SQLAlchemy 会结束事务；rollback / close 也会走到这里。
+    # 事务真正结束时才决定「落盘」还是「丢弃」。
+    if session.in_transaction():
+        return
+    if session.info.get(_DEFERRED_COMMITTED):
+        _flush_deferred(session)
+    else:
+        _discard_deferred(session)
 
 
 def blob_size(sha256: str) -> int:

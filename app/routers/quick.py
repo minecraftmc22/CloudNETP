@@ -65,6 +65,10 @@ def _pickup_nodes(db: Session, user: User, ids: list[int]) -> list[Node]:
         node = db.get(Node, node_id)
         if node is None or node.user_id != user.id or node.deleted_at:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不存在或无权访问")
+        # 待接收的站内快传暂存文件归 send 的生命周期管（接收方拒绝 / 过期会整棵回收），
+        # 不能被取件码引用，否则清理任务会把正在等 accept_send 的快传文件删掉。
+        if ns.pending_send_node(db, node, user.id):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "待接收的快传文件不能生成取件码")
         out.append(node)
     return out
 

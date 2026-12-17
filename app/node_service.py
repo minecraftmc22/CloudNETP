@@ -17,7 +17,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .models import AppealAttachment, Blob, Node, QuickTransfer, User, utcnow
-from .storage import blob_exists, delete_blob
+from .storage import blob_exists, defer_delete_blob, delete_blob
 from .fuzzy import matches as fuzzy_match
 from .fuzzy import normalize as fuzzy_normalize
 from .fuzzy import rank as fuzzy_rank
@@ -756,7 +756,8 @@ def release_blob(db: Session, sha256: str, count: int = 1) -> None:
         blob.ref_count = 1
         return
     db.delete(blob)
-    delete_blob(sha256)
+    # 磁盘文件等事务提交后再删：后面任何异常回滚都能保住 blob 文件
+    defer_delete_blob(db, sha256)
 
 
 def retain_blob(db: Session, sha256: str, size: int) -> Blob:
@@ -798,16 +799,23 @@ def create_file(
 
 
 def recalc_usage(db: Session, user: User) -> int:
-    """按 node 表重算已用空间（含回收站），避免增量记账漂移。"""
-    total = db.scalar(
-        select(func.coalesce(func.sum(Node.size), 0)).where(
-            Node.user_id == user.id,
-            Node.type == "file",
-            # 快传文件不占用户配额（过期由后台清理）
-            Node.quick_owned.is_(False),
-        )
+    """按 node 表重算已用空间（含回收站），避免增量记账漂移。
+
+    MySQL 默认 REPEATABLE READ：同事务前面普通 SELECT 已经建立旧快照，直接 SUM
+    看不到别的请求刚提交的节点，算完写回会把别人的用量覆盖掉。MySQL 下一律用
+    FOR UPDATE 当前读，并先 flush 本事务里刚做的节点改动。
+    """
+    db.flush()
+    stmt = select(Node.size).where(
+        Node.user_id == user.id,
+        Node.type == "file",
+        # 快传文件不占用户配额（过期由后台清理）
+        Node.quick_owned.is_(False),
     )
-    user.used_bytes = int(total or 0)
+    if db.get_bind().dialect.name == "mysql":
+        stmt = stmt.with_for_update()
+    total = sum(int(size or 0) for size in db.scalars(stmt).all())
+    user.used_bytes = int(total)
     return user.used_bytes
 
 

@@ -467,7 +467,7 @@ class QuickPickupSaveIn(CamelModel):
 
 
 class QuickReadIn(CamelModel):
-    # 不传 = 全部标为已读
+    # 不传（None）= 全部标为已读；显式传空列表 [] = 一个都不标
     ids: list[int] | None = Field(default=None, max_length=200)
 
 
@@ -851,7 +851,7 @@ class FriendAliasIn(CamelModel):
 
 
 class NoticeReadIn(CamelModel):
-    # 不给 ids = 全部标记已读
+    # 不给 ids（None）= 全部标记已读；显式传空列表 [] = 一个都不标
     ids: list[int] | None = None
 
 
