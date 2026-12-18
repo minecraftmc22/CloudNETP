@@ -260,6 +260,37 @@ def main():
                 f"parentId={ids['folder_a']}" in page.url and f"focus={ids['file_a']}" in page.url,
                 page.url,
             )
+            # 点「打开」只定位文件，不应把对话面板自己关掉
+            check("点卡片「打开」后对话面板保持打开", page.locator(".mchat.is-open").count() == 1)
+            page.locator(".mchat__card [data-card-locate]").nth(1).click()
+            page.wait_for_selector(
+                f".tile[data-id='{ids['file_b']}'].is-focus, .frow[data-id='{ids['file_b']}'].is-focus",
+                timeout=15000,
+            )
+            check("换一张卡片也能定位", f"parentId={ids['folder_b']}" in page.url, page.url)
+            check("换卡片定位后面板仍打开", page.locator(".mchat.is-open").count() == 1)
+
+            # 同一地址（hash 完全一致）再点「打开」：hashchange 不会触发，
+            # 文件页也必须重新高亮目标节点
+            page.goto(
+                f"{base}/#/files?parentId={ids['folder_b']}&focus={ids['file_b']}",
+                wait_until="domcontentloaded",
+            )
+            page.wait_for_selector(".tile.is-focus, .frow.is-focus", timeout=15000)
+            # 手动清掉首次高亮，确保下面断言的是「再次点击后重新高亮」而不是残留 class
+            page.evaluate("() => document.querySelectorAll('.is-focus').forEach((el) => el.classList.remove('is-focus'))")
+            check("清掉首次高亮后当前没有 is-focus", page.locator(".is-focus").count() == 0)
+            page.evaluate(
+                "async () => { const m = await import('/static/js/ui/mascot-chat.js');"
+                " m.openMascotChat(); }"
+            )
+            page.wait_for_selector(".mchat.is-open", timeout=15000)
+            page.locator(".mchat__card [data-card-locate]").nth(1).click()
+            page.wait_for_selector(
+                f".tile[data-id='{ids['file_b']}'].is-focus, .frow[data-id='{ids['file_b']}'].is-focus",
+                timeout=15000,
+            )
+            check("同一地址再点「打开」仍会高亮文件", True)
 
             page.evaluate(
                 "async () => { const m = await import('/static/js/ui/mascot-chat.js');"
@@ -278,6 +309,7 @@ def main():
                 f"parentId={ids['folder_b']}" in page.url and f"focus={ids['file_b']}" in page.url,
                 page.url,
             )
+            check("单结果自动定位后面板保持打开", page.locator(".mchat.is-open").count() == 1)
 
             # 回归：用户让云奈「把 X 移动到 Y」时，工具链通常是 locate_item（带 auto=locate）
             # 紧接 move_item。定位卡片不能在中途自动跳转 / 关面板——那会打断仍在进行的

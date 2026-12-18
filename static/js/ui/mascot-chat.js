@@ -1098,12 +1098,37 @@ function appendBot(item, { streaming = true } = {}) {
   };
 }
 
+/** 把 #/files?parentId=...&focus=... 的定位意图交给当前已挂载的文件页。
+ *
+ * 同 hash 再次点「打开」时，改 location.hash 不会触发 hashchange，文件页会
+ * 以为已经加载过而什么都不做（用户看到的就是「只关了对话框」）。这里用一个
+ * 轻量事件通知文件页立刻按新目标重载 / 高亮；文件页没挂载时由 hash 路由正常渲染。
+ */
+function requestFilesLocate(card) {
+  const parent = card.parentId == null ? "" : String(card.parentId);
+  const focus = card.nodeId == null ? "" : String(card.nodeId);
+  window.dispatchEvent(
+    new CustomEvent("files:locate", { detail: { parentId: parent, focus } })
+  );
+}
+
 function goToFilesNode(card) {
   const parent = card.parentId == null ? "" : String(card.parentId);
-  location.hash = `#/files?parentId=${encodeURIComponent(parent)}&focus=${encodeURIComponent(
+  const nextHash = `#/files?parentId=${encodeURIComponent(parent)}&focus=${encodeURIComponent(
     String(card.nodeId || "")
   )}`;
-  if (!state.inline) closeMascotChat();
+  if (location.hash === nextHash) {
+    // 地址没变：hashchange 不会触发，直接让当前文件页按事件重新定位
+    requestFilesLocate(card);
+    return;
+  }
+  // 地址变了：由 hashchange → route() 重建文件页（文件页会读取 hash 里的参数）
+  location.hash = nextHash;
+}
+
+/** 点到文件 / 文件夹的「打开」时：只把文件页定位到该节点，不关闭对话框。 */
+function locateFromCard(card) {
+  goToFilesNode(card);
 }
 
 function downloadNode(card) {

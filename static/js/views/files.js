@@ -250,6 +250,31 @@ export function renderFiles(root) {
   // 监听会在回收站等页面上继续响应 files:changed，把当前页面的列表数据串掉。
   window.addEventListener("files:changed", scheduleRefresh, on);
 
+  // 云奈 卡片的「打开」：即使当前 hash 已经是同一个 parentId/focus（改 hash 不会
+  // 触发 hashchange），也要按新目标切目录并高亮节点，不能只关对话框不跳转。
+  window.addEventListener(
+    "files:locate",
+    (event) => {
+      if (view.signal.aborted || !root.isConnected || !bodyEl.isConnected) return;
+      const detail = event.detail || {};
+      const rawParent = detail.parentId == null ? "" : String(detail.parentId);
+      const parentId = rawParent === "" ? null : Number(rawParent);
+      const focusId = Number(detail.focus || 0) || 0;
+      state.searchMode = false;
+      state.keyword = "";
+      searchEl.value = "";
+      state.focusId = focusId;
+      if (state.parentId === parentId) {
+        // 已经在目标目录：直接重新高亮（并滚过去），不用重新拉列表
+        highlightFocus();
+        return;
+      }
+      state.parentId = Number.isFinite(parentId) ? parentId : null;
+      load({ keepScroll: false });
+    },
+    on
+  );
+
   async function refreshUser() {
     try {
       const data = await api.get("/api/me");
@@ -343,6 +368,8 @@ export function renderFiles(root) {
     const target = bodyEl.querySelector(`[data-id="${state.focusId}"]`);
     state.focusId = 0;
     if (!target) return;
+    // 连续定位同一个节点时先清掉旧高亮再重加，让高亮动画重新触发
+    bodyEl.querySelectorAll(".is-focus").forEach((el) => el.classList.remove("is-focus"));
     target.classList.add("is-focus");
     target.scrollIntoView({ block: "center", behavior: "smooth" });
     window.setTimeout(() => target.classList.remove("is-focus"), 3600);
