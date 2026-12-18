@@ -1028,12 +1028,34 @@ def main() -> None:
         mmenu = js(
             "[...document.querySelectorAll('.popover .menu-item')].map((b) => b.textContent.trim())"
         )
-        check(any("禁言 10 分钟" in x for x in mmenu), f"成员菜单里有禁言档位（{mmenu}）")
+        check(any(x.strip() == "禁言" for x in mmenu), f"成员菜单里有「禁言」按钮（{mmenu}）")
         check(any("移出群聊" in x for x in mmenu), "成员菜单里有移出群聊")
         js(
             "[...document.querySelectorAll('.popover .menu-item')]"
-            ".find((b) => b.textContent.includes('禁言 10 分钟'))?.click()"
+            ".find((b) => b.textContent.trim() === '禁言')?.click()"
         )
+        check(wait_for("!!document.querySelector('.dialog .mute-presets')", 8), "点禁言弹出时长选择弹窗")
+        presets = js(
+            "[...document.querySelectorAll('.dialog .mute-preset')].map((b) => b.textContent.trim())"
+        )
+        check(
+            any("10 分钟" in x for x in presets) and any("自定义" in x for x in presets),
+            f"禁言弹窗有预设档位 + 自定义（{presets}）",
+        )
+        js(
+            "[...document.querySelectorAll('.dialog .mute-preset')]"
+            ".find((b) => b.textContent.includes('自定义'))?.click()"
+        )
+        check(
+            js("!document.querySelector('.dialog [data-mute-custom-row]')?.hidden") is True,
+            "点自定义显示数字 + 单位输入",
+        )
+        # 切回预设「10 分钟」并确认
+        js(
+            "[...document.querySelectorAll('.dialog .mute-preset')]"
+            ".find((b) => b.textContent.includes('10 分钟'))?.click()"
+        )
+        js("document.querySelector('.dialog [data-act=\"ok\"]')?.click()")
         check(wait_for(
             "/禁言中/.test(document.querySelector('.picker--group')?.innerText || '')", 10
         ), "禁言后成员列表出现「禁言中」")

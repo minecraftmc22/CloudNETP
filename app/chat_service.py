@@ -1379,6 +1379,146 @@ def forward(db: Session, me: User, message_id: int, conversation_ids: list[int])
     return {"created": created, "count": len(created)}
 
 
+def _forward_payload(db: Session, me: User, src: ChatMessage) -> dict[str, Any] | None:
+    """转发前的校验与 payload 快照：撤回 / 系统消息 / 文件必须是自己网盘里的。"""
+    if src.recalled_at:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "消息已撤回，转发不了")
+    if src.kind == "system":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "系统消息不能转发")
+    payload = payload_dict(src.payload) if src.payload else None
+    if src.kind == "file":
+        payload = payload_dict(src.payload) if src.payload else {}
+        ids = node_ids(payload)
+        if not ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件信息已损坏")
+        files = [
+            n
+            for n in db.scalars(select(Node).where(Node.id.in_(ids))).all()
+            if n.user_id == me.id and not n.deleted_at
+        ]
+        # 别人的文件先落到自己网盘（复用 blob），否则转发出去对方也下载不了
+        if len(files) != len(ids):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "这是他人分享的文件，请先「保存到我的文件」再转发"
+            )
+    return payload
+
+
+def _check_forward_target(db: Session, me: User, conv_id: int) -> ChatConversation:
+    conv, member = require_member(db, conv_id, me)
+    if conv.kind == "group":
+        denied = _mute_error(member)
+        if denied:
+            raise denied
+    if conv.kind == "direct":
+        rows = members_of(db, conv.id)
+        peer_id = next((r.user_id for r in rows if r.user_id != me.id), None)
+        if peer_id is None or not _are_friends(db, me.id, peer_id):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "有会话已不是好友关系")
+    return conv
+
+
+def forward_messages(
+    db: Session,
+    me: User,
+    message_ids: list[int],
+    conversation_ids: list[int],
+    *,
+    merge: bool = False,
+) -> dict[str, Any]:
+    """批量转发多条消息。
+
+    - merge=True：合并成一条文本（多行拼接，每条前面可带发送者名）、发往每个目标会话
+    - merge=False：逐条转发，保持原消息类型与顺序
+    全部消息必须先校验通过（同一会话、未撤回、非系统消息），避免转一半报错。
+    """
+    ids = [int(i) for i in dict.fromkeys(message_ids or [])]
+    if not ids:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有选择消息")
+    if len(ids) > 100:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "一次最多转发 100 条")
+    targets = [int(i) for i in dict.fromkeys(conversation_ids or [])]
+    if not targets:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "选一个要转发到的会话")
+    if len(targets) > 10:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "一次最多转发到 10 个会话")
+
+    rows = list(db.scalars(select(ChatMessage).where(ChatMessage.id.in_(ids))).all())
+    by_id = {m.id: m for m in rows}
+    if any(i not in by_id for i in ids):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "消息不存在")
+    # 按传入顺序排列；必须来自同一个会话，且当前用户是成员
+    sources = [by_id[i] for i in ids]
+    conv_ids_src = {m.conversation_id for m in sources}
+    if len(conv_ids_src) != 1:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "一次只能转发同一个会话里的消息")
+    require_member(db, sources[0].conversation_id, me)
+    prepared = [_forward_payload(db, me, m) for m in sources]
+    for conv_id in targets:
+        _check_forward_target(db, me, conv_id)
+
+    created: list[int] = []
+    for conv_id in targets:
+        conv = db.get(ChatConversation, conv_id)
+        if merge:
+            lines = []
+            for src in sources:
+                text = _merge_line(db, src)
+                if text:
+                    lines.append(text)
+            text = "\n".join(lines)[:4000] or "（无内容）"
+            msg = ChatMessage(
+                conversation_id=conv.id,
+                sender_id=me.id,
+                kind="text",
+                body=text,
+                payload=None,
+                forwarded_from=sources[0].id,
+                created_at=utcnow(),
+            )
+            db.add(msg)
+            db.flush()
+            conv.last_message_id = msg.id
+            conv.last_message_at = msg.created_at
+            conv.updated_at = msg.created_at
+            created.append(msg.id)
+            continue
+        for src, payload in zip(sources, prepared):
+            msg = ChatMessage(
+                conversation_id=conv.id,
+                sender_id=me.id,
+                kind=src.kind if src.kind in ("text", "image", "file", "sticker") else "text",
+                body=src.body or "",
+                payload=json.dumps(payload, ensure_ascii=False) if payload else None,
+                forwarded_from=src.id,
+                created_at=utcnow(),
+            )
+            db.add(msg)
+            db.flush()
+            conv.last_message_id = msg.id
+            conv.last_message_at = msg.created_at
+            conv.updated_at = msg.created_at
+            created.append(msg.id)
+    return {"created": created, "count": len(created)}
+
+
+def _merge_line(db: Session, msg: ChatMessage) -> str:
+    """合并转发时单条消息的文本表示：文本原样，图片/表情/文件用 [图片] 之类占位。"""
+    if msg.kind == "text":
+        return (msg.body or "").strip()
+    if msg.kind == "image":
+        return "[图片]"
+    if msg.kind == "sticker":
+        return "[表情]"
+    if msg.kind == "file":
+        data = payload_dict(msg.payload)
+        names = [str(n.get("name") or "") for n in payload_nodes(data) if n.get("name")]
+        if names:
+            return f"[文件] {'、'.join(names)}"
+        return "[文件]"
+    return (msg.body or "").strip()
+
+
 def save_files(db: Session, me: User, message_id: int) -> dict[str, Any]:
     """把聊天里的文件存进自己的网盘（复用 blob，只增引用）。"""
     msg = db.get(ChatMessage, int(message_id))

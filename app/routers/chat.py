@@ -22,6 +22,7 @@ from ..schemas import (
     ChatAdminIn,
     ChatDirectIn,
     ChatForwardIn,
+    ChatForwardManyIn,
     ChatGroupIn,
     ChatGroupPatch,
     ChatJoinIn,
@@ -479,6 +480,19 @@ def forward_message(
 ) -> dict:
     check_origin(request)
     result = cs.forward(db, user, message_id, payload.conversation_ids)
+    db.commit()
+    return result
+
+
+@router.post("/messages/forward", status_code=status.HTTP_201_CREATED)
+def forward_messages(
+    payload: ChatForwardManyIn, request: Request, db: DbSession, user: CurrentUser
+) -> dict:
+    """批量转发：merge=True 合并成一条文本，False 逐条转发。"""
+    check_origin(request)
+    result = cs.forward_messages(
+        db, user, payload.message_ids, payload.conversation_ids, merge=payload.merge
+    )
     db.commit()
     return result
 

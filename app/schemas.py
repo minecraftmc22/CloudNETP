@@ -935,6 +935,13 @@ class ChatForwardIn(CamelModel):
     conversation_ids: list[int] = Field(min_length=1, max_length=10)
 
 
+class ChatForwardManyIn(CamelModel):
+    message_ids: list[int] = Field(min_length=1, max_length=100)
+    conversation_ids: list[int] = Field(min_length=1, max_length=10)
+    # 合并成一条文本发送；False = 逐条转发
+    merge: bool = False
+
+
 class ChatReportIn(CamelModel):
     reason: str = Field(min_length=1, max_length=200)
 

@@ -1519,3 +1519,135 @@
     min-width: 0;
   }
 }
+
+/* ------------------------------------------------------------
+   消息多选 / 仅本地删除 / 批量操作
+   ------------------------------------------------------------ */
+.chat-thread.is-selecting .msg__more {
+  display: none;
+}
+.chat-thread .icon-btn[hidden] {
+  display: none;
+}
+.chat-selectbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--stroke-hair);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  min-width: 0;
+}
+.chat-selectbar[hidden] {
+  display: none;
+}
+.chat-selectbar__count {
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.chat-batchbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--stroke-hair);
+  background: var(--nav-a);
+  backdrop-filter: blur(18px);
+}
+.chat-batchbar[hidden] {
+  display: none;
+}
+.chat-batchbar__count {
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.chat-compose.is-selecting {
+  display: none;
+}
+.msg.is-selectable {
+  cursor: pointer;
+  border-radius: var(--radius-m);
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.msg.is-selectable:hover {
+  background: var(--fill-subtle);
+}
+.msg.is-picked {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.msg__pick {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1.5px solid var(--stroke-strong);
+  background: var(--layer-2);
+  color: transparent;
+  transition: all var(--dur-fast) var(--ease-standard);
+}
+.msg__pick .icon {
+  width: 13px;
+  height: 13px;
+}
+.msg.is-picked .msg__pick {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.msg--system.is-selectable {
+  cursor: default;
+}
+
+/* 禁言弹窗：预设档位 + 自定义时长 */
+.mute-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.mute-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mute-preset {
+  cursor: pointer;
+  border: 1px solid var(--stroke-hair);
+  background: var(--fill-subtle);
+  color: var(--text-2);
+  transition: all var(--dur-fast) var(--ease-standard);
+}
+.mute-preset:hover {
+  background: var(--fill-hover);
+  color: var(--text-1);
+}
+.mute-preset.is-active {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 600;
+}
+.mute-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mute-custom[hidden] {
+  display: none;
+}
+.mute-custom .textbox {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.mute-custom .selectbox {
+  flex: 0 0 104px;
+}

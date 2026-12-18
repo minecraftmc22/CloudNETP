@@ -42,6 +42,33 @@ const KINDS = {
 // 文档级监听（点面板外面收起表情）跟着视图走：每次进聊天页换一个新控制器
 let docView = null;
 
+/** 仅本地删除的消息 id：存在浏览器 localStorage，按账号 + 会话分键，不上传服务端。
+ *  换浏览器 / 清站点数据后这些消息会重新出现，其他人完全不受影响。 */
+const LOCAL_DEL_KEY = "cloudnetp.chat.deleted.v1";
+function localDeletedAll() {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(LOCAL_DEL_KEY) || "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+function localDeletedFor(convId) {
+  const bucket = localDeletedAll()[String(convId)];
+  return new Set(Array.isArray(bucket) ? bucket.map(Number).filter((id) => id > 0) : []);
+}
+function rememberLocalDeleted(convId, ids) {
+  const all = localDeletedAll();
+  const key = String(convId);
+  const merged = new Set([...(all[key] || []).map(Number), ...ids.map(Number)]);
+  all[key] = [...merged].slice(-5000);
+  try {
+    window.localStorage.setItem(LOCAL_DEL_KEY, JSON.stringify(all));
+  } catch {
+    /* 隐私模式 / 配额满：本次会话仍隐藏，只是刷新后回来 */
+  }
+}
+
 export function renderChat(root, { sub = "" } = {}) {
   // 上一份文档级监听先撤掉，否则点一下会命中一串残留监听（它们操作的是已卸载的旧 DOM）
   docView?.abort();
@@ -49,6 +76,8 @@ export function renderChat(root, { sub = "" } = {}) {
   hideStickerPreview();
 
   const me = store.get().user || {};
+  // localStorage 里按「当前账号 + 会话」分桶，同一浏览器换账号登录互不影响
+  const localDelKey = (convId) => `${Number(me.id) || 0}:${Number(convId) || 0}`;
   const state = {
     convs: [],
     current: null,
@@ -76,6 +105,10 @@ export function renderChat(root, { sub = "" } = {}) {
     recallSync: new Date(Date.now() - 60_000).toISOString(),
     // 已应用过的撤回补发 id：轮询带 30s 重叠，去重避免反复替换
     recallSynced: new Set(),
+    // 多选消息：null = 未进入多选模式；Set<number> = 已选消息 id
+    selecting: null,
+    // 本浏览器仅本地删除的消息 id（localStorage 持久化，仅当前账号当前会话）
+    localDeleted: new Set(),
     query: "",
     timer: 0,
     listTimer: 0,
@@ -374,6 +407,7 @@ export function renderChat(root, { sub = "" } = {}) {
   }
 
   function msgHtml(msg) {
+    const selecting = state.selecting !== null;
     if (msg.kind === "system") {
       return H`<div class="msg msg--system" data-mid="${msg.id}">
           <span class="msg__system">${escapeHtml(systemText(msg))}</span>
@@ -388,8 +422,17 @@ export function renderChat(root, { sub = "" } = {}) {
     // 备注优先：群里我给他起的名字 > 好友备注（后端已在 members 里合并好）
     const member = state.current?.members?.find((m) => m.id === sender.id);
     const senderName = member?.alias || sender.displayName || "";
+    const picked = selecting && state.selecting.has(Number(msg.id));
     return H`
-      <div class="msg ${mine ? "msg--mine" : ""}" data-mid="${msg.id}" data-kind="${msg.kind}">
+      <div class="msg ${mine ? "msg--mine" : ""}${selecting ? " is-selectable" : ""}${picked ? " is-picked" : ""}"
+           data-mid="${msg.id}" data-kind="${msg.kind}">
+        ${
+          selecting
+            ? H`<span class="msg__pick" data-act="pick-msg" data-mid="${msg.id}" aria-hidden="true">
+                 <svg class="icon icon--s"><use href="#i-check"/></svg>
+               </span>`
+            : ""
+        }
         <span class="msg__avatar" data-uid="${sender.id || 0}" title="${escapeHtml(senderName)}">${avatarMarkup(
           member ? { ...sender, displayName: senderName } : sender
         )}</span>
@@ -453,10 +496,30 @@ export function renderChat(root, { sub = "" } = {}) {
                  <svg class="icon"><use href="#i-info"/></svg></button>`
             : ""
         }
+        ${
+          state.selecting === null
+            ? H`<button class="icon-btn" type="button" data-act="select-mode" title="${t("多选")}" aria-label="${t("多选")}">
+                 <svg class="icon"><use href="#i-list"/></svg></button>`
+            : ""
+        }
+      </div>
+      <div class="chat-selectbar" data-selectbar hidden>
+        <span class="chat-selectbar__count">${t("已选 {n} 条", { n: state.selecting?.size || 0 })}</span>
+        <span class="grow"></span>
+        <button class="btn btn--subtle btn--sm" type="button" data-act="select-all">${t("全选")}</button>
+        <button class="btn btn--subtle btn--sm" type="button" data-act="sel-cancel">${t("取消多选")}</button>
       </div>
       <div class="chat-feed" data-feed>
         <button class="chat-more" type="button" data-act="older" hidden>${t("加载更早的消息")}</button>
         <div class="chat-feed__list" data-feed-list></div>
+      </div>
+      <div class="chat-batchbar" data-batchbar hidden>
+        <span class="chat-batchbar__count" data-batch-count>${t("已选 {n} 条", { n: state.selecting?.size || 0 })}</span>
+        <span class="grow"></span>
+        <button class="btn btn--subtle btn--sm" type="button" data-act="batch-copy">${t("复制")}</button>
+        <button class="btn btn--subtle btn--sm" type="button" data-act="batch-forward">${t("合并发送")}</button>
+        <button class="btn btn--subtle btn--sm" type="button" data-act="batch-forward-one">${t("逐条发送")}</button>
+        <button class="btn btn--subtle btn--sm btn--danger" type="button" data-act="batch-delete">${t("删除")}</button>
       </div>
       <div class="chat-compose">
         <div class="chat-reply" data-reply-bar hidden>
@@ -523,6 +586,7 @@ export function renderChat(root, { sub = "" } = {}) {
     });
     fit();
     paintComposerState();
+    paintSelection();
   }
 
   /** 输入框可用状态：被拉黑 / 被禁言时锁住，并把原因写在输入框里 */
@@ -607,6 +671,8 @@ export function renderChat(root, { sub = "" } = {}) {
     // @ 提及同理：成员名单是按会话算的
     state.mentions.clear();
     state.mentionAll = false;
+    state.selecting = null;
+    state.localDeleted = localDeletedFor(localDelKey(conv.id));
     bodyEl.classList.add("is-thread");
     paintList();
     paintThread();
@@ -619,9 +685,10 @@ export function renderChat(root, { sub = "" } = {}) {
     try {
       const data = await api.get(`/api/chat/conversations/${conv.id}/messages`);
       if (!root.isConnected || state.current?.id !== conv.id) return;
-      state.messages = data.items || [];
+      // 仅本地删除：拉回来的整页也要过滤，否则刷新后又出现
+      state.messages = (data.items || []).filter((m) => !state.localDeleted.has(Number(m.id)));
       state.hasMore = Boolean(data.hasMore);
-      state.lastId = state.messages.reduce((max, m) => Math.max(max, m.id), 0);
+      state.lastId = (data.items || []).reduce((max, m) => Math.max(max, m.id), 0);
       paintFeed();
       await markRead();
     } catch (err) {
@@ -652,10 +719,13 @@ export function renderChat(root, { sub = "" } = {}) {
         `/api/chat/conversations/${state.current.id}/messages?after=${state.lastId}` +
           `&recalledSince=${encodeURIComponent(state.recallSync)}`
       );
-      const items = data.items || [];
+      const rawItems = data.items || [];
+      const items = rawItems.filter((m) => !state.localDeleted.has(Number(m.id)));
       applyRecallUpdates(data.updated || []);
       // 推进增量时间点；留 30s 重叠容忍两端时钟差，重复补发靠 recallSynced 去重
       state.recallSync = new Date(startedAt.getTime() - 30_000).toISOString();
+      // lastId 按原始列表推进：被本地删除的消息也要越过，否则每轮都重复拉同一段
+      state.lastId = Math.max(state.lastId, ...rawItems.map((m) => m.id));
       if (!items.length || !root.isConnected) return;
       const list = mainEl.querySelector("[data-feed-list]");
       if (!list) return;
@@ -663,7 +733,6 @@ export function renderChat(root, { sub = "" } = {}) {
       const atBottom = feed ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120 : true;
       list.insertAdjacentHTML("beforeend", items.map(msgHtml).join(""));
       state.messages.push(...items);
-      state.lastId = Math.max(state.lastId, ...items.map((m) => m.id));
       if (atBottom) scrollToEnd();
       await markRead();
     } catch {
@@ -696,8 +765,9 @@ export function renderChat(root, { sub = "" } = {}) {
       const data = await api.get(
         `/api/chat/conversations/${state.current.id}/messages?before=${before}`
       );
-      const items = data.items || [];
-      state.hasMore = items.length >= 30;
+      const rawItems = data.items || [];
+      const items = rawItems.filter((m) => !state.localDeleted.has(Number(m.id)));
+      state.hasMore = rawItems.length >= 30;
       if (items.length) {
         state.messages = [...items, ...state.messages];
         const list = mainEl.querySelector("[data-feed-list]");
@@ -818,21 +888,26 @@ export function renderChat(root, { sub = "" } = {}) {
     if (box) box.hidden = true;
   }
 
-  /** 把光标前那个孤立的 @ 替换成 @名字（找不到就接在末尾） */
-  function applyMention(name, uid) {
+  /** 把光标前那个孤立的 @ 替换成 @名字（找不到就接在末尾）。
+   *  ``explicit=true``（右键菜单「@ 他」）时不依赖输入框里已有的 @：直接追加 @名字。 */
+  function applyMention(name, uid, { explicit = false } = {}) {
     const input = mainEl.querySelector("[data-input]");
     if (!input || input.disabled) return;
     const caret = input.selectionStart ?? input.value.length;
     const before = input.value.slice(0, caret);
     const at = before.lastIndexOf("@");
     const lone = at >= 0 && (at === 0 || /[\s\n]/.test(before[at - 1]));
-    const token = `@${name} `;
-    if (lone) {
+    const token = explicit
+      ? before && !/[\s\n]$/.test(before)
+        ? ` @${name} `
+        : `@${name} `
+      : `@${name} `;
+    if (lone && !explicit) {
       input.value = before.slice(0, at) + token + input.value.slice(caret);
     } else {
       input.value = before + token + input.value.slice(caret);
     }
-    const pos = (lone ? at : caret) + token.length;
+    const pos = (lone && !explicit ? at : caret) + token.length;
     input.focus();
     input.setSelectionRange(pos, pos);
     input.dispatchEvent(new Event("input"));
@@ -1202,7 +1277,192 @@ export function renderChat(root, { sub = "" } = {}) {
         onClick: () => reportMessage(msg),
       });
     }
+    items.push({ sep: true });
+    if (msg.kind !== "system") {
+      items.push({
+        label: t("多选"),
+        icon: "i-check",
+        onClick: () => startSelecting(msg),
+      });
+    }
+    items.push({
+      label: t("删除这条消息"),
+      icon: "i-trash",
+      danger: true,
+      onClick: () => void deleteMessagesLocal([msg]),
+    });
     openMenu({ x, y, items, anchor });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 仅本地删除消息                                                     */
+  /* ---------------------------------------------------------------- */
+  async function deleteMessagesLocal(msgs, { skipConfirm = false } = {}) {
+    const ids = [
+      ...new Set(
+        msgs
+          .filter((m) => m && m.kind !== "system")
+          .map((m) => Number(m.id))
+          .filter((id) => id > 0 && !state.localDeleted.has(id))
+      ),
+    ];
+    if (!ids.length) {
+      Toast.info(t("没有可删除的消息"));
+      return false;
+    }
+    if (!skipConfirm) {
+      const ok = await Dialog.confirm({
+        title: t("删除消息"),
+        message: t("只会在你这边隐藏，其他人的聊天里照常显示。"),
+        confirmText: t("删除"),
+        danger: true,
+      });
+      if (!ok) return false;
+    }
+    // 只存在浏览器本地（localStorage），不删服务端数据、对方与其他浏览器照旧能看到
+    for (const id of ids) state.localDeleted.add(id);
+    rememberLocalDeleted(localDelKey(state.current?.id || 0), ids);
+    state.messages = state.messages.filter((m) => !ids.includes(Number(m.id)));
+    if (state.reply && ids.includes(Number(state.reply.id))) cancelReply();
+    for (const id of ids) {
+      const el = mainEl.querySelector(`.msg[data-mid="${id}"]`);
+      if (el) el.remove();
+    }
+    Toast.success(t("已删除"));
+    return true;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 多选消息                                                          */
+  /* ---------------------------------------------------------------- */
+  function startSelecting(firstMsg = null) {
+    state.selecting = new Set();
+    if (firstMsg && firstMsg.kind !== "system") state.selecting.add(Number(firstMsg.id));
+    paintFeed();
+    paintSelection();
+  }
+
+  function stopSelecting() {
+    state.selecting = null;
+    paintFeed();
+    paintSelection();
+  }
+
+  function togglePick(mid) {
+    if (state.selecting === null) return;
+    const id = Number(mid);
+    if (state.selecting.has(id)) state.selecting.delete(id);
+    else state.selecting.add(id);
+    const el = mainEl.querySelector(`.msg[data-mid="${id}"]`);
+    if (el) el.classList.toggle("is-picked", state.selecting.has(id));
+    paintSelection();
+  }
+
+  function selectedMessages() {
+    if (!state.selecting) return [];
+    return state.messages
+      .filter((m) => state.selecting.has(Number(m.id)))
+      .sort((a, b) => a.id - b.id);
+  }
+
+  function paintSelection() {
+    const selecting = state.selecting !== null;
+    const bar = mainEl.querySelector("[data-selectbar]");
+    if (bar) bar.hidden = !selecting;
+    const batch = mainEl.querySelector("[data-batchbar]");
+    if (batch) batch.hidden = !selecting;
+    const compose = mainEl.querySelector(".chat-compose");
+    if (compose) compose.classList.toggle("is-selecting", selecting);
+    const head = mainEl.querySelector("[data-thread-head]");
+    if (head) head.classList.toggle("is-selecting", selecting);
+    const selectBtn = mainEl.querySelector('[data-act="select-mode"]');
+    if (selectBtn) selectBtn.hidden = selecting;
+    if (!selecting) return;
+    const count = state.selecting.size;
+    const label = t("已选 {n} 条", { n: count });
+    const countEl = mainEl.querySelector(".chat-selectbar__count");
+    if (countEl) countEl.textContent = label;
+    const batchCount = mainEl.querySelector("[data-batch-count]");
+    if (batchCount) batchCount.textContent = label;
+    const allBtn = mainEl.querySelector('[data-act="select-all"]');
+    if (allBtn) {
+      const ids = state.messages.filter((m) => m.kind !== "system").map((m) => Number(m.id));
+      allBtn.textContent = ids.length && ids.every((id) => state.selecting.has(id)) ? t("取消全选") : t("全选");
+    }
+    for (const id of ["batch-copy", "batch-forward", "batch-forward-one", "batch-delete"]) {
+      const btn = mainEl.querySelector(`[data-act="${id}"]`);
+      if (btn) btn.disabled = count === 0;
+    }
+  }
+
+  function toggleSelectAll() {
+    if (!state.selecting) return;
+    const ids = state.messages.filter((m) => m.kind !== "system").map((m) => Number(m.id));
+    const allOn = ids.length > 0 && ids.every((id) => state.selecting.has(id));
+    state.selecting = allOn ? new Set() : new Set(ids);
+    for (const m of state.messages) {
+      const el = mainEl.querySelector(`.msg[data-mid="${m.id}"]`);
+      if (el) el.classList.toggle("is-picked", state.selecting.has(Number(m.id)));
+    }
+    paintSelection();
+  }
+
+  async function batchCopy() {
+    const msgs = selectedMessages();
+    if (!msgs.length) return;
+    const { copyText } = await import("../ui/clipboard.js");
+    const lines = msgs
+      .map((m) => {
+        if (m.kind === "text") return m.body || "";
+        if (m.kind === "image" || m.kind === "sticker") {
+          const name = (m.payload || {}).name || "";
+          return `${location.origin}/api/chat/media/${name}`;
+        }
+        if (m.kind === "file") {
+          return ((m.payload || {}).nodes || [])
+            .map((n) => n.name)
+            .filter(Boolean)
+            .join("\n");
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (!lines.length) {
+      Toast.info(t("选中的消息没有可以直接复制的内容"));
+      return;
+    }
+    const ok = await copyText(lines.join("\n"));
+    ok ? Toast.success(t("已复制 {n} 条", { n: msgs.length })) : Toast.error(t("复制失败"));
+  }
+
+  async function batchForward(merge) {
+    const msgs = selectedMessages();
+    if (!msgs.length) return;
+    const targets = await pickConversations({
+      title: merge ? t("合并发送到") : t("逐条发送到"),
+      confirmText: merge ? t("合并发送") : t("逐条发送"),
+      excludeId: state.current?.id || 0,
+    });
+    if (!targets.length) return;
+    try {
+      const data = await api.post("/api/chat/messages/forward", {
+        messageIds: msgs.map((m) => m.id),
+        conversationIds: targets,
+        merge,
+      });
+      Toast.success(t("已发送 {n} 条", { n: data.count || 0 }));
+      await loadConversations({ silent: true });
+      stopSelecting();
+    } catch (err) {
+      Toast.error(err?.message || t("发送失败"));
+    }
+  }
+
+  async function batchDelete() {
+    const msgs = selectedMessages();
+    if (!msgs.length) return;
+    const ok = await deleteMessagesLocal(msgs);
+    if (ok) stopSelecting();
   }
 
   /** 图片转 PNG 再进剪贴板：GIF / WebP 直接写会被拒，画一帧出来 */
@@ -2079,6 +2339,12 @@ export function renderChat(root, { sub = "" } = {}) {
           x: event.clientX,
           y: event.clientY,
           onChanged: () => void loadConversations({ silent: true }),
+          onMention: (m) => {
+            const input = mainEl.querySelector("[data-input]");
+            if (!input || input.disabled) return;
+            applyMention(mentionName(m), m.id, { explicit: true });
+            closeMentionPicker();
+          },
         });
         if (shown) {
           event.preventDefault();
@@ -2086,9 +2352,14 @@ export function renderChat(root, { sub = "" } = {}) {
         }
       }
     }
-    // 消息（含表情气泡）：右键等同点「更多」
+    // 消息（含表情气泡）：右键等同点「更多」；多选模式下右键也切换选中
     const msgEl = event.target.closest(".msg[data-mid]");
     if (!msgEl || msgEl.classList.contains("msg--system")) return;
+    if (state.selecting !== null) {
+      event.preventDefault();
+      togglePick(msgEl.dataset.mid);
+      return;
+    }
     const msg = messageById(msgEl.dataset.mid);
     if (!msg) return;
     event.preventDefault();
@@ -2096,6 +2367,17 @@ export function renderChat(root, { sub = "" } = {}) {
   });
 
   mainEl.addEventListener("click", (event) => {
+    // 多选模式下：点消息行 / 勾选圈都切换选中；不要触发里面的预览 / 放大等动作
+    if (state.selecting !== null) {
+      const msgEl = event.target.closest(".msg[data-mid]");
+      if (msgEl) {
+        if (msgEl.classList.contains("msg--system")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        togglePick(msgEl.dataset.mid);
+        return;
+      }
+    }
     // 点头像 = 进个人主页（悬停出名片只是预览）
     const avatarHit = event.target.closest(".msg__avatar[data-uid]");
     if (avatarHit && Number(avatarHit.dataset.uid)) {
@@ -2140,10 +2422,44 @@ export function renderChat(root, { sub = "" } = {}) {
       if (msg) void saveFiles(msg);
       return;
     }
+    if (act === "select-mode") {
+      if (state.selecting === null) startSelecting();
+      else stopSelecting();
+      return;
+    }
+    if (act === "sel-cancel") {
+      stopSelecting();
+      return;
+    }
+    if (act === "select-all") {
+      toggleSelectAll();
+      return;
+    }
+    if (act === "pick-msg") {
+      togglePick(btn.dataset.mid);
+      return;
+    }
+    if (act === "batch-copy") {
+      void batchCopy();
+      return;
+    }
+    if (act === "batch-forward") {
+      void batchForward(true);
+      return;
+    }
+    if (act === "batch-forward-one") {
+      void batchForward(false);
+      return;
+    }
+    if (act === "batch-delete") {
+      void batchDelete();
+      return;
+    }
     if (act === "back") {
       bodyEl.classList.remove("is-thread");
       state.current = null;
       state.messages = [];
+      state.selecting = null;
       history.replaceState(null, "", "#/chat");
       paintThread();
       return;

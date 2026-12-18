@@ -6,20 +6,28 @@
  * - 管理员：只能禁言 / 移出普通成员，不能碰群主和同级管理员
  */
 import { api, escapeHtml } from "../api.js";
-import { t } from "../i18n.js";
+import { H, t } from "../i18n.js";
 import { Dialog } from "./dialog.js";
 import { openMenu } from "./menu.js";
 import { Toast } from "./toast.js";
 
-/** 常用档位；服务端上限 30 天，这里不放开。写成函数是因为 t() 要按当前语言现算 */
+/** 禁言预设档位；服务端上限 30 天。写成函数是因为 t() 要按当前语言现算 */
 function muteOptions() {
   return [
-    { label: t("禁言 10 分钟"), minutes: 10 },
-    { label: t("禁言 1 小时"), minutes: 60 },
-    { label: t("禁言 1 天"), minutes: 1440 },
-    { label: t("禁言 7 天"), minutes: 10080 },
+    { label: t("10 分钟"), minutes: 10 },
+    { label: t("1 小时"), minutes: 60 },
+    { label: t("6 小时"), minutes: 360 },
+    { label: t("1 天"), minutes: 1440 },
+    { label: t("7 天"), minutes: 10080 },
   ];
 }
+
+const MUTE_UNITS = [
+  { label: "分钟", unit: "minute", factor: 1 },
+  { label: "小时", unit: "hour", factor: 60 },
+  { label: "天", unit: "day", factor: 1440 },
+];
+const MUTE_MAX_MINUTES = 30 * 24 * 60;
 
 /** 服务端只在「禁言还没过期」时下发 muteUntil，所以有值就是禁言中 */
 export function isMuted(member) {
@@ -54,6 +62,91 @@ async function muteMember(conv, member, minutes, onChanged) {
   } catch (err) {
     Toast.error(err?.message || t("操作失败"));
   }
+}
+
+/** 禁言弹窗：预设档位 + 自定义时长（数字 + 单位），确认后提交；取消返回 null */
+function askMuteMinutes(conv, member, onChanged) {
+  const name = escapeHtml(member.alias || member.displayName || "");
+  let picked = 10; // 默认「10 分钟」
+  let custom = false;
+  const html = H`
+    <div class="mute-dialog">
+      <p class="dialog__hint">${t("选择禁言「{name}」的时长。", { name })}</p>
+      <div class="mute-presets">
+        ${muteOptions()
+          .map(
+            (opt, idx) => H`<button type="button" class="chip mute-preset ${idx === 0 ? "is-active" : ""}"
+              data-mute-min="${opt.minutes}">${escapeHtml(opt.label)}</button>`
+          )
+          .join("")}
+        <button type="button" class="chip mute-preset" data-mute-custom>${t("自定义")}</button>
+      </div>
+      <div class="mute-custom" data-mute-custom-row hidden>
+        <span class="textbox">
+          <input type="number" min="1" max="43200" step="1" value="30" data-mute-num inputmode="numeric">
+        </span>
+        <span class="selectbox">
+          <select data-mute-unit>
+            ${MUTE_UNITS.map((u) => H`<option value="${u.unit}">${t(u.label)}</option>`).join("")}
+          </select>
+          <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+        </span>
+      </div>
+      <p class="field__error" data-mute-error hidden></p>
+    </div>`;
+  return Dialog.custom({
+    title: t("禁言成员"),
+    html,
+    confirmText: t("禁言"),
+    onMount(el) {
+      const row = el.querySelector("[data-mute-custom-row]");
+      const errorEl = el.querySelector("[data-mute-error]");
+      const presets = [...el.querySelectorAll("[data-mute-min]")];
+      const sync = () => {
+        presets.forEach((b) =>
+          b.classList.toggle("is-active", !custom && Number(b.dataset.muteMin) === picked)
+        );
+        el.querySelector("[data-mute-custom]")?.classList.toggle("is-active", custom);
+        row.hidden = !custom;
+        errorEl.hidden = true;
+      };
+      presets.forEach((btn) =>
+        btn.addEventListener("click", () => {
+          picked = Number(btn.dataset.muteMin) || 10;
+          custom = false;
+          sync();
+        })
+      );
+      el.querySelector("[data-mute-custom]")?.addEventListener("click", () => {
+        custom = true;
+        sync();
+        el.querySelector("[data-mute-num]")?.focus();
+      });
+      sync();
+    },
+    onSubmit(el) {
+      const errorEl = el.querySelector("[data-mute-error]");
+      let minutes = picked;
+      if (custom) {
+        const num = Number(el.querySelector("[data-mute-num]")?.value || 0);
+        const unit = el.querySelector("[data-mute-unit]")?.value || "minute";
+        const factor = MUTE_UNITS.find((u) => u.unit === unit)?.factor || 1;
+        if (!Number.isFinite(num) || num < 1 || !Number.isInteger(num)) {
+          errorEl.textContent = t("请输入大于 0 的整数");
+          errorEl.hidden = false;
+          return false;
+        }
+        minutes = num * factor;
+        if (minutes > MUTE_MAX_MINUTES) {
+          errorEl.textContent = t("禁言最长 30 天");
+          errorEl.hidden = false;
+          return false;
+        }
+      }
+      void muteMember(conv, member, minutes, onChanged);
+      return true;
+    },
+  });
 }
 
 async function setAdmin(conv, member, on, onChanged) {
@@ -112,8 +205,17 @@ async function setNote(conv, member, onChanged) {
 
 /**
  * 弹出成员菜单。没有任何可操作项时返回 false（调用方可以退回别的菜单）。
+ * ``onMention``：点「@ 他」时回调（聊天页用来把该成员 @ 进输入框；群面板没传则隐藏该项）。
  */
-export function openMemberMenu({ conv, member, x = 0, y = 0, anchor = null, onChanged } = {}) {
+export function openMemberMenu({
+  conv,
+  member,
+  x = 0,
+  y = 0,
+  anchor = null,
+  onChanged,
+  onMention,
+} = {}) {
   if (!conv || !member) return false;
   const isMe = member.id === conv.me?.id;
   const items = [];
@@ -121,6 +223,14 @@ export function openMemberMenu({ conv, member, x = 0, y = 0, anchor = null, onCh
   if (isMe) {
     // 自己：只能改备注以外的东西，菜单里留个「我」的说明就够了
     return false;
+  }
+
+  if (onMention && conv.kind === "group") {
+    items.push({
+      label: t("@ 他"),
+      icon: "i-reply",
+      onClick: () => onMention(member),
+    });
   }
 
   const muted = isMuted(member);
@@ -133,13 +243,11 @@ export function openMemberMenu({ conv, member, x = 0, y = 0, anchor = null, onCh
         onClick: () => void muteMember(conv, member, 0, onChanged),
       });
     } else {
-      // 禁言档位直接铺在菜单里：右键 → 点一下就走完，不用再弹一层
-      muteOptions().forEach((opt) => {
-        items.push({
-          label: opt.label,
-          icon: "i-mute",
-          onClick: () => void muteMember(conv, member, opt.minutes, onChanged),
-        });
+      // 点「禁言」弹窗选时长（预设 + 自定义）
+      items.push({
+        label: t("禁言"),
+        icon: "i-mute",
+        onClick: () => void askMuteMinutes(conv, member, onChanged),
       });
     }
   }
@@ -183,3 +291,4 @@ export function openMemberMenu({ conv, member, x = 0, y = 0, anchor = null, onCh
   });
   return true;
 }
+
