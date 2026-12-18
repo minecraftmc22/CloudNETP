@@ -488,13 +488,6 @@ export function renderChat(root, { sub = "" } = {}) {
           <div class="textarea chat-compose__input">
             <textarea data-input rows="1" maxlength="2000" placeholder="${t("说点什么…（Enter 发送，Shift+Enter 换行）")}"></textarea>
             <div class="chat-compose__tools">
-              ${
-                conv.kind === "group"
-                  ? H`<button class="chat-tool" type="button" data-act="mention" title="${t("@ 群成员")}">
-                      <svg class="icon"><use href="#i-user"/></svg>
-                    </button>`
-                  : ""
-              }
               <button class="chat-tool" type="button" data-act="pick-file" title="${t("发送网盘文件")}">
                 <svg class="icon"><use href="#i-folder"/></svg>
               </button>
@@ -2035,9 +2028,9 @@ export function renderChat(root, { sub = "" } = {}) {
     ...(docView ? { signal: docView.signal } : {}),
   });
 
-  /* @ 选择弹层：点外面就收起（.chat-mention 自身和 @ 按钮都算「里面」） */
+  /* @ 选择弹层：点外面就收起（.chat-mention 自身算「里面」） */
   const closeMentionOutside = (event) => {
-    if (event.target.closest?.(".chat-mention, [data-act=\"mention\"]")) return;
+    if (event.target.closest?.(".chat-mention")) return;
     closeMentionPicker();
   };
   document.addEventListener("pointerdown", closeMentionOutside, {
@@ -2174,12 +2167,6 @@ export function renderChat(root, { sub = "" } = {}) {
     }
     if (act === "send") {
       void sendText();
-      return;
-    }
-    if (act === "mention") {
-      const box = mainEl.querySelector("[data-mention]");
-      if (box && !box.hidden) closeMentionPicker();
-      else openMentionPicker();
       return;
     }
     if (act === "pick-file") {

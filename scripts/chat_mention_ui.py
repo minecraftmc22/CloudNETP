@@ -189,11 +189,20 @@ def main() -> int:
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(f"{base}/#/chat/{group_id}", wait_until="domcontentloaded")
             page.wait_for_selector(".chat-mention", state="attached", timeout=20000)
-            page.wait_for_selector('[data-act="mention"]', state="visible", timeout=20000)
+            page.wait_for_selector(".chat-compose__tools", state="visible", timeout=20000)
             page.wait_for_timeout(1200)
 
-            # 点 @ 按钮打开弹层
-            page.click('[data-act="mention"]')
+            # 输入框工具栏不再放「@ 群成员」按钮：只有输入 @ 才弹出成员选择
+            check("工具栏没有 @ 群成员按钮", page.locator('[data-act="mention"]').count() == 0,
+                  str(page.locator('[data-act="mention"]').count()))
+            tools_count = page.evaluate(
+                "() => document.querySelectorAll('.chat-compose__tools .chat-tool').length"
+            )
+            check("工具栏只剩 3 个工具按钮", tools_count == 3, str(tools_count))
+
+            # 输入 @ 弹出成员选择
+            page.click(".chat-compose__input textarea")
+            page.keyboard.type("@")
             page.wait_for_selector('.chat-mention:not([hidden])', timeout=5000)
             page.wait_for_timeout(400)
 
@@ -235,6 +244,36 @@ def main() -> int:
                 if item["hasImg"]:
                     check(f"[{tag}] 头像图加载成功", item["imgLoaded"])
                     check(f"[{tag}] 图片被裁进 26px 容器", item["imgW"] <= 27, f"img 宽 {item['imgW']}")
+
+            # 点成员后弹层收起、输入框写入 @名字
+            page.locator(".chat-mention__item").nth(1).click()
+            page.wait_for_timeout(300)
+            input_val = page.input_value(".chat-compose__input textarea")
+            check("选择成员后写入 @提及", input_val.startswith("@") and "@" in input_val, input_val)
+            check("选择后弹层收起", page.locator(".chat-mention").is_hidden())
+
+            # 删除 @ 后再输入空白+@ 仍能触发；@ 后面是普通字不再弹出
+            page.fill(".chat-compose__input textarea", "")
+            page.keyboard.type("你好")
+            page.wait_for_timeout(250)
+            check("普通文字不弹成员选择", page.locator(".chat-mention").is_hidden())
+            page.keyboard.type(" @")
+            page.wait_for_selector('.chat-mention:not([hidden])', timeout=5000)
+            check("空白后输入 @ 再次弹出", page.locator(".chat-mention").is_visible())
+
+            # 单聊没有成员选择：输入 @ 不弹
+            direct = call(
+                "/api/chat/conversations/direct", tokens["mn_owner"], "POST", {"userId": ids["mn_plain"]}
+            )
+            if direct[0] == 201:
+                did = (direct[1].get("conversation") or {}).get("id")
+                if did:
+                    page.goto(f"{base}/#/chat/{did}", wait_until="domcontentloaded")
+                    page.wait_for_selector(".chat-compose__input textarea", timeout=15000)
+                    page.click(".chat-compose__input textarea")
+                    page.keyboard.type("@")
+                    page.wait_for_timeout(500)
+                    check("单聊输入 @ 不弹成员选择", page.locator(".chat-mention").is_hidden())
 
             page.screenshot(path=str(OUT / "chat_mention_picker.png"),
                             clip={"x": 440, "y": 320, "width": 840, "height": 460})
