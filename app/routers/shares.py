@@ -57,7 +57,7 @@ def create_share(body: ShareIn, request: Request, db: DbSession, user: CurrentUs
     if len(ids) > 100:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "一次最多分享 100 个项目")
 
-    nodes = [ns.get_node(db, user.id, node_id) for node_id in ids]
+    nodes = [ns.get_node(db, user.id, node_id, writable=True) for node_id in ids]
 
     problem = ss.code_problem(body.extract_code)
     if problem:

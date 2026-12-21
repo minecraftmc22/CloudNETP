@@ -43,21 +43,43 @@ MODE_FALLBACK = "fallback"
 # audit_logs 镜像条数上限（按 id 倒序取最新）
 MIRROR_AUDIT_LIMIT = 5000
 
-# 同步顺序即外键依赖顺序：users → user_settings → blobs → nodes → audio_prefs → ...
+# 同步顺序即外键依赖顺序：users → user_settings → passkeys → ... → nodes → audio_prefs → ...
+# 必须覆盖模型里的全部业务表：漏一张，主库抖动切到 SQLite 后备库上就看不到那类数据，
+# 降级期间的写入也回迁不回去（登录会话 / 通行密钥 / 聊天 / 好友 / 通知 / 快传 / 申诉等）。
 _SYNC_TABLES = (
     "users",
     "user_settings",
+    "passkeys",
+    "login_sessions",
     "blobs",
     "nodes",
     "audio_prefs",
     "upload_sessions",
     "upload_chunks",
+    "upload_reservations",
     "shares",
     "share_reports",
+    "quick_pickup_items",
     "blocked_blobs",
-    "ai_audits",
-    "system_settings",
+    "quick_transfers",
+    "ai_chat_sessions",
+    "ai_chat_messages",
+    "feedback",
+    "ban_appeals",
+    "appeal_attachments",
     "audit_logs",
+    "system_settings",
+    "friendships",
+    "chat_conversations",
+    "chat_members",
+    "chat_messages",
+    "stickers",
+    "chat_member_notes",
+    "group_files",
+    "chat_blocks",
+    "chat_reports",
+    "ai_audits",
+    "notices",
 )
 
 _lock = threading.Lock()
@@ -542,7 +564,10 @@ def _rebuild_fallback_engine() -> None:
     if eng is not None:
         from .db import ensure_schema
 
-        ensure_schema(eng)
+        try:
+            ensure_schema(eng)
+        except Exception as exc:
+            log.warning("次库表结构检查失败：%s", exc)
 
 
 def _mask_value(key: str, value: Any) -> str:
@@ -574,7 +599,11 @@ def reload_config() -> dict[str, Any]:
 
     changes = refresh_db_settings()
     url_changed = db_module.rebuild_engine()
-    _rebuild_fallback_engine()
+    if settings.secondary_enabled or _mode != MODE_FALLBACK:
+        _rebuild_fallback_engine()
+    # 正在降级服务时把次库关掉：先保留当前次库连接，不能把它清成 None 后退回
+    # 不可达的主库 SessionLocal，否则原本还能用的 SQLite 备库立刻被废掉；
+    # 等主库恢复回迁后再释放。
     _reset_probe_engine()
     reachable, latency = probe_now()
 
@@ -647,7 +676,8 @@ def apply_roles(primary: str, secondary: str) -> dict[str, Any]:
     db_roles.write(settings.STORAGE_DIR, primary, secondary)
     new_primary_url = settings.primary_db_url
     new_secondary_url = settings.secondary_db_url
-
+    fallback_rebuilt = False
+    moved = 0
     try:
         if new_primary_url == old_primary_url:
             db_module.engine.dispose()  # 连接串没变，只丢一次连接池
@@ -659,24 +689,36 @@ def apply_roles(primary: str, secondary: str) -> dict[str, Any]:
             raise RuntimeError(
                 f"{'MySQL' if primary == 'mysql' else 'SQLite'} 主库连不上，仍在使用当前库；检查连接信息与网络后重试"
             )
+        if source_url != new_primary_url:
+            from .db import ensure_schema
+
+            ensure_schema(db_module.engine)
+            moved = _sync_all(source_engine, db_module.engine)
+            log.info(
+                "换主库：%s → %s，迁移 %s 行",
+                _mask_url(source_url),
+                _mask_url(new_primary_url),
+                moved,
+            )
+        # 次库换了类型/地址：重建连接池并补结构
+        if new_secondary_url != old_secondary_url:
+            _rebuild_fallback_engine()
+            fallback_rebuilt = True
     except Exception:
-        # 探不通就把角色退回去，别让「选了一个连不上的库」把站点卡死
+        # 探不通 / 建表失败 / 迁移失败：角色、主引擎、次库连接都要整体退回原状，
+        # 别让写了一半的新 roles.json 和半迁移引擎留在线上。
         db_roles.write(settings.STORAGE_DIR, old_roles["primary"], old_roles["secondary"])
-        db_module.rebuild_engine()
+        try:
+            db_module.rebuild_engine(old_primary_url)
+        except Exception:
+            log.exception("回滚主库引擎失败")
         _reset_probe_engine()
+        if fallback_rebuilt:
+            try:
+                _rebuild_fallback_engine()
+            except Exception:
+                log.exception("回滚次库引擎失败")
         raise
-
-    moved = 0
-    if source_url != new_primary_url:
-        from .db import ensure_schema
-
-        ensure_schema(db_module.engine)
-        moved = _sync_all(source_engine, db_module.engine)
-        log.info("换主库：%s → %s，迁移 %s 行", _mask_url(source_url), _mask_url(new_primary_url), moved)
-
-    # 次库换了类型/地址：重建连接池并补结构
-    if new_secondary_url != old_secondary_url:
-        _rebuild_fallback_engine()
 
     _hold_fallback = False
     _switch(MODE_PRIMARY, f"管理页选择主库：{'MySQL' if primary == 'mysql' else 'SQLite'}")
@@ -711,14 +753,43 @@ def reconnect(target: str) -> dict[str, Any]:
     from . import db as db_module
 
     if target == MODE_PRIMARY:
-        # 顺手把 .env 改过的连接串生效，省得「改了配置还得重启」
-        changed = db_module.rebuild_engine()
-        _reset_probe_engine()
-        reachable, latency = probe_now()
-        if not reachable:
-            raise RuntimeError(
-                "主库连不上，仍在使用当前库。检查数据库地址、进程和网络后重试"
-            )
+        # 顺手把 .env 改过的连接串生效，省得「改了配置还得重启」。
+        # 连接串变了先拿候选引擎探活：探不通时绝不能把正在服务的主引擎换掉，
+        # 否则一次填错地址的手动重连就会让全部请求打向不可达库。
+        old_url = db_module.engine_url()
+        new_url = settings.primary_db_url
+        changed = new_url != old_url
+        if changed:
+            candidate = db_module.build_engine(new_url)
+            try:
+                ok = probe(candidate)
+            finally:
+                try:
+                    candidate.dispose()
+                except Exception:
+                    pass
+            if not ok:
+                raise RuntimeError(
+                    "主库连不上，仍在使用当前库。检查数据库地址、进程和网络后重试"
+                )
+            db_module.rebuild_engine()
+            _reset_probe_engine()
+            reachable, latency = probe_now()
+            if not reachable:
+                # 极端情况：候选探通但正式引擎连不上，退回旧主库
+                db_module.rebuild_engine(old_url)
+                _reset_probe_engine()
+                raise RuntimeError(
+                    "主库连不上，仍在使用当前库。检查数据库地址、进程和网络后重试"
+                )
+        else:
+            db_module.rebuild_engine()
+            _reset_probe_engine()
+            reachable, latency = probe_now()
+            if not reachable:
+                raise RuntimeError(
+                    "主库连不上，仍在使用当前库。检查数据库地址、进程和网络后重试"
+                )
         _ensure_primary_schema()
         promoted = _promote_and_switch("管理页手动重连主库") if _mode == MODE_FALLBACK else 0
         _hold_fallback = False
@@ -771,13 +842,11 @@ def _tick() -> None:
     else:
         if _hold_fallback:
             return  # 管理员手动停在次库：不自动回切，重启进程后恢复自动
-        if not settings.secondary_enabled:
-            # 次库被取消了，但现在正跑在它上面：只能等主库恢复再切回
-            return
         reachable, _ms = probe_now()
         if not reachable:
             return
-        # 主库回来了：先回迁，成功才切回；失败保持次库，下轮重试
+        # 主库回来了：先回迁，成功才切回；失败保持次库，下轮重试。
+        # 即使次库配置已被取消、但进程还跑在旧次库上，也要继续探主库并回迁。
         try:
             promote_once()
         except Exception as exc:
@@ -785,6 +854,9 @@ def _tick() -> None:
             return
         _switch(MODE_PRIMARY, "主库恢复，回迁完成")
         _last_mirror = time.time()
+        if not settings.secondary_enabled:
+            _rebuild_fallback_engine()  # 回切后清掉已取消的旧次库连接
+            return
         try:
             mirror_once("回切后立即")  # 让次库立刻成为最新副本
         except Exception as exc:  # pragma: no cover - 刚探测成功又失败，罕见

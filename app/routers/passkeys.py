@@ -33,7 +33,9 @@ def _payload(db: Session, user: User) -> dict:
         "twoFactorEnabled": bool(user.two_factor_enabled),
         "email": user.email or "",
         "emailVerified": bool(user.email_verified),
-        "emailFactorAvailable": twofa.email_factor_ready(user),
+        # 「邮箱因子」看的是有没有已验证邮箱（改邮箱/2FA 变更必须走邮箱码），
+        # 能不能立刻发信单独由 mailReady 表示
+        "emailFactorAvailable": twofa.email_bound(user),
         "mailReady": mail_config.ready(),
         # 服务端装了 webauthn 才谈得上添加；前端还要再看 isSecureContext
         "passkeySupported": passkey_service.available(),

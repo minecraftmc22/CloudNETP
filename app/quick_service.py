@@ -577,20 +577,30 @@ def get_send(db: Session, user_id: int, qt_id: int, *, as_peer: bool = True) -> 
 
 
 def _send_staging(db: Session, qt: QuickTransfer) -> list[Node]:
-    """这条快传还在暂存区里的顶层副本（已存入/已拒绝时为空）。"""
+    """这条快传还在暂存区里的顶层副本（已存入/已拒绝/已在回收站时为空）。"""
     out: list[Node] = []
     for node_id in id_list(qt):
         node = db.get(Node, node_id)
-        if node is not None and node.pending_send_id == qt.id:
+        if node is not None and node.pending_send_id == qt.id and node.deleted_at is None:
             out.append(node)
     return out
 
 
 def _purge_staging(db: Session, qt: QuickTransfer) -> int:
-    """删掉暂存区里的副本（含子树）并回收 blob 引用。只动 pending_send_id 指向自己的节点。"""
+    """删掉暂存区里的副本（含子树/已软删的）并回收 blob 引用。只动 pending_send_id 指向自己的节点。"""
+    # 不能只看 qt.node_ids + _send_staging：接收方若曾把暂存副本删进回收站，
+    # 根节点会带着 deleted_at，_send_staging 会漏掉它，子孙和 blob 引用就成永久孤儿。
+    roots: list[Node] = []
+    for node in db.scalars(select(Node).where(Node.pending_send_id == qt.id)).all():
+        if node.parent_id is not None:
+            parent = db.get(Node, node.parent_id)
+            if parent is not None and parent.pending_send_id == qt.id:
+                continue
+        roots.append(node)
     ids: list[int] = []
-    for node in _send_staging(db, qt):
-        ids.extend(ns.subtree_ids(db, node.user_id, node.id))
+    for node in roots:
+        ids.extend(ns.subtree_ids(db, node.user_id, node.id, include_deleted=True))
+    ids = list(dict.fromkeys(ids))
     qt.node_ids = json.dumps([])
     if not ids:
         return 0
@@ -641,17 +651,23 @@ def accept_send(db: Session, user: User, qt: QuickTransfer) -> list[Node]:
 
     parent = inbox_folder(db, user)
     parent_id = parent.id if parent else None
+    # 逐个根节点转正并命名：先落库前一个根节点，后一个 root 才能在同名判断里看见它，
+    # 否则同一次快传的两个同名顶层副本会落成重名（name_conflict 原先忽略 quick_owned）。
     for root in roots:
-        # 收件目录里已有同名 → 落成「名字 (1)」，和资源管理器一致
-        root.name = ns.unique_name(db, user.id, parent_id, root.name, exclude_id=root.id)
+        # include_deleted：历史/绕过路径里曾被软删的暂存子节点也要一起摘掉暂存标记，
+        # 否则它会带着 pending_send_id 永远漏在孤儿回收之外
+        ids = ns.subtree_ids(db, user.id, root.id, include_deleted=True)
+        db.execute(
+            update(Node)
+            .where(Node.id.in_(ids))
+            .values(quick_owned=False, pending_send_id=None)
+        )
         root.parent_id = parent_id
         root.updated_at = utcnow()
-    db.execute(
-        update(Node)
-        .where(Node.id.in_(all_ids))
-        .values(quick_owned=False, pending_send_id=None)
-    )
-    db.flush()
+        db.flush()
+        # 收件目录里已有同名 → 落成「名字 (1)」，和资源管理器一致
+        root.name = ns.unique_name(db, user.id, parent_id, root.name, exclude_id=root.id)
+        db.flush()
 
     qt.node_ids = json.dumps([root.id for root in roots])
     qt.send_status = "accepted"
@@ -933,9 +949,11 @@ def _item_rows(db: Session, qt: QuickTransfer) -> list[QuickPickupItem]:
 def pickup_entries(db: Session, qt: QuickTransfer) -> list[dict]:
     """取件码里的文件 + 各自的有效期/次数；老记录回落到整条码的设置。"""
     nodes = {n.id: n for n in _nodes(db, id_list(qt), qt.owner_id)}
-    rows = {row.node_id: row for row in _item_rows(db, qt)}
+    rows: dict[int, QuickPickupItem] = {}
+    for row in _item_rows(db, qt):
+        rows.setdefault(int(row.node_id), row)
     out: list[dict] = []
-    for node_id in id_list(qt):
+    for node_id in dict.fromkeys(id_list(qt)):
         node = nodes.get(node_id)
         if node is None:
             continue
@@ -997,6 +1015,17 @@ def create_pickup(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请先选择文件")
     if any(entry["node"].type != "file" for entry in entries):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "取件码只支持文件，文件夹请用分享链接")
+    # 同一个 node_id 传多次只保留第一条：否则会生成重复 QuickPickupItem / 重复条目，
+    # 转存时对同一 item 扣两次次数，maxUses=1 直接 410 并整次回滚。
+    seen_nodes: set[int] = set()
+    unique_entries: list[dict] = []
+    for entry in entries:
+        nid = int(entry["node"].id)
+        if nid in seen_nodes:
+            continue
+        seen_nodes.add(nid)
+        unique_entries.append(entry)
+    entries = unique_entries
 
     now = utcnow()
     farthest: datetime | None = None
@@ -1170,9 +1199,9 @@ def consume_pickup(db: Session, qt: QuickTransfer, node: Node) -> None:
     「限 1 次」不会在竞态里被下成两次。
     """
     row = db.scalars(
-        select(QuickPickupItem).where(
-            QuickPickupItem.quick_id == qt.id, QuickPickupItem.node_id == node.id
-        )
+        select(QuickPickupItem)
+        .where(QuickPickupItem.quick_id == qt.id, QuickPickupItem.node_id == node.id)
+        .order_by(QuickPickupItem.id.asc())
     ).first()
     if row is None:
         # 老记录没有 per-item 行：上限就在整条码上，判断和自增一步完成

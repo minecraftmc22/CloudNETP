@@ -2932,4 +2932,9 @@ export default {
   "选中的消息没有可以直接复制的内容": "The selected messages have no copyable content",
   "已复制 {n} 条": "Copied {n} messages",
   "已发送 {n} 条": "Sent {n} messages",
+  "待接收的快传文件在同意接收前不能修改或分享": "Pending quick-transfer files cannot be modified or shared before you accept them",
+  "待接收或快传暂存文件不能分享，请先保存到我的文件": "Pending or quick-transfer staging files cannot be shared; save them to My Files first",
+  "目录层级过深，请先整理一下目录": "Folder nesting is too deep; tidy up the folders first",
+  "目录层级过深，无法移动": "Folder nesting is too deep to move",
+  "图片参数不对": "Invalid image parameters",
 };

@@ -96,7 +96,7 @@ def patch_node(
     node_id: int, payload: RenameIn, request: Request, db: DbSession, user: CurrentUser
 ) -> dict:
     check_origin(request)
-    node = ns.get_node(db, user.id, node_id)
+    node = ns.get_node(db, user.id, node_id, writable=True)
     ns.rename_node(db, user, node, normalize_name(payload.name))
     log_action(db, "node_rename", user.id, {"id": node_id, "name": node.name}, request)
     db.commit()
@@ -107,7 +107,7 @@ def patch_node(
 @router.post("/nodes/{node_id}/move")
 def move_node(node_id: int, payload: MoveIn, request: Request, db: DbSession, user: CurrentUser) -> dict:
     check_origin(request)
-    node = ns.get_node(db, user.id, node_id)
+    node = ns.get_node(db, user.id, node_id, writable=True)
     ns.move_node(db, user, node, payload.parent_id)
     log_action(db, "node_move", user.id, {"id": node_id, "parentId": payload.parent_id}, request)
     db.commit()
@@ -122,7 +122,7 @@ def copy_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) 
     文件只复制节点行、复用同一 blob（引用 +1），不复制物理数据，但逻辑字节数计入配额。
     """
     check_origin(request)
-    node = ns.get_node(db, user.id, node_id)
+    node = ns.get_node(db, user.id, node_id, writable=True)
 
     # 配额预检：复制子树的逻辑字节装得下才动手（回收站里的也算 used，recalc 是全量口径）
     # MySQL 下先刷新并锁住 users 行，避免用请求开头的旧 used_bytes 放行并发写入。
@@ -161,7 +161,7 @@ def copy_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) 
 @router.delete("/nodes/{node_id}")
 def delete_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) -> dict:
     check_origin(request)
-    node = ns.get_node(db, user.id, node_id)
+    node = ns.get_node(db, user.id, node_id, writable=True)
 
     # 回收站被用户关掉时，删除即彻底删除（用户在设置里已用验证码确认过这个后果）
     if not ensure_settings(db, user.id).trash_enabled:
@@ -180,7 +180,7 @@ def delete_node(node_id: int, request: Request, db: DbSession, user: CurrentUser
 @router.post("/nodes/{node_id}/restore")
 def restore_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) -> dict:
     check_origin(request)
-    node = ns.get_node(db, user.id, node_id, allow_deleted=True)
+    node = ns.get_node(db, user.id, node_id, allow_deleted=True, writable=True)
     if not node.deleted_at:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "该文件不在回收站里")
     ns.restore_node(db, user, node)
@@ -193,7 +193,7 @@ def restore_node(node_id: int, request: Request, db: DbSession, user: CurrentUse
 @router.delete("/nodes/{node_id}/purge")
 def purge_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) -> dict:
     check_origin(request)
-    node = ns.get_node(db, user.id, node_id, allow_deleted=True)
+    node = ns.get_node(db, user.id, node_id, allow_deleted=True, writable=True)
     removed = ns.purge_node(db, user, node)
     ns.recalc_usage(db, user)
     log_action(db, "node_purge", user.id, {"id": node_id, "name": node.name}, request)
@@ -297,8 +297,8 @@ def preview_text(
 # --------------------------------------------------------------------------- #
 # 音频元数据 + 歌词（全屏歌词播放器的数据源）
 # --------------------------------------------------------------------------- #
-def _audio_node(db: Session, user: User, node_id: int) -> Node:
-    node = ns.get_node(db, user.id, node_id)
+def _audio_node(db: Session, user: User, node_id: int, *, writable: bool = False) -> Node:
+    node = ns.get_node(db, user.id, node_id, writable=writable)
     if node.type != "file" or not node.blob_sha256:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件夹没有音频元数据")
     if ns.preview_kind(node) != "audio":
@@ -450,7 +450,7 @@ def set_lyrics_pref(
 ) -> dict:
     """设置这首歌的歌词来源：auto / song(指定在线歌曲) / custom(粘贴文本) / none。"""
     check_origin(request)
-    node = _audio_node(db, user, node_id)
+    node = _audio_node(db, user, node_id, writable=True)
     pref = db.get(AudioPref, node.id)
     if pref is None:
         pref = AudioPref(node_id=node.id)

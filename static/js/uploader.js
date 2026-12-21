@@ -86,6 +86,16 @@ const sleep = (ms, signal) =>
     );
   });
 
+/** 取消已经落库的秒传/合并节点：别让用户点了取消还在网盘里冒出文件 */
+async function discardUploadedNode(node, { quick = false } = {}) {
+  if (!node?.id || quick) return; // 快传暂存节点不在「我的文件」，由清理任务按保留期回收
+  try {
+    await api.del(`/api/nodes/${node.id}/purge`);
+  } catch {
+    /* 清理失败不影响取消结果 */
+  }
+}
+
 /**
  * 上传单个文件。
  * @returns {Promise<{node:object, instant:boolean, deduplicated:boolean, sha256:string|null}>}
@@ -123,6 +133,13 @@ export async function uploadFile({
     mime: file.type || null,
     chunkSize: pickChunkSize(file.size),
   });
+
+  // init 请求在途时被暂停/取消：服务端可能已经秒传建了节点，必须清理并按取消处理
+  if (signal?.aborted) {
+    if (init.instant) await discardUploadedNode(init.node, { quick });
+    else if (init.sessionId) await abortUpload(init.sessionId);
+    throw new DOMException("已取消", "AbortError");
+  }
 
   if (init.instant) {
     onProgress(file.size, file.size);
@@ -216,9 +233,17 @@ export async function uploadFile({
   for (let i = 0; i < Math.min(CONCURRENCY, queue.length || 1); i += 1) workers.push(worker());
   await Promise.all(workers);
 
+  // 分片刚传完就被取消：不要再调 complete 去创建节点
+  if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+
   onPhase("merge", 0);
   const query = sha256 ? `?sha256=${sha256}` : "";
   const result = await api.post(`/api/uploads/${sessionId}/complete${query}`);
+  // complete 请求在途时被取消：服务端可能已建好节点，取消要把它清掉
+  if (signal?.aborted) {
+    await discardUploadedNode(result.node, { quick });
+    throw new DOMException("已取消", "AbortError");
+  }
   onProgress(file.size, file.size, { speed });
   return {
     node: result.node,

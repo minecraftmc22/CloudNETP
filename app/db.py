@@ -71,24 +71,25 @@ def engine_url() -> str:
     return _engine_url
 
 
-def rebuild_engine() -> bool:
+def rebuild_engine(url: str | None = None) -> bool:
     """按角色解析出的主库连接串重建引擎，返回连接串是否真的变了。
 
+    ``url`` 显式传入时用它覆盖当前配置（回滚到旧主库用），其余调用方不传。
     - 连接串没变：只丢弃旧连接池（等价于「重连一次」），正在飞的请求各自持有自己的连接，不受影响。
     - 变了：换新引擎 + 换 SessionLocal，旧引擎 dispose（已 checkout 的连接等它们归还）。
     调用方（管理页刷新配置 / 手动重连 / 切换角色）负责随后重新探活与切库。
     """
     global engine, SessionLocal, _engine_url
 
-    url = settings.primary_db_url
-    if url == _engine_url:
+    target = settings.primary_db_url if url is None else url
+    if target == _engine_url:
         engine.dispose()
         return False
 
     old = engine
-    engine = _build_engine(url)
+    engine = _build_engine(target)
     SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, class_=Session)
-    _engine_url = url
+    _engine_url = target
     try:
         old.dispose()
     except Exception:  # 旧池子还挂着连接也不影响新库可用

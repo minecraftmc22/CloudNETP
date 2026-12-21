@@ -213,7 +213,7 @@ def public_group_avatar(token: str, db: DbSession):
 def public_avatar(token: str, db: DbSession):
     """公开主页的头像：只有开了分享的用户才能从这里取到，避免变成任意头像的来源。"""
     target = ps.by_token(db, token)
-    if not target or not target.avatar:
+    if not target or target.banned or not target.avatar:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "头像不存在")
     path = ps.avatar_path(target.avatar)
     if not path:
@@ -229,7 +229,7 @@ def public_avatar(token: str, db: DbSession):
 def public_cover(token: str, db: DbSession):
     """公开主页的背景图：同样只在分享开着时才能取到。"""
     target = ps.by_token(db, token)
-    if not target or not target.profile_cover:
+    if not target or target.banned or not target.profile_cover:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "背景不存在")
     path = ps.cover_path(target.profile_cover)
     if not path:

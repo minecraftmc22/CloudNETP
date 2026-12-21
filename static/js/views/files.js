@@ -176,7 +176,10 @@ export function renderFiles(root) {
   /* ------------------------------------------------------------------ */
   /* 数据加载                                                            */
   /* ------------------------------------------------------------------ */
+  // 请求序号：快速切目录 / 搜索时，慢的旧回包不能覆盖新状态
+  let loadSeq = 0;
   async function load({ keepScroll = false, silent = false } = {}) {
+    const seq = ++loadSeq;
     state.loading = true;
     // silent：后台自动刷新（上传完成 / AI 改文件）不盖遮罩、不清选中、不重置滚动，
     // 只在数据回来后重画列表——否则用户正在操作时整页一闪，看起来像页面被刷新了。
@@ -184,16 +187,27 @@ export function renderFiles(root) {
       setLoading(true);
       if (!keepScroll) bodyEl.scrollTop = 0;
     }
+    const searchMode = state.searchMode;
+    const keyword = state.keyword;
+    const parentId = state.parentId;
+    const sort = state.sort;
+    const order = state.order;
+    let shouldRender = false;
     try {
-      if (state.searchMode) {
-        const data = await api.get(`/api/search?q=${encodeURIComponent(state.keyword)}`);
+      let data;
+      if (searchMode) {
+        data = await api.get(`/api/search?q=${encodeURIComponent(keyword)}`);
+      } else {
+        const params = new URLSearchParams({ sort, order });
+        if (parentId !== null && parentId !== undefined) {
+          params.set("parentId", String(parentId));
+        }
+        data = await api.get(`/api/nodes?${params.toString()}`);
+      }
+      if (seq !== loadSeq || view.signal.aborted || !root.isConnected) return;
+      if (searchMode) {
         state.items = data.items || [];
       } else {
-        const params = new URLSearchParams({ sort: state.sort, order: state.order });
-        if (state.parentId !== null && state.parentId !== undefined) {
-          params.set("parentId", String(state.parentId));
-        }
-        const data = await api.get(`/api/nodes?${params.toString()}`);
         state.items = data.items || [];
         state.breadcrumb = data.breadcrumb || [{ id: null, name: "我的文件" }];
       }
@@ -205,18 +219,18 @@ export function renderFiles(root) {
         state.selected.clear();
         state.cursor = -1;
       }
+      shouldRender = true;
     } catch (err) {
+      if (seq !== loadSeq || view.signal.aborted || !root.isConnected) return;
       if (!silent) {
         bodyEl.innerHTML = H`<div class="empty"><div class="empty__art"><svg class="icon"><use href="#i-alert"/></svg></div>
           <div class="empty__title">加载失败</div><div class="empty__desc">${escapeHtml(err.message)}</div></div>`;
       }
-      state.loading = false;
+    } finally {
+      if (seq === loadSeq) state.loading = false;
       if (!silent) setLoading(false);
-      return;
+      if (shouldRender && seq === loadSeq) render();
     }
-    state.loading = false;
-    if (!silent) setLoading(false);
-    render();
   }
 
   /** 切目录 / 首次进入时的加载提示：盖在列表上，带旋转图标 */

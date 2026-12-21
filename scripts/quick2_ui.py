@@ -464,6 +464,8 @@ def main() -> int:
             page.goto(base + "/#/admin", wait_until="domcontentloaded")
             page.wait_for_selector('[data-tab="settings"]', timeout=30000)
             page.click('[data-tab="settings"]')
+            page.wait_for_selector('[data-settings-section="feature"]', timeout=20000)
+            page.click('[data-settings-section="feature"]')
             page.wait_for_selector('[data-card="quick"]', timeout=30000)
             card = page.locator('[data-card="quick"]')
             check("有快传设置卡片", card.count() == 1)

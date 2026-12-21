@@ -1060,7 +1060,7 @@ export function renderSettings(root, { tab } = {}) {
   const passkeyPanel = q("[data-passkey-panel]");
 
   const emailFactorOn = () =>
-    Boolean(security?.emailFactorAvailable ?? (currentUser().emailVerified && meta.mailReady));
+    Boolean(security?.emailFactorAvailable ?? currentUser().emailVerified);
   const passkeyList = () => security?.passkeys || [];
 
   async function fetchCaptcha(which) {

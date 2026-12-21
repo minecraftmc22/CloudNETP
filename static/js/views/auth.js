@@ -1009,7 +1009,8 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     msg.textContent = "";
     msg.classList.remove("is-ok");
     try {
-      // 填了账号就只列这个账号的凭据；留空则交给可发现凭据自己挑
+      // 不向接口要账号的凭据列表（防枚举/防泄露）；由设备上的可发现凭据自己挑，
+      // 填写的账号在验签通过后由服务端核对归属
       const start = await api.post(
         "/api/auth/passkey/options",
         account ? { username: account } : {}
@@ -1323,18 +1324,6 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         if (!account) throw new ApiError("请输入用户名或邮箱", 0);
         const data = await api.post("/api/auth/forgot/start", { account });
         forgotAccount = account;
-
-        if (data.mode === "email") {
-          forgotSub.textContent = t("邮箱找回");
-          if (!data.mailReady) {
-            showError("邮件服务还没开通，暂时无法通过邮箱链接重置。", fmsg);
-            forgotHelpBox("请改用「用户名」方式：输入用户名，再填注册时绑定的邮箱。");
-            return;
-          }
-          showOk("重置链接会发到你的邮箱，请查收。", fmsg);
-          forgotHelpBox("没收到邮件的话，注意看一下垃圾箱。");
-          return;
-        }
 
         if (!data.found) {
           showError("这个账号不存在", fmsg);

@@ -166,16 +166,17 @@ async function runJob(job) {
 
 /** 一条任务走到终点（完成 / 失败 / 取消）时结算它所在的批次 */
 function settle(job) {
-  const batch = batches.get(job.batchId);
+  const batchId = job.batchId;
+  const batch = batches.get(batchId);
   if (!batch || batch.settled.has(job.id)) return;
   batch.settled.add(job.id);
   notify();
   if (batch.settled.size < batch.ids.length) return;
-  batches.delete(job.batchId);
-  finishBatch(batch);
+  batches.delete(batchId);
+  finishBatch(batch, batchId);
 }
 
-function finishBatch(batch) {
+function finishBatch(batch, batchId) {
   const members = batch.ids.map((id) => jobs.find((job) => job.id === id)).filter(Boolean);
   const ok = members.filter((job) => job.status === "done").length;
   const failed = members.filter((job) => job.status === "error").length;
@@ -191,8 +192,11 @@ function finishBatch(batch) {
     const ids = new Set(batch.ids);
     for (let i = jobs.length - 1; i >= 0; i -= 1) {
       const job = jobs[i];
-      // 只留下失败的，方便重试
-      if (ids.has(job.id) && job.status !== "error") jobs.splice(i, 1);
+      // 只清这一批里仍留在原批次的条目：等待期间点了重试会换新 batchId，
+      // 旧定时器不能再把它从队列里删掉（否则进度消失、提示上传 0 个）。
+      if (ids.has(job.id) && job.batchId === batchId && job.status !== "error") {
+        jobs.splice(i, 1);
+      }
     }
     renderPanel();
     guardUnload();

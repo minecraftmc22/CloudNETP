@@ -101,6 +101,9 @@ export function renderChat(root, { sub = "" } = {}) {
     loadingOlder: false,
     hasMore: false,
     lastId: 0,
+    // 每次打开/切换会话自增：异步回包（加载/轮询/发送/已读）必须核对它，
+    // 否则 A 会话的慢响应会写进 B 会话的 state / DOM / lastId
+    convEpoch: 0,
     // 撤回增量同步：上次轮询的时间点（服务端据此补发「刚被撤回」的旧消息）
     recallSync: new Date(Date.now() - 60_000).toISOString(),
     // 已应用过的撤回补发 id：轮询带 30s 重叠，去重避免反复替换
@@ -663,9 +666,12 @@ export function renderChat(root, { sub = "" } = {}) {
       return openConversation(convId, { fromRoute });
     }
     state.current = conv;
+    state.convEpoch += 1;
+    const epoch = state.convEpoch;
     state.messages = [];
     state.lastId = 0;
     state.hasMore = false;
+    state.loadingOlder = false;
     // 引用只在当时那个会话里有意义，换会话就丢掉（否则会把引用挂到别的会话里）
     state.reply = null;
     // @ 提及同理：成员名单是按会话算的
@@ -684,25 +690,39 @@ export function renderChat(root, { sub = "" } = {}) {
       <div class="chat-loading">${t("加载中…")}</div>`;
     try {
       const data = await api.get(`/api/chat/conversations/${conv.id}/messages`);
-      if (!root.isConnected || state.current?.id !== conv.id) return;
+      if (
+        !root.isConnected ||
+        state.current?.id !== conv.id ||
+        state.convEpoch !== epoch
+      ) {
+        return;
+      }
       // 仅本地删除：拉回来的整页也要过滤，否则刷新后又出现
       state.messages = (data.items || []).filter((m) => !state.localDeleted.has(Number(m.id)));
       state.hasMore = Boolean(data.hasMore);
       state.lastId = (data.items || []).reduce((max, m) => Math.max(max, m.id), 0);
       paintFeed();
-      await markRead();
+      await markRead(conv.id, state.lastId, epoch);
     } catch (err) {
-      Toast.error(err?.message || t("消息加载失败"));
+      if (state.current?.id === conv.id && state.convEpoch === epoch) {
+        Toast.error(err?.message || t("消息加载失败"));
+      }
     }
   }
 
-  async function markRead() {
-    if (!state.current) return;
+  async function markRead(
+    convId = state.current?.id,
+    messageId = state.lastId,
+    epoch = state.convEpoch
+  ) {
+    if (!convId) return;
     try {
-      await api.post(`/api/chat/conversations/${state.current.id}/read`, {
-        messageId: state.lastId || null,
+      await api.post(`/api/chat/conversations/${convId}/read`, {
+        messageId: messageId || null,
       });
-      const conv = state.convs.find((c) => c.id === state.current.id);
+      // 回包晚到且已经切走/重开会话：旧已读响应不能把新会话的未读清掉
+      if (state.current?.id !== convId || state.convEpoch !== epoch) return;
+      const conv = state.convs.find((c) => c.id === convId);
       if (conv) conv.unread = 0;
       paintList();
       refreshNoticeBadge();
@@ -713,12 +733,20 @@ export function renderChat(root, { sub = "" } = {}) {
 
   async function pollMessages() {
     if (!state.current || document.hidden || state.busy) return;
+    const convId = state.current.id;
+    const epoch = state.convEpoch;
+    const afterId = state.lastId;
+    const recallSync = state.recallSync;
     const startedAt = new Date();
     try {
       const data = await api.get(
-        `/api/chat/conversations/${state.current.id}/messages?after=${state.lastId}` +
-          `&recalledSince=${encodeURIComponent(state.recallSync)}`
+        `/api/chat/conversations/${convId}/messages?after=${afterId}` +
+          `&recalledSince=${encodeURIComponent(recallSync)}`
       );
+      // 请求在途时可能已切到别的会话：旧响应不能写进新会话的消息流
+      if (!root.isConnected || state.current?.id !== convId || state.convEpoch !== epoch) {
+        return;
+      }
       const rawItems = data.items || [];
       const items = rawItems.filter((m) => !state.localDeleted.has(Number(m.id)));
       applyRecallUpdates(data.updated || []);
@@ -726,7 +754,7 @@ export function renderChat(root, { sub = "" } = {}) {
       state.recallSync = new Date(startedAt.getTime() - 30_000).toISOString();
       // lastId 按原始列表推进：被本地删除的消息也要越过，否则每轮都重复拉同一段
       state.lastId = Math.max(state.lastId, ...rawItems.map((m) => m.id));
-      if (!items.length || !root.isConnected) return;
+      if (!items.length) return;
       const list = mainEl.querySelector("[data-feed-list]");
       if (!list) return;
       const feed = mainEl.querySelector("[data-feed]");
@@ -734,7 +762,7 @@ export function renderChat(root, { sub = "" } = {}) {
       list.insertAdjacentHTML("beforeend", items.map(msgHtml).join(""));
       state.messages.push(...items);
       if (atBottom) scrollToEnd();
-      await markRead();
+      await markRead(convId, state.lastId, epoch);
     } catch {
       /* 轮询失败静默，下一轮再试（recallSync 不推进，失败窗口下轮补上） */
     }
@@ -758,13 +786,19 @@ export function renderChat(root, { sub = "" } = {}) {
   async function loadOlder() {
     if (!state.current || state.loadingOlder || !state.messages.length) return;
     state.loadingOlder = true;
+    const convId = state.current.id;
+    const epoch = state.convEpoch;
     const feed = mainEl.querySelector("[data-feed]");
     const before = state.messages[0].id;
     const prevHeight = feed?.scrollHeight || 0;
     try {
       const data = await api.get(
-        `/api/chat/conversations/${state.current.id}/messages?before=${before}`
+        `/api/chat/conversations/${convId}/messages?before=${before}`
       );
+      // 切走会话后旧分页响应丢弃，否则会把别的会话的消息插进当前列表
+      if (!root.isConnected || state.current?.id !== convId || state.convEpoch !== epoch) {
+        return;
+      }
       const rawItems = data.items || [];
       const items = rawItems.filter((m) => !state.localDeleted.has(Number(m.id)));
       state.hasMore = rawItems.length >= 30;
@@ -775,11 +809,15 @@ export function renderChat(root, { sub = "" } = {}) {
         if (feed) feed.scrollTop = feed.scrollHeight - prevHeight;
       }
     } catch (err) {
-      Toast.error(err?.message || t("加载失败"));
+      if (state.current?.id === convId && state.convEpoch === epoch) {
+        Toast.error(err?.message || t("加载失败"));
+      }
     } finally {
-      state.loadingOlder = false;
-      const more = mainEl.querySelector('[data-act="older"]');
-      if (more) more.hidden = !state.hasMore;
+      if (state.convEpoch === epoch) {
+        state.loadingOlder = false;
+        const more = mainEl.querySelector('[data-act="older"]');
+        if (more) more.hidden = !state.hasMore;
+      }
     }
   }
 
@@ -805,10 +843,12 @@ export function renderChat(root, { sub = "" } = {}) {
   async function send(kind, payload, body = "", extra = {}) {
     if (!state.current || state.busy) return;
     state.busy = true;
+    const convId = state.current.id;
+    const epoch = state.convEpoch;
     // 引用挂在「下一条要发的消息」上：发出去就清掉，避免手滑连发两条都带着引用
     const quoted = state.reply;
     try {
-      const data = await api.post(`/api/chat/conversations/${state.current.id}/messages`, {
+      const data = await api.post(`/api/chat/conversations/${convId}/messages`, {
         kind,
         body,
         payload,
@@ -816,6 +856,11 @@ export function renderChat(root, { sub = "" } = {}) {
         ...extra,
       });
       const msg = data.message;
+      bumpConversation(msg);
+      // 发送期间切走了会话：消息已发给原会话，别把它插进新会话的消息流/state
+      if (!root.isConnected || state.current?.id !== convId || state.convEpoch !== epoch) {
+        return;
+      }
       state.messages.push(msg);
       state.lastId = Math.max(state.lastId, msg.id);
       if (quoted && state.reply === quoted) cancelReply();
@@ -826,11 +871,12 @@ export function renderChat(root, { sub = "" } = {}) {
         list.insertAdjacentHTML("beforeend", msgHtml(msg));
         scrollToEnd();
       }
-      bumpConversation(msg);
     } catch (err) {
-      Toast.error(err?.message || t("发送失败"));
-      // 刚被禁言：马上同步一次会话把输入框锁上，别等下一轮列表轮询
-      if (String(err?.message || "").includes("禁言")) void syncCurrent();
+      if (state.current?.id === convId && state.convEpoch === epoch) {
+        Toast.error(err?.message || t("发送失败"));
+        // 刚被禁言：马上同步一次会话把输入框锁上，别等下一轮列表轮询
+        if (String(err?.message || "").includes("禁言")) void syncCurrent();
+      }
     } finally {
       state.busy = false;
     }
@@ -1976,7 +2022,7 @@ export function renderChat(root, { sub = "" } = {}) {
         // 群名/头像变了，列表与标题都得跟着换
         paintList();
       },
-      onInvite: () => void inviteToGroup(conv),
+      onInvite: () => inviteToGroup(conv),
     });
   }
 
@@ -1985,21 +2031,23 @@ export function renderChat(root, { sub = "" } = {}) {
     const friends = await ensureFriends();
     if (!friends.length) {
       Toast.info(t("先加几个好友才能邀请"));
-      return;
+      return false;
     }
     const ids = await pickFriendsMulti({ title: t("邀请好友进群"), friends });
-    if (!ids?.length) return;
+    if (!ids?.length) return false;
     try {
       await api.post(`/api/chat/conversations/${conv.id}/members`, { userIds: ids });
       Toast.success(t("已邀请 {n} 位好友", { n: ids.length }));
       await loadConversations({ silent: true });
       const fresh = state.convs.find((c) => c.id === conv.id);
-      if (fresh) {
+      if (fresh && state.current?.id === conv.id) {
         state.current = fresh;
         paintThreadHead();
       }
+      return true;
     } catch (err) {
       Toast.error(err?.message || t("邀请失败"));
+      return false;
     }
   }
 

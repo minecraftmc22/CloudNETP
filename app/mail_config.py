@@ -378,14 +378,18 @@ def save(db: Session, patch: dict) -> dict:
     current = dict(_read_store(db))
     clear_bm_key = bool(patch.pop("clearBmKey", False))
     clear_smtp_pass = bool(patch.pop("clearSmtpPass", False))
+    # 清空标志单独传也要生效：之前只在循环遇到对应密钥字段时才处理，
+    # 请求只含 {"clearBmKey": true} 时什么都不做，密钥一直留在库里。
+    if clear_bm_key:
+        current.pop("bmKey", None)
+    if clear_smtp_pass:
+        current.pop("smtpPass", None)
 
     for field, value in patch.items():
         if value is None:
             continue
         if field in SECRET_FIELDS:
-            should_clear = clear_bm_key if field == "bmKey" else clear_smtp_pass
-            if should_clear:
-                current.pop(field, None)
+            if (clear_bm_key and field == "bmKey") or (clear_smtp_pass and field == "smtpPass"):
                 continue
             raw = str(value).strip()
             if raw and raw != "__keep__":

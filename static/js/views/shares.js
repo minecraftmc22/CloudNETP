@@ -85,13 +85,20 @@ export function renderShares(root) {
     toggleIconEl.style.transform = history() ? "rotate(90deg)" : "";
   }
 
+  // 每次 load 递增序号：切 scope / 翻页时旧请求的回包晚到要丢弃，
+  // 不能按新 scope 渲染旧数据，也不能被旧 loading 直接把新切换吞掉。
+  let loadSeq = 0;
   async function load() {
-    if (state.loading) return;
+    const seq = ++loadSeq;
+    const page = state.page;
+    const pageSize = state.pageSize;
+    const scope = state.scope;
     state.loading = true;
     try {
       const data = await api.get(
-        `/api/shares?page=${state.page}&pageSize=${state.pageSize}&scope=${state.scope}`
+        `/api/shares?page=${page}&pageSize=${pageSize}&scope=${scope}`
       );
+      if (seq !== loadSeq) return;
       state.items = data.items || [];
       state.total = data.total || 0;
       state.pages = data.pages || 1;
@@ -99,6 +106,7 @@ export function renderShares(root) {
       state.counts = data.counts || { active: state.total, history: 0 };
       render();
     } catch (err) {
+      if (seq !== loadSeq) return;
       pagerEl.hidden = true;
       paintToggle();
       listEl.innerHTML = H`<div class="empty">
@@ -107,7 +115,7 @@ export function renderShares(root) {
           <div class="empty__desc">${escapeHtml(err.message)}</div>
         </div>`;
     } finally {
-      state.loading = false;
+      if (seq === loadSeq) state.loading = false;
     }
   }
 

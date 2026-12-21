@@ -109,6 +109,9 @@ def _clean(value: Any) -> str:
 
 
 def _read_at(f, offset: int, size: int) -> bytes:
+    # size <= 0 时 f.read(负) 会把剩余整个文件读进内存：畸形块长度不能触发
+    if offset < 0 or size <= 0:
+        return b""
     f.seek(offset)
     return f.read(size)
 
@@ -861,13 +864,17 @@ def _parse_riff(f, info: MediaInfo, file_size: int, form: str) -> None:
                     info.tech["码率"] = f"{round(byte_rate * 8 / 1000)} kbps"
         elif kind == "data":
             data_size = size
-        elif kind == "LIST":
+        elif kind == "LIST" and size > 4:
             head4 = _read_at(f, body_at, 4)
             if head4 == b"INFO":
-                _parse_riff_info(_read_at(f, body_at + 4, min(size - 4, TAG_BUDGET)), info)
+                _parse_riff_info(
+                    _read_at(f, body_at + 4, min(size - 4, TAG_BUDGET)), info
+                )
             elif head4 == b"hdrl":
                 # AVI 的 avih 藏在 LIST hdrl 里，往下走一层
-                _parse_riff_hdrl(_read_at(f, body_at + 4, min(size - 4, 1 << 20)), info)
+                _parse_riff_hdrl(
+                    _read_at(f, body_at + 4, min(size - 4, 1 << 20)), info
+                )
         elif kind == "avih":
             _riff_avih(_read_at(f, body_at, min(size, 64)), info)
         offset = body_at + size + (size & 1)  # RIFF 块按偶数字节对齐

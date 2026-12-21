@@ -1344,11 +1344,23 @@ export function openViewer(item, { onDownload } = {}) {
     bodyEl.innerHTML = H`<div class="office-host" data-office></div>`;
     mountOffice(bodyEl.querySelector("[data-office]"), item, kind)
       .then((dispose) => {
+        // 预览在 Office 初始化完成前已关闭 / 已换成别的预览：晚到的 dispose 要立刻执行，
+        // 否则 blob URL 与监听器泄漏；也不能再往旧 DOM 写内容
+        if (!active || active.host !== host) {
+          try {
+            if (typeof dispose === "function") dispose();
+          } catch {
+            /* 清理失败不影响关闭 */
+          }
+          return;
+        }
         cleanup.fn = typeof dispose === "function" ? dispose : null;
         metaEl.textContent = `${formatBytes(item.size)} · ${officeLabel(kind)}`;
         hideLoader();
       })
-      .catch((err) => fail(err.message));
+      .catch((err) => {
+        if (active && active.host === host) fail(err.message);
+      });
   } else if (kind === "toolarge") {
     bodyEl.innerHTML = H`<div class="viewer__fallback">
         <div class="viewer__fallback-art"><svg class="icon"><use href="#i-download"/></svg></div>

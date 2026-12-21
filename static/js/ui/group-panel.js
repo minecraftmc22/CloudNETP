@@ -402,7 +402,12 @@ export async function openGroupPanel(convId, { onChanged, onInvite } = {}) {
     } else if (act === "pick-avatar") {
       backdrop.querySelector("[data-avatar-input]").click();
     } else if (act === "invite") {
-      onInvite?.();
+      // 邀请成功后重拉群详情：成员页签与人数才会立刻出现新成员
+      const invited = await onInvite?.();
+      if (invited) {
+        await reloadAll();
+        onChanged?.();
+      }
     } else if (act === "note") {
       await setNote(Number(btn.dataset.uid));
     } else if (act === "member-menu") {

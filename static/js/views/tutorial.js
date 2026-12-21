@@ -322,6 +322,8 @@ export function showTutorial({ onDone } = {}) {
   const finish = async () => {
     if (!active) return;
     active = null;
+    window.clearTimeout(advanceTimer);
+    advanceTimer = 0;
     window.removeEventListener("keydown", onKey, true);
     document.removeEventListener("click", onDocClick, true);
     window.removeEventListener("resize", onResize);
@@ -348,6 +350,8 @@ export function showTutorial({ onDone } = {}) {
   const onResize = () => {
     if (active && currentTarget) paint();
   };
+  // 点到高亮位置后延时进入下一步：双击时合并成一个定时器，不能连跳两步
+  let advanceTimer = 0;
   const onDocClick = (event) => {
     if (!active) return;
     if (event.target.closest?.("[data-tut-skip]")) {
@@ -363,7 +367,9 @@ export function showTutorial({ onDone } = {}) {
     }
     // 点到高亮位置：放行真实操作（导航 / 上传 / 输入），随后进入下一步
     if (currentTarget && event.composedPath().includes(currentTarget)) {
-      setTimeout(() => {
+      window.clearTimeout(advanceTimer);
+      advanceTimer = window.setTimeout(() => {
+        advanceTimer = 0;
         if (active) next();
       }, 350);
     }

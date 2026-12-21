@@ -13,9 +13,14 @@ from . import mail_config
 from .models import Passkey, User
 
 
+def email_bound(user: User) -> bool:
+    """账号是否配置了邮箱因子：绑了邮箱且验证过（不取决于邮件服务当前能否发信）。"""
+    return bool(user.email and user.email_verified)
+
+
 def email_factor_ready(user: User) -> bool:
-    """邮箱能不能当第二因子：绑了 + 验过 + 服务端现在真能发信。"""
-    return bool(user.email and user.email_verified and mail_config.ready())
+    """邮箱现在能不能当第二因子用：绑了 + 验过 + 服务端现在真能发信。"""
+    return bool(email_bound(user) and mail_config.ready())
 
 
 def passkey_count(db: Session, user_id: int) -> int:

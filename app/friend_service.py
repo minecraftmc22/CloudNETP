@@ -112,16 +112,28 @@ def search(db: Session, me: User, query: str) -> list[dict[str, Any]]:
     # 我拉黑的人还给「添加」按钮就尴尬了；对方拉黑了我则不显示，免得暴露屏蔽关系
     from .models import ChatBlock
 
-    blocked = {
+    blocked_by_me = {
         int(x)
         for x in db.scalars(
             select(ChatBlock.blocked_id).where(ChatBlock.blocker_id == me.id)
         ).all()
     }
+    blocked_me = {
+        int(x)
+        for x in db.scalars(
+            select(ChatBlock.blocker_id).where(ChatBlock.blocked_id == me.id)
+        ).all()
+    }
     out = []
     for user in rows:
+        # 对方单方面拉黑我：不列出来（是否被拉黑不该从搜索结果/加好友报错里泄露）；
+        # 我已经拉黑的人仍列出并显示「已拉黑」，方便在好友页解除。
+        if user.id in blocked_me and user.id not in blocked_by_me:
+            continue
         item = card(user)
-        item["relation"] = "blocked" if user.id in blocked else rel_map.get(user.id, "none")
+        item["relation"] = (
+            "blocked" if user.id in blocked_by_me else rel_map.get(user.id, "none")
+        )
         out.append(item)
     return out
 

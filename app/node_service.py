@@ -268,26 +268,44 @@ def pending_send_node(db: Session, node: Node, user_id: int) -> bool:
     """这个快传文件是不是「发给我的、还没同意」的那一份。
 
     待接收副本挂在接收方名下（预览、下载全部走现有的节点接口），但它属于暂存区，
-    默认对 `get_node` 不可见 —— 只有接收方本人、且这条快传还在待接收状态时放行，
-    这样双击预览不用另造一套接口。
+    默认对 `get_node` 不可见 —— 只有接收方本人、且这条快传还在待接收状态（未过期、
+    未取消、未删除）时放行，这样双击预览不用另造一套接口。
+    只读：任何改名 / 移动 / 复制 / 删除 / 分享都必须带 writable=True 被挡掉。
     """
-    if not node.pending_send_id:
+    if not node.pending_send_id or node.deleted_at:
         return False
     qt = db.get(QuickTransfer, node.pending_send_id)
     if qt is None or qt.kind != "send" or qt.peer_id != user_id:
         return False
-    return qt.send_status == "pending" and not qt.revoked
+    if qt.revoked or qt.send_status != "pending":
+        return False
+    if qt.expires_at and qt.expires_at <= utcnow():
+        return False
+    return True
 
 
-def get_node(db: Session, user_id: int, node_id: int, *, allow_deleted: bool = False) -> Node:
+def get_node(
+    db: Session,
+    user_id: int,
+    node_id: int,
+    *,
+    allow_deleted: bool = False,
+    writable: bool = False,
+) -> Node:
     node = db.get(Node, node_id)
     if not node or node.user_id != user_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不存在或无权访问")
     if node.deleted_at and not allow_deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "该文件在回收站中")
-    # 快传专用文件只能通过取件码访问（待接收的站内快传除外，接收方要能先看内容）
-    if node.quick_owned and not pending_send_node(db, node, user_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不存在或无权访问")
+    # 快传专用文件只能通过取件码访问（待接收的站内快传除外，接收方要能先看内容）；
+    # 待接收副本只给只读预览/下载，写操作（改名/移动/复制/删除/分享/生成取件码）一律拒绝。
+    if node.quick_owned:
+        if not pending_send_node(db, node, user_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不存在或无权访问")
+        if writable:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "待接收的快传文件在同意接收前不能修改或分享"
+            )
     return node
 
 
@@ -486,8 +504,58 @@ def unique_name(
 # --------------------------------------------------------------------------- #
 # 写入
 # --------------------------------------------------------------------------- #
+def node_depth(db: Session, user_id: int, node_id: int) -> int:
+    """节点深度（根节点为 0）。用 visited 防异常环。"""
+    depth = 0
+    current: int | None = int(node_id)
+    seen: set[int] = set()
+    while current is not None and current not in seen:
+        seen.add(current)
+        parent = db.scalar(
+            select(Node.parent_id).where(Node.id == current, Node.user_id == user_id)
+        )
+        if parent is None:
+            break
+        current = int(parent)
+        depth += 1
+    return depth
+
+
+def subtree_height(db: Session, user_id: int, root_id: int, limit: int = MAX_DEPTH) -> int:
+    """子树最大相对深度（根自身 0，叶子 0）。超过 limit 就提前返回，避免为判超限扫全树。"""
+    height = 0
+    frontier: list[tuple[int, int]] = [(int(root_id), 0)]
+    seen: set[int] = {int(root_id)}
+    while frontier:
+        depths = {nid: depth for nid, depth in frontier}
+        rows = db.execute(
+            select(Node.id, Node.parent_id).where(
+                Node.user_id == user_id,
+                Node.parent_id.in_(list(depths)),
+                Node.deleted_at.is_(None),
+            )
+        ).all()
+        next_frontier: list[tuple[int, int]] = []
+        for child_id, parent_id in rows:
+            cid = int(child_id)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            depth = depths.get(int(parent_id), 0) + 1 if parent_id is not None else 1
+            if depth > height:
+                height = depth
+            if height > limit:
+                return height
+            next_frontier.append((cid, depth))
+        frontier = next_frontier
+    return height
+
+
 def create_folder(db: Session, user: User, parent_id: int | None, name: str) -> Node:
     require_parent(db, user.id, parent_id)
+    depth = 0 if parent_id is None else node_depth(db, user.id, int(parent_id)) + 1
+    if depth > MAX_DEPTH:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "目录层级过深，请先整理一下目录")
     node = Node(
         user_id=user.id,
         parent_id=parent_id,
@@ -575,6 +643,16 @@ def move_node(db: Session, user: User, node: Node, target_parent: int | None) ->
         if node.id in ancestor_ids(db, user.id, target_parent):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能移动到自己的子文件夹里")
     require_parent(db, user.id, target_parent)
+    if node.type == "folder":
+        new_depth = (
+            0
+            if target_parent is None
+            else node_depth(db, user.id, int(target_parent)) + 1
+        )
+        if new_depth > MAX_DEPTH or new_depth + subtree_height(
+            db, user.id, node.id, MAX_DEPTH - new_depth
+        ) > MAX_DEPTH:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "目录层级过深，无法移动")
     node.parent_id = target_parent
     node.name = unique_name(db, user.id, target_parent, node.name, exclude_id=node.id)
     node.updated_at = utcnow()

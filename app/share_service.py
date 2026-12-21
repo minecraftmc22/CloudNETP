@@ -347,7 +347,7 @@ def node_of(db: Session, share: Share, node_id: int | None = None) -> Node:
     roots = root_ids(share)
     target_id = roots[0] if node_id is None else node_id
     node = db.get(Node, target_id)
-    if not node or node.user_id != share.user_id or node.deleted_at:
+    if not node or node.user_id != share.user_id or node.deleted_at or node.quick_owned:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不存在或已被删除")
     if node.id not in roots and not within_share(db, share, node):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不存在或已被删除")
@@ -360,7 +360,7 @@ def root_node(db: Session, share: Share) -> Node:
     """分享的代表节点：合集里首项被删/被拉黑时顺延到下一项。"""
     for rid in root_ids(share):
         node = db.get(Node, rid)
-        if not node or node.user_id != share.user_id or node.deleted_at:
+        if not node or node.user_id != share.user_id or node.deleted_at or node.quick_owned:
             continue
         if node.type == "file" and node.blob_sha256 and is_blocked(db, node.blob_sha256):
             continue
@@ -422,7 +422,11 @@ def subtree_has_blocked(db: Session, user_id: int, root_id: int) -> bool:
 
 
 def assert_shareable(db: Session, node: Node) -> None:
-    """创建分享前的黑名单拦截（含文件夹子树）。"""
+    """创建分享前的黑名单 / 暂存区拦截（含文件夹子树）。"""
+    if node.quick_owned:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "待接收或快传暂存文件不能分享，请先保存到我的文件"
+        )
     if blocked_in_subtree(db, node):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "包含已被举报确认的文件，禁止分享")
 

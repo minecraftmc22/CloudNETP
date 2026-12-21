@@ -34,6 +34,8 @@ const state = {
   messages: [], // {uid, role, content, images?, el?, errEl?, failed?}
   images: [], // 待发送的 data URL
   ctrl: null,
+  // 对话代数：开新对话 / 切换历史时自增，旧 SSE 的 finally 据此放弃写入新对话
+  chatEpoch: 0,
   panel: null,
   feed: null,
   input: null,
@@ -565,6 +567,17 @@ async function refreshConfig(force = false) {
 /* 消息渲染                                                           */
 /* ------------------------------------------------------------------ */
 function resetChat() {
+  // 先中止仍在进行的 SSE：旧流结束后不能把回复 push 进清空后的对话、落盘或清掉新流的 busy
+  state.chatEpoch += 1;
+  if (state.ctrl) {
+    state.ctrl.abort();
+    state.ctrl = null;
+  }
+  setBusy(false);
+  window.clearTimeout(renderTimer);
+  renderTimer = 0;
+  window.clearTimeout(state.saveTimer);
+  state.saveTimer = 0;
   state.sessionId = 0;
   try {
     window.localStorage.removeItem(SESSION_KEY);
@@ -1490,6 +1503,7 @@ async function streamReply(item) {
   const reply = { uid: ++uidSeq, role: "assistant", content: "" };
   const target = appendBot(reply);
   const ctrl = new AbortController();
+  const epoch = state.chatEpoch;
   state.ctrl = ctrl;
   setBusy(true);
   // 输入用量按这次真正发出去的历史估算；服务端 done 里有准数时会覆盖
@@ -1525,6 +1539,8 @@ async function streamReply(item) {
     }
 
     await readSSE(res, (event, data) => {
+      // 这段回复所属的对话已经被重置/切走：旧流事件全部丢弃
+      if (epoch !== state.chatEpoch) return;
       if (event === "delta") {
         text += data.text || "";
         scheduleRender(target, text);
@@ -1580,12 +1596,20 @@ async function streamReply(item) {
       }
     });
   } catch (err) {
-    if (err.name === "AbortError") {
+    if (epoch !== state.chatEpoch) {
+      // 重置掉旧流导致的 abort：什么都不用记
+    } else if (err.name === "AbortError") {
       stopped = true;
     } else {
       serverError = err.message || t("对话失败");
     }
   } finally {
+    if (state.ctrl === ctrl) {
+      state.ctrl = null;
+      setBusy(false);
+    }
+    // 旧对话被「开启新对话」/切换历史重置过：别动新对话的 DOM/消息/落盘/自动动作
+    if (epoch !== state.chatEpoch) return;
     window.clearTimeout(renderTimer);
     renderTimer = 0;
     target.bubble.classList.remove("is-streaming");
@@ -1597,8 +1621,6 @@ async function streamReply(item) {
     if (target.row.querySelector(".mchat__think-body")?.textContent) {
       target.think.open = false;
     }
-    setBusy(false);
-    state.ctrl = null;
 
     // 失败：一个字没吐出来就把空泡泡收掉，只在用户那条消息左边亮出「重新发送」；
     // 已经吐了一半就留着，让用户至少能看到收到哪儿了。

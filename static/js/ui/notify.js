@@ -31,13 +31,17 @@ function settings() {
 }
 
 function lastSeen() {
-  const raw = Number(localStorage.getItem(SEEN_KEY) || 0);
-  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  // 区分「从没记过游标」(null) 和「已初始化但当前最新消息 id 是 0」(0)：
+  // 没有历史消息的新账号首轮只能记成 0，否则第一条消息到来时会被 !after 当成首次启动吞掉。
+  const stored = localStorage.getItem(SEEN_KEY);
+  if (stored === null) return null;
+  const raw = Number(stored);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : null;
 }
 
 function setSeen(value) {
-  const n = Number(value) || 0;
-  if (n > 0) localStorage.setItem(SEEN_KEY, String(n));
+  const n = Math.max(0, Math.floor(Number(value) || 0));
+  localStorage.setItem(SEEN_KEY, String(n));
 }
 
 /** 当前正在看的会话 id（#/chat/<id>），不在聊天页返回 0 */
@@ -180,14 +184,16 @@ function handle(items) {
 async function tick({ silent = false } = {}) {
   const user = store.get().user;
   if (!user) return;
-  const after = lastSeen();
+  const seen = lastSeen();
+  const after = seen ?? 0;
   try {
     const data = await api.get(`/api/chat/alerts?after=${after}`);
     const items = data.messages || [];
     const latest = Number(data.latest) || 0;
-    if (silent || !after) {
-      // 首次启动：只记起点，不补弹历史
-      if (latest) setSeen(latest);
+    if (silent || seen === null) {
+      // 首次启动：只记起点，不补弹历史；没有历史消息也要把游标记成 0，
+      // 这样下一条新消息不会再走「首次启动」分支被跳过。
+      setSeen(Math.max(latest, after));
       return;
     }
     if (items.length) handle(items);

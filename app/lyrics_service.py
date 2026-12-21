@@ -589,20 +589,22 @@ def find_and_fetch(title: str, artist: str = "") -> dict:
             items = search_songs(" ".join(q_parts), provider=prov)
             if not items and artist.strip() and title.strip():
                 items = search_songs(title.strip(), provider=prov)
+            if not items:
+                continue
+            best = items[0]
+            # 取歌词也必须在 try 里：第一个来源搜到歌但取词失败（版权/接口故障）
+            # 时要记下错误继续试下一个来源，不能直接抛出去断掉整次匹配。
+            data = fetch_lyrics(best["id"], best.get("provider") or prov)
+            data["matched"] = {
+                "id": best["id"],
+                "provider": best.get("provider", prov),
+                **{k: best.get(k, "") for k in ("title", "artist", "album")},
+            }
+            return data
         except LyricsApiError as exc:
             # 单个来源挂了不该让整次匹配失败：记下来继续试下一个
             errors.append(exc.message or provider_label(prov))
             continue
-        if not items:
-            continue
-        best = items[0]
-        data = fetch_lyrics(best["id"], best.get("provider") or prov)
-        data["matched"] = {
-            "id": best["id"],
-            "provider": best.get("provider", prov),
-            **{k: best.get(k, "") for k in ("title", "artist", "album")},
-        }
-        return data
 
     if errors and len(errors) == len(providers):
         raise LyricsApiError(errors[0], code="upstream")

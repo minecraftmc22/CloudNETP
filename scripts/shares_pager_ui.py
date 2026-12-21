@@ -223,7 +223,11 @@ def main() -> int:
             check("开了 20 条分享", created == 20, str(created))
             resp = ctx.request.patch(
                 f"{base}/api/me/settings",
-                data={"accentColor": ACCENT, "accentStyle": {"mode": "solid", "colors": []}},
+                data={
+                    "accentColor": ACCENT,
+                    "accentStyle": {"mode": "solid", "colors": []},
+                    "tutorialDone": True,
+                },
             )
             check("写入主题色", resp.ok, str(resp.status))
 

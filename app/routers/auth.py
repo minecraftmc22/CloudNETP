@@ -11,7 +11,8 @@ from collections import defaultdict, deque
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .. import account_service
@@ -670,7 +671,7 @@ def two_factor_send_email(
     """给当前待验证账号的邮箱发登录验证码。"""
     check_origin(request)
     user, _nonce = _pending_user(payload.ticket, db)
-    if not twofa.email_factor_ready(user):
+    if not twofa.email_bound(user):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "该账号未启用邮箱验证")
     result = _issue_code(db, "login", normalize_email(user.email), "", request, user.id)
     result["maskedEmail"] = _mask_email(user.email)
@@ -687,7 +688,7 @@ def two_factor_verify_email(
     """校验登录验证码，通过才真正建立会话。"""
     check_origin(request)
     user, nonce = _pending_user(payload.ticket, db)
-    if not twofa.email_factor_ready(user):
+    if not twofa.email_bound(user):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "该账号未启用邮箱验证")
 
     passed, reason = email_code.verify("login", normalize_email(user.email), payload.code)
@@ -819,30 +820,18 @@ def passkey_login_options(
 ) -> dict:
     """下发免密登录的断言 challenge。
 
-    带用户名：只列该账号的凭据（兼容非 resident key）；
-    不带用户名：allowCredentials 为空，交给可发现凭据（resident key）自己挑。
+    不向未认证请求泄露「账号是否存在 / 有哪些凭据 ID」：一律不传 allowCredentials，
+    交给设备上的可发现凭据自己挑；填写的账号留到 verify 验签通过后再核对归属。
     """
     check_origin(request)
     rp_id, origin = _passkey_handshake(request)
-
-    account = payload.username.strip()
-    ids: list[str] = []
-    if account:
-        user = _find_account(db, account)
-        if user is None:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "该账号没有可用的通行密钥")
-        ids = list(
-            db.scalars(select(Passkey.credential_id).where(Passkey.user_id == user.id)).all()
-        )
-        if not ids:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "该账号还没有添加通行密钥")
 
     challenge = secrets.token_bytes(32)
     nonce = webauthn_chal.put_key("login", challenge)
     # 免密登录把通行密钥当唯一凭证：必须要求用户验证（PIN/生物识别），
     # 否则一把没有 PIN 的安全密钥被捡到就能直接登录。
-    options = passkey_service.authentication_options(rp_id, ids, challenge, require_uv=True)
-    return {"options": options, "nonce": nonce, "usernameBased": bool(account)}
+    options = passkey_service.authentication_options(rp_id, [], challenge, require_uv=True)
+    return {"options": options, "nonce": nonce, "usernameBased": bool(payload.username.strip())}
 
 
 @router.post("/auth/passkey/verify")
@@ -880,10 +869,6 @@ def passkey_login_verify(
     if user is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "账号不存在")
 
-    blocked = _check_login_allowed(db, user, request, "passkey")
-    if blocked is not None:
-        return blocked
-
     try:
         result = passkey_service.verify_authentication(
             rp_id,
@@ -920,6 +905,11 @@ def passkey_login_verify(
     _failures.pop(key, None)
     row.sign_count = result["sign_count"]
     row.last_used_at = utcnow()
+    # 封禁 / 后台端口限制必须在验签成功（证明确实持有密钥）之后才判断：
+    # 否则随便伪造一个断言就能按用户名触发封禁响应，拿到带签名的申诉票据。
+    blocked = _check_login_allowed(db, user, request, "passkey")
+    if blocked is not None:
+        return blocked
     # 通行密钥登录不能绕过两步验证：密钥只是「一把钥匙」，2FA 开着就必须再走
     # 一步。这里只给邮箱因子——刚用过的这张通行密钥再验一次不算第二因子。
     if user.two_factor_enabled:
@@ -982,13 +972,13 @@ def update_two_factor(
     if not verify_password(payload.password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "账户密码不正确")
 
-    email_ok = twofa.email_factor_ready(user)
-    if payload.enabled and not email_ok and not twofa.passkey_count(db, user.id):
+    email_bound = twofa.email_bound(user)
+    if payload.enabled and not email_bound and not twofa.passkey_count(db, user.id):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "请先绑定并验证邮箱，或添加一个通行密钥"
         )
 
-    if email_ok:
+    if email_bound:
         if not payload.email_code.strip():
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "请填写邮箱验证码")
         passed, reason = email_code.verify(
@@ -1036,23 +1026,23 @@ def _contact(db: Session) -> dict:
 def forgot_start(
     payload: ForgotStartIn, request: Request, db: Session = Depends(get_db)
 ) -> dict:
-    """看这个账号能走哪条路。
+    """看这个账号能不能走自助重置（用户名或邮箱都可以填）。
 
-    - 填的是邮箱 → 走邮件链接（未开通，先返回 mailReady=false）
-    - 填的是用户名 → 需要再填一次绑定的邮箱来证明身份
+    统一返回 mode="username"：下一步都要再填一次绑定的邮箱并收验证码，
+    没有已实现的「邮件重置链接」流程，不再给出会断掉的邮箱链接提示。
     """
     check_origin(request)
     account = payload.account.strip()
     base = {"mailReady": mail_config.ready(), **_contact(db)}
 
     if "@" in account:
-        email = normalize_email(account)
-        user = db.scalar(select(User.id).where(func.lower(User.email) == email))
-        return {"mode": "email", "found": bool(user), **base}
-
-    user = db.scalar(
-        select(User).where(func.lower(User.username) == account.lower())
-    )
+        user = db.scalar(
+            select(User).where(func.lower(User.email) == normalize_email(account))
+        )
+    else:
+        user = db.scalar(
+            select(User).where(func.lower(User.username) == account.lower())
+        )
     if user is None:
         return {"mode": "username", "found": False, "hasEmail": False, **base}
     return {
@@ -1068,7 +1058,7 @@ def forgot_start(
 def forgot_by_email(
     payload: ForgotCheckIn, request: Request, db: Session = Depends(get_db)
 ) -> dict:
-    """用用户名重置密码：邮箱对上还不够，必须收到绑定邮箱的验证码。
+    """用用户名或绑定的邮箱重置密码：邮箱对上还不够，必须收到验证码。
 
     只凭「用户名 + 邮箱」就发重置令牌等于把邮箱当密码用：邮箱不是秘密，
     知道它的人可以直接接管账号。现在第一次请求只发码，第二次带码才签令牌。
@@ -1078,8 +1068,11 @@ def forgot_by_email(
     key = _rate_key(request, payload.account)
     _guard_rate(key)
 
+    ident = payload.account.strip().lower()
     user = db.scalar(
-        select(User).where(func.lower(User.username) == payload.account.strip().lower())
+        select(User).where(
+            or_(func.lower(User.username) == ident, func.lower(User.email) == ident)
+        )
     )
     if user is None or not user.email:
         _record_failure(key)
@@ -1141,17 +1134,38 @@ def reset_password(
     except (ValueError, IndexError):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "重置链接无效或已过期") from None
     user = db.get(User, uid)
-    if user is None or verify_reset(payload.token, user.password_hash) is None:
+    if user is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "重置链接无效或已过期")
+    old_hash = user.password_hash
+    if verify_reset(payload.token, old_hash) is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "重置链接无效或已过期")
 
-    user.password_hash = hash_password(payload.password)
-    user.dav_ha1 = da.ha1(user.username, payload.password)
-    # 重置密码也是「设置了密码」：不置回 True，password_set=0 的账号会在重置之后
-    # 仍然能调 POST /api/me/password/init 免旧密码/免验证码/免邮箱码改密码。
-    user.password_set = True
-    user.token_version += 1  # 旧会话全部失效
-    session_service.revoke_all(db, user.id)
-    log_action(db, "password_reset", user.id, None, request)
+    # 并发保护：用旧 password_hash 做条件 UPDATE，两个并发请求只有一个能改成功；
+    # 另一个 rowcount=0，按「令牌已失效」处理，后写不能覆盖前写。
+    new_hash = hash_password(payload.password)
+    try:
+        result = db.execute(
+            update(User)
+            .where(User.id == uid, User.password_hash == old_hash)
+            .values(
+                password_hash=new_hash,
+                dav_ha1=da.ha1(user.username, payload.password),
+                # 重置密码也是「设置了密码」：不置回 True，password_set=0 的账号会在重置之后
+                # 仍然能调 POST /api/me/password/init 免旧密码/免验证码/免邮箱码改密码。
+                password_set=True,
+                token_version=User.token_version + 1,  # 旧会话全部失效
+            )
+        )
+    except OperationalError:
+        # SQLite WAL 下并发重置可能撞 BUSY_SNAPSHOT / MySQL 死锁：按「令牌已失效」处理
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "重置链接无效或已过期"
+        ) from None
+    if not result.rowcount:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "重置链接无效或已过期")
+    session_service.revoke_all(db, uid)
+    log_action(db, "password_reset", uid, None, request)
     db.commit()
     return {"ok": True, "username": user.username}
 
@@ -1315,8 +1329,14 @@ def update_email(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
 
     rebind = bool(user.email) and user.email.lower() != email
-    user.email = email or None
-    user.email_verified = bool(mail_ready and email)
+    same = bool(user.email) and user.email.lower() == email
+    if not same:
+        user.email = email or None
+        user.email_verified = bool(mail_ready and email)
+    elif not email:
+        user.email = None
+        user.email_verified = False
+    # same：邮箱没变就保留原来的验证状态，不能因为邮件服务临时关掉把已验证邮箱清成未验证
     if rebind:
         # 邮箱也是登录标识（登录按 username/email 查人），换绑等于身份凭证变了：
         # 让其它设备上的旧会话失效，当前设备重新签一次避免把自己踢掉
@@ -1751,8 +1771,8 @@ def change_password(
             content={"detail": reason, "needCaptcha": True},
         )
 
-    email_ok = twofa.email_factor_ready(user)
-    if email_ok:
+    email_bound = twofa.email_bound(user)
+    if email_bound:
         if not payload.email_code.strip():
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "请填写邮箱验证码")
         passed, reason = email_code.verify(
@@ -1768,7 +1788,7 @@ def change_password(
     user.password_set = True
     user.token_version += 1  # 踢掉其它设备
     session_service.revoke_all(db, user.id)
-    log_action(db, "change_password", user.id, {"via": "email" if email_ok else "captcha"}, request)
+    log_action(db, "change_password", user.id, {"via": "email" if email_bound else "captcha"}, request)
     db.commit()
 
     _set_session(db, response, user, request)

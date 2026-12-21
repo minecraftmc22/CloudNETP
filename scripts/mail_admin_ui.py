@@ -151,6 +151,7 @@ def main() -> None:
             password_hash=hash_password("Cloud@2026"),
             display_name="樱花",
             role=1,
+            is_super=True,
             quota_bytes=1024**3,
             token_version=1,
             created_at=datetime.utcnow(),
@@ -186,13 +187,13 @@ def main() -> None:
             page.on("pageerror", lambda e: errors.append(str(e)))
 
             page.goto(f"{base}/#/admin", wait_until="domcontentloaded")
-            page.wait_for_selector("[data-tab='mail']", timeout=20000)
+            page.wait_for_selector(".admin-nav [data-tab='mail']", timeout=20000)
             hide_mascot(page)
-            page.click("[data-tab='mail']")
+            page.click(".admin-nav [data-tab='mail']")
             page.wait_for_selector("[data-card='mail'] [data-mail-save]", timeout=20000)
 
             print("\n[A] 页签与默认状态")
-            check("邮箱服务页签在", page.locator("[data-tab='mail']").count() == 1)
+            check("邮箱服务页签在", page.locator(".admin-nav [data-tab='mail']").count() == 1)
             check("卡片只有一个", page.locator("[data-card='mail']").count() == 1)
             text = page.inner_text("[data-card='mail']")
             check("标题是邮箱服务", "邮箱服务" in text, text.splitlines()[0])
@@ -305,7 +306,7 @@ def main() -> None:
             target = f"ui-{int(time.time())}@example.com"
             resp = page.request.post(
                 f"{base}/api/auth/email/code",
-                data={"scene": "bind", "target": target, "device": "ui-device-1"},
+                data={"scene": "register", "target": target, "device": "ui-device-1"},
             )
             check("发码 200", resp.status == 200, str(resp.status))
             check("假服务收到邮件", len(FakeMail.calls) == 1, len(FakeMail.calls))
@@ -351,9 +352,9 @@ def main() -> None:
                 }"""
             )
             page.reload(wait_until="domcontentloaded")
-            page.wait_for_selector("[data-tab='mail']", timeout=20000)
+            page.wait_for_selector(".admin-nav [data-tab='mail']", timeout=20000)
             hide_mascot(page)
-            page.click("[data-tab='mail']")
+            page.click(".admin-nav [data-tab='mail']")
             page.wait_for_selector("[data-card='mail'] [data-mail-save]", timeout=20000)
             en_text = page.inner_text("[data-card='mail']")
             leftover = re.findall(r"[\u4e00-\u9fa5]+", en_text)

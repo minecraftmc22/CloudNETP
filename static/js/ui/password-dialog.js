@@ -64,7 +64,8 @@ function captchaField() {
 
 function emailFactorOn() {
   const user = store.get().user || {};
-  return Boolean(user.emailVerified && store.get().meta?.mailReady);
+  // 有已验证邮箱就必须走邮箱验证码（服务端口径）；邮件服务是否可用由后端发码时提示
+  return Boolean(user.emailVerified);
 }
 
 function emailHint() {

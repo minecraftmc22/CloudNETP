@@ -2839,9 +2839,11 @@ export function renderAdmin(root, { tab } = {}) {
       quickInfo = quickData?.quick || null;
       secInfo = secData?.entry || null;
     } catch (err) {
-      panel.innerHTML = errorBlock(err.message);
+      if (state.tab === "settings") panel.innerHTML = errorBlock(err.message);
       return;
     }
+    // 请求期间已经切到别的页签：旧回包不能覆盖当前页面
+    if (state.tab !== "settings") return;
     setSub(t("站点信息、数据库与维护"));
 
     panel.innerHTML = H`
@@ -3470,10 +3472,14 @@ export function renderAdmin(root, { tab } = {}) {
     api
       .get("/api/admin/netease")
       .then((d) => {
-        if (document.contains(panel)) paintNeteaseCard(d.account);
+        if (state.tab === "settings" && document.contains(panel)) {
+          paintNeteaseCard(d.account);
+        }
       })
       .catch(() => {
-        if (document.contains(panel)) paintNeteaseCard(null);
+        if (state.tab === "settings" && document.contains(panel)) {
+          paintNeteaseCard(null);
+        }
       });
 
     panel.querySelectorAll("[data-save]").forEach((btn) => {
@@ -4242,9 +4248,10 @@ export function renderAdmin(root, { tab } = {}) {
       const data = await api.get("/api/admin/mail");
       cfg = data?.config || null;
     } catch (err) {
-      panel.innerHTML = errorBlock(err.message);
+      if (state.tab === "mail") panel.innerHTML = errorBlock(err.message);
       return;
     }
+    if (state.tab !== "mail") return;
     setSub(t("验证码邮件的发件通道"));
     panel.innerHTML = H`${mailCardMarkup(cfg)}`;
     bindMailCard();
@@ -4707,9 +4714,10 @@ export function renderAdmin(root, { tab } = {}) {
       const data = await api.get("/api/admin/oauth");
       cfg = data?.config || null;
     } catch (err) {
-      panel.innerHTML = errorBlock(err.message);
+      if (state.tab === "oauth") panel.innerHTML = errorBlock(err.message);
       return;
     }
+    if (state.tab !== "oauth") return;
     setSub(t("Google / GitHub 授权登录"));
     panel.innerHTML = H`${oauthCardMarkup(cfg)}`;
     bindOAuthCard();

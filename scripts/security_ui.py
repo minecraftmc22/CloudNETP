@@ -222,6 +222,10 @@ def main() -> int:
             page.wait_for_selector(".nav, #view-root", timeout=25000)
             page.wait_for_timeout(1200)
             check("注册后进入应用", page.is_visible("#view-root"))
+            # 新注册用户会自动弹新手教程遮罩，先跳过，免得挡住后面的设置页点击
+            if page.locator(".tutorial").count():
+                page.keyboard.press("Escape")
+                page.wait_for_selector(".tutorial", state="detached", timeout=8000)
 
             page.goto(f"{base}/#/settings", wait_until="domcontentloaded")
             page.wait_for_selector('[data-settings-tab="account"]', timeout=20000)
@@ -235,27 +239,30 @@ def main() -> int:
             check("通行密钥可用（localhost 是安全上下文）", page.is_hidden("[data-passkey-note]"), str(note))
 
             page.click('[data-act="email"]')
-            page.wait_for_timeout(300)
-            check("邮箱面板第一步要密码", page.is_visible("[data-email-panel] [data-email-step='password']"))
-            page.fill("[data-email-password]", password)
-            page.click('[data-act="email-next"]')
-            page.wait_for_timeout(300)
-            check("第二步填邮箱与验证码", page.is_visible("[data-email-panel] [data-email-step='code']"))
+            page.wait_for_selector("[data-ed-step='password']", timeout=8000)
+            check("邮箱弹窗第一步要密码", page.is_visible("[data-ed-step='password']"))
+            page.fill("[data-ed-password]", password)
+            page.click('#dialog-host [data-act="ok"]')
+            page.wait_for_selector("[data-ed-step='code']:not([hidden])", timeout=5000)
+            check("第二步填邮箱与验证码", page.is_visible("[data-ed-step='code'] [data-ed-code]"))
             page.screenshot(path=str(OUT / "security-account-email.png"))
-            page.click('[data-act="email-back"]')
+            page.click('#dialog-host [data-act="cancel"]')
             page.wait_for_timeout(300)
-            check("可以退回密码步骤", page.is_visible("[data-email-panel] [data-email-step='password']"))
-            page.click('[data-act="email-cancel"]')
 
-            page.click('[data-act="password"]')
-            page.wait_for_timeout(900)
-            check("改密面板展开", page.is_visible("[data-password-panel]"))
-            check("改密有图形验证码", page.is_visible("[data-pwd-captcha-img]"))
-            src = page.get_attribute("[data-pwd-captcha-img]", "src") or ""
+            page.click('[data-act="password-modal"]')
+            page.wait_for_selector("[data-pd-old]", timeout=8000)
+            check("改密弹窗展开", page.is_visible("[data-pd-old]"))
+            check("改密有图形验证码", page.is_visible("[data-pd-captcha-img]"))
+            page.wait_for_function(
+                "() => (document.querySelector('[data-pd-captcha-img]')?.src || '').startsWith('data:image')",
+                timeout=8000,
+            )
+            src = page.get_attribute("[data-pd-captcha-img]", "src") or ""
             check("图形验证码图片已加载", src.startswith("data:image"), src[:40])
-            check("有邮箱时要求邮箱验证码", page.is_visible("[data-pwd-email-row]"))
+            check("有邮箱时要求邮箱验证码", page.is_visible("[data-pd-email-row]"))
             page.screenshot(path=str(OUT / "security-account-password.png"))
-            page.click('[data-act="pwd-cancel"]')
+            page.click('#dialog-host [data-act="cancel"]')
+            page.wait_for_timeout(300)
 
             # 开关的 input 是视觉隐藏的，点 label 才是真实用户操作路径
             page.locator("[data-twofa-toggle]").evaluate("e => e.closest('label').click()")
@@ -284,18 +291,18 @@ def main() -> int:
             page.click('[data-act="passkey-create"]')
             page.wait_for_selector(".passkey-item", timeout=20000)
             check("通行密钥添加成功", page.is_visible(".passkey-item"))
-            check(
-                "列表显示备注",
-                "测试设备" in (page.text_content(".passkey-item__label") or ""),
-                (page.text_content(".passkey-item__label") or "").strip(),
-            )
+            key_label = (page.text_content("[data-passkey-list] .passkey-item__label") or "").strip()
+            check("列表显示备注", "测试设备" in key_label, key_label)
 
             page.click('[data-act="passkey-remove"]')
             page.wait_for_selector('#dialog-host [data-act="ok"]', timeout=10000)
             page.fill('#dialog-host input[name="password"]', password)
             page.click('#dialog-host [data-act="ok"]')
             page.wait_for_timeout(1500)
-            check("通行密钥已移除", not page.is_visible(".passkey-item"))
+            check(
+                "通行密钥已移除",
+                page.locator("[data-passkey-list] .passkey-item").count() == 0,
+            )
 
             # --- 新会话登录：密码过了还要过邮箱验证码 ---
             ctx = browser.new_context(viewport={"width": 1280, "height": 900})

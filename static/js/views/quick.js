@@ -127,6 +127,9 @@ export function renderQuick(root) {
     lookupError: "",
     lastDrop: null,
     lastPickup: null,
+    // 生成请求在途时拦住连点：await 前就置位，避免双击创建两条 drop / 两个取件码
+    creatingDrop: false,
+    creatingPickup: false,
     // null = 还没问到；false = 必须先同意规范
     termsAccepted: null,
     // 标签栏的入场动画只放一次
@@ -405,6 +408,8 @@ export function renderQuick(root) {
     });
 
     panelEl.querySelector('[data-act="new-drop"]').addEventListener("click", async () => {
+      if (state.creatingDrop) return;
+      state.creatingDrop = true;
       try {
         const data = await api.post("/api/quick/drops", {
           parentId: state.target.id,
@@ -421,6 +426,8 @@ export function renderQuick(root) {
         Toast.success(t("链接已生成，手机扫码即可上传"));
       } catch (err) {
         Toast.error(err.message);
+      } finally {
+        state.creatingDrop = false;
       }
     });
 
@@ -1182,6 +1189,7 @@ export function renderQuick(root) {
     });
 
     panelEl.querySelector('[data-act="new"]').addEventListener("click", async () => {
+      if (state.creatingPickup) return;
       if (state.uploading.some((row) => row.status === "uploading")) {
         Toast.info(t("还有文件在上传，等传完再生成"));
         return;
@@ -1190,6 +1198,7 @@ export function renderQuick(root) {
         Toast.info(t("先选一下要交付的文件"));
         return;
       }
+      state.creatingPickup = true;
       try {
         const data = await api.post("/api/quick/pickups", {
           items: state.pickupItems.map((item) => ({
@@ -1214,6 +1223,8 @@ export function renderQuick(root) {
         Toast.success(copied ? t("取件码已生成，分享文案已复制") : t("取件码已生成"));
       } catch (err) {
         Toast.error(err.message);
+      } finally {
+        state.creatingPickup = false;
       }
     });
 

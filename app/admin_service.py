@@ -541,6 +541,17 @@ def purge_user(db: Session, user: User) -> dict:
     if quick_ids:
         db.execute(delete(ShareReport).where(ShareReport.quick_id.in_(quick_ids)))
         db.execute(delete(QuickPickupItem).where(QuickPickupItem.quick_id.in_(quick_ids)))
+        # 被删账号发起的「站内快传」如果对方还没接收，待接收暂存副本挂在对方名下
+        # （quick_owned + pending_send_id），不随 Node.user_id == uid 的删除清理。
+        # 删掉 QuickTransfer 后 cleanup_sends 找不到它、孤儿 GC 又跳过 pending_send_id
+        # 非空的节点，文件与 blob 引用会永久残留；先按 qt 清掉这些副本。
+        from . import quick_service as qs
+
+        for qt in db.scalars(
+            select(QuickTransfer).where(QuickTransfer.id.in_(quick_ids))
+        ).all():
+            if qt.kind == "send" and qt.owner_id == uid:
+                qs._purge_staging(db, qt)
         db.execute(delete(QuickTransfer).where(QuickTransfer.id.in_(quick_ids)))
     # 看板娘：消息 → 会话；长期记忆存在 user_settings 里，跟着设置一起没
     if session_ids:

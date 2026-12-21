@@ -1097,6 +1097,15 @@ def _mute_error(member: "ChatMember | None") -> HTTPException | None:
     return HTTPException(status.HTTP_403_FORBIDDEN, f"你已被禁言，还有 {span}")
 
 
+def _unhide_members(db: Session, conv_id: int) -> None:
+    """新消息让所有把该会话「删除聊天」隐藏掉的成员重新看到它（含转发的消息）。"""
+    db.execute(
+        update(ChatMember)
+        .where(ChatMember.conversation_id == conv_id, ChatMember.hidden_at.is_not(None))
+        .values(hidden_at=None)
+    )
+
+
 def send_message(
     db: Session,
     me: User,
@@ -1149,10 +1158,17 @@ def send_message(
         path = settings.chat_dir / name
         if not path.is_file():
             raise HTTPException(status.HTTP_404_NOT_FOUND, "图片已失效，请重新发送")
+        try:
+            width = int((payload or {}).get("width") or 0)
+            height = int((payload or {}).get("height") or 0)
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "图片参数不对") from None
+        if width < 0 or height < 0:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "图片参数不对")
         data = {
             "name": name,
-            "width": int((payload or {}).get("width") or 0),
-            "height": int((payload or {}).get("height") or 0),
+            "width": width,
+            "height": height,
             "size": path.stat().st_size,
         }
     elif kind == "sticker":
@@ -1202,11 +1218,7 @@ def send_message(
     db.add(msg)
     db.flush()
     # 新消息让「删除过的聊天」重新回到列表（否则删掉一次就再也收不到这个人的消息）
-    db.execute(
-        update(ChatMember)
-        .where(ChatMember.conversation_id == conv.id, ChatMember.hidden_at.is_not(None))
-        .values(hidden_at=None)
-    )
+    _unhide_members(db, conv.id)
     was_read = _peer_all_read(db, conv, me)
     conv.last_message_id = msg.id
     conv.last_message_at = msg.created_at
@@ -1241,11 +1253,30 @@ def _peer_all_read(db: Session, conv: ChatConversation, me: User) -> bool:
     return True
 
 
-def mark_read(db: Session, me: User, conversation_id: int, message_id: int | None) -> dict[str, Any]:
+def mark_read(
+    db: Session, me: User, conversation_id: int, message_id: int | None
+) -> dict[str, Any]:
     conv, row = require_member(db, conversation_id, me)
+    latest = int(
+        db.scalar(
+            select(func.max(ChatMessage.id)).where(ChatMessage.conversation_id == conv.id)
+        )
+        or 0
+    )
     target = int(message_id or 0)
     if target <= 0:
         target = int(conv.last_message_id or 0)
+    else:
+        # 只认本会话里的消息 id：传超大 id 或别的会话 id 不能把已读线抬到未来，
+        # 否则该会话之后的新消息永远小于 last_read_id、一直不计未读。
+        belongs = db.scalar(
+            select(ChatMessage.id).where(
+                ChatMessage.id == target, ChatMessage.conversation_id == conv.id
+            )
+        )
+        if belongs is None:
+            target = 0
+    target = min(target, latest)
     if target > int(row.last_read_id or 0):
         row.last_read_id = target
     return {"unread": unread_map(db, me)}
@@ -1372,6 +1403,7 @@ def forward(db: Session, me: User, message_id: int, conversation_ids: list[int])
         )
         db.add(msg)
         db.flush()
+        _unhide_members(db, conv.id)
         conv.last_message_id = msg.id
         conv.last_message_at = msg.created_at
         conv.updated_at = msg.created_at
@@ -1478,6 +1510,7 @@ def forward_messages(
             )
             db.add(msg)
             db.flush()
+            _unhide_members(db, conv.id)
             conv.last_message_id = msg.id
             conv.last_message_at = msg.created_at
             conv.updated_at = msg.created_at
@@ -1495,6 +1528,7 @@ def forward_messages(
             )
             db.add(msg)
             db.flush()
+            _unhide_members(db, conv.id)
             conv.last_message_id = msg.id
             conv.last_message_at = msg.created_at
             conv.updated_at = msg.created_at
@@ -1987,6 +2021,8 @@ def alert_summary(db: Session, me: User, after_id: int = 0, limit: int = 6) -> d
             ChatMessage.kind != "system",
             ChatMember.hidden_at.is_(None),
             ChatMessage.id > ChatMember.cleared_id,
+            # 别的设备已经读过（last_read_id 已越过）的消息不再弹提醒
+            ChatMessage.id > func.coalesce(ChatMember.last_read_id, 0),
         )
         .order_by(ChatMessage.id.desc())
         .limit(max(1, min(20, limit)))

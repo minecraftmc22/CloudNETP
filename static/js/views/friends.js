@@ -328,8 +328,10 @@ export function renderFriends(root, { tab = "" } = {}) {
     }
   });
 
+  let searchSeq = 0;
   async function doSearch({ keepInput = false } = {}) {
     const q = state.query.trim();
+    const seq = ++searchSeq;
     if (!q) {
       state.searched = false;
       state.results = [];
@@ -338,7 +340,8 @@ export function renderFriends(root, { tab = "" } = {}) {
     }
     try {
       const data = await api.get(`/api/friends/search?q=${encodeURIComponent(q)}`);
-      if (!root.isConnected) return;
+      // 只认最后一次搜索的回包，旧关键词的慢响应不能覆盖当前结果
+      if (seq !== searchSeq || !root.isConnected) return;
       state.results = data.items || [];
       state.searched = true;
       paintResults();
@@ -347,7 +350,7 @@ export function renderFriends(root, { tab = "" } = {}) {
         if (input) input.value = state.query;
       }
     } catch (err) {
-      Toast.error(err?.message || t("搜索失败"));
+      if (seq === searchSeq) Toast.error(err?.message || t("搜索失败"));
     }
   }
 

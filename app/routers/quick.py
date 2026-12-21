@@ -49,7 +49,7 @@ def _nodes_of(db: Session, user: User, ids: list[int]) -> list[Node]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请先选择文件")
     if len(clean) > qs.MAX_ITEMS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"一次最多 {qs.MAX_ITEMS} 项")
-    return [ns.get_node(db, user.id, node_id) for node_id in clean]
+    return [ns.get_node(db, user.id, node_id, writable=True) for node_id in clean]
 
 
 def _pickup_nodes(db: Session, user: User, ids: list[int]) -> list[Node]:
@@ -67,7 +67,7 @@ def _pickup_nodes(db: Session, user: User, ids: list[int]) -> list[Node]:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "文件不存在或无权访问")
         # 待接收的站内快传暂存文件归 send 的生命周期管（接收方拒绝 / 过期会整棵回收），
         # 不能被取件码引用，否则清理任务会把正在等 accept_send 的快传文件删掉。
-        if ns.pending_send_node(db, node, user.id):
+        if node.pending_send_id:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "待接收的快传文件不能生成取件码")
         out.append(node)
     return out
