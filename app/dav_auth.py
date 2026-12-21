@@ -30,6 +30,14 @@ from collections import OrderedDict
 
 from .config import settings
 
+
+def _safe_eq(a: str, b: str) -> bool:
+    try:
+        return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    except (AttributeError, TypeError, UnicodeEncodeError):
+        return False
+
+
 REALM = "CloudNETP WebDAV"
 NONCE_TTL = 12 * 3600  # nonce 有效期：Windows 会一直复用同一个，太短会频繁重来
 OPAQUE = "cloudnetp-dav"
@@ -68,9 +76,9 @@ def _nonce_ok(nonce: str) -> bool:
     except (ValueError, binascii.Error, UnicodeDecodeError):
         return False
     ts, _, mac = raw.partition(":")
-    if not ts.isdigit() or not mac:
+    if not ts or not ts.isascii() or not ts.isdigit() or not mac:
         return False
-    if not hmac.compare_digest(mac, _sign(ts)):
+    if not _safe_eq(mac, _sign(ts)):
         return False
     return abs(time.time() - int(ts)) <= NONCE_TTL
 
@@ -98,6 +106,8 @@ def parse(header: str) -> dict[str, str] | None:
 
 def _nc_ok(username: str, cnonce: str, nc: str) -> bool:
     """qop=auth 时客户端每次请求都应递增 nc，同一个 nc 复用视为重放。"""
+    if not nc or not re.fullmatch(r"[0-9a-fA-F]+", nc):
+        return False
     try:
         value = int(nc, 16)
     except (TypeError, ValueError):
@@ -150,7 +160,7 @@ def verify(
         return False, f"不支持的 qop：{qop}"
 
     given = (data.get("response") or "").lower()
-    if not given or not hmac.compare_digest(expect, given):
+    if not given or not _safe_eq(expect, given):
         return False, "用户名或密码错误"
     if qop == "auth" and not _nc_ok(username, data.get("cnonce", ""), data.get("nc")):
         return False, "nc 重放"

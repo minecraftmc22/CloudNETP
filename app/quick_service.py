@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 import time
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
@@ -57,6 +58,8 @@ TERMS_REQUIRED_MSG = "请先阅读并同意快传使用规范"
 _PICKUP_WINDOW = 10 * 60
 _PICKUP_LIMIT = 12
 _pickup_tries: dict[str, deque[float]] = defaultdict(deque)
+_pickup_inflight: dict[str, int] = {}
+_pickup_lock = threading.Lock()
 
 
 # --------------------------------------------------------------------------- #
@@ -154,7 +157,11 @@ def id_list(qt: QuickTransfer) -> list[int]:
         return []
     if not isinstance(data, list):
         return []
-    return [int(x) for x in data if isinstance(x, (int, str)) and str(x).isdigit()]
+    return [
+        int(x)
+        for x in data
+        if isinstance(x, (int, str)) and str(x).isascii() and str(x).isdigit()
+    ]
 
 
 def _code_free(db: Session, code: str) -> bool:
@@ -537,6 +544,9 @@ def send_files(
     )
     db.add(qt)
     db.flush()
+    for node in nodes:
+        if ns.subtree_height(db, sender.id, node.id) > ns.MAX_DEPTH:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "目录层级过深，无法发送")
     staged = [_stage_subtree(db, receiver, node, qt.id, None) for node in nodes]
     qt.node_ids = json.dumps([n.id for n in staged])
     db.flush()
@@ -1090,16 +1100,32 @@ def _prune_pickup_tries(now: float) -> None:
 
 def pickup_guard(ip: str) -> None:
     now = time.time()
-    _prune_pickup_tries(now)
-    q = _pickup_tries[ip]
-    while q and now - q[0] > _PICKUP_WINDOW:
-        q.popleft()
-    if len(q) >= _PICKUP_LIMIT:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "取件码试错次数过多，请 10 分钟后再试")
+    with _pickup_lock:
+        _prune_pickup_tries(now)
+        q = _pickup_tries[ip]
+        while q and now - q[0] > _PICKUP_WINDOW:
+            q.popleft()
+        # 并发请求在失败记录写入前会同时看到 len(q) 没满；把「正在查询但还没结算」
+        # 的请求也计入占用，保证同时猜码总数不会超过上限
+        inflight = _pickup_inflight.get(ip, 0)
+        if len(q) + inflight >= _PICKUP_LIMIT:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "取件码试错次数过多，请 10 分钟后再试")
+        _pickup_inflight[ip] = inflight + 1
+
+
+def _pickup_release_locked(ip: str) -> None:
+    left = _pickup_inflight.get(ip, 0) - 1
+    if left > 0:
+        _pickup_inflight[ip] = left
+    else:
+        _pickup_inflight.pop(ip, None)
 
 
 def pickup_miss(ip: str) -> None:
-    _pickup_tries[ip].append(time.time())
+    now = time.time()
+    with _pickup_lock:
+        _pickup_tries[ip].append(now)
+        _pickup_release_locked(ip)
 
 
 def pickup_hit(ip: str) -> None:
@@ -1110,11 +1136,13 @@ def pickup_hit(ip: str) -> None:
     12 次以内，不需要这个豁免；这里只顺手把窗口外的旧记录裁掉。
     """
     now = time.time()
-    q = _pickup_tries.get(ip)
-    if q is None:
-        return
-    while q and now - q[0] > _PICKUP_WINDOW:
-        q.popleft()
+    with _pickup_lock:
+        _pickup_release_locked(ip)
+        q = _pickup_tries.get(ip)
+        if q is None:
+            return
+        while q and now - q[0] > _PICKUP_WINDOW:
+            q.popleft()
 
 
 def normalize(code: str | None) -> str:

@@ -81,7 +81,7 @@ async def upload_cover(
     check_origin(request)
 
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > ps.COVER_MAX_BYTES:
+    if declared and declared.isascii() and declared.isdigit() and int(declared) > ps.COVER_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "背景图片不能超过 16 MB")
 
     raw = await read_body_limited(request, ps.COVER_MAX_BYTES)

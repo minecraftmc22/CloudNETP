@@ -105,11 +105,15 @@ export async function uploadFile({
   parentId = null,
   quick = false,
   signal,
+  isPause = null,
   sha256: knownSha = null,
   onHash = () => {},
   onPhase = () => {},
   onProgress = () => {},
 }) {
+  // 暂停与取消共用同一个 AbortController：暂停只是留会话/保留已完成结果，
+  // 取消才清理已建节点和会话
+  const paused = () => (typeof isPause === "function" ? Boolean(isPause()) : false);
   // 暂停后再继续时沿用上次算好的哈希，不必把整个文件重新读一遍
   let sha256 = knownSha || null;
 
@@ -134,10 +138,19 @@ export async function uploadFile({
     chunkSize: pickChunkSize(file.size),
   });
 
-  // init 请求在途时被暂停/取消：服务端可能已经秒传建了节点，必须清理并按取消处理
+  // init 请求在途时被暂停/取消：暂停要保留已秒传节点 / 可续传会话，
+  // 只有取消才清理已建节点或作废会话
   if (signal?.aborted) {
-    if (init.instant) await discardUploadedNode(init.node, { quick });
-    else if (init.sessionId) await abortUpload(init.sessionId);
+    if (init.instant) {
+      if (paused()) {
+        onProgress(file.size, file.size);
+        const empty = file.size === 0;
+        return { node: init.node, instant: !empty, deduplicated: !empty, sha256 };
+      }
+      await discardUploadedNode(init.node, { quick });
+      throw new DOMException("已取消", "AbortError");
+    }
+    if (!paused() && init.sessionId) await abortUpload(init.sessionId);
     throw new DOMException("已取消", "AbortError");
   }
 
@@ -233,14 +246,27 @@ export async function uploadFile({
   for (let i = 0; i < Math.min(CONCURRENCY, queue.length || 1); i += 1) workers.push(worker());
   await Promise.all(workers);
 
-  // 分片刚传完就被取消：不要再调 complete 去创建节点
-  if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+  // 分片刚传完就被暂停/取消：不要调 complete；取消时作废会话，暂停留待继续
+  if (signal?.aborted) {
+    if (!paused()) await abortUpload(sessionId);
+    throw new DOMException("已取消", "AbortError");
+  }
 
   onPhase("merge", 0);
   const query = sha256 ? `?sha256=${sha256}` : "";
   const result = await api.post(`/api/uploads/${sessionId}/complete${query}`);
-  // complete 请求在途时被取消：服务端可能已建好节点，取消要把它清掉
+  // complete 请求在途时被暂停/取消：暂停时结果已经完成就按成功收尾（节点已落库），
+  // 取消才把刚建好的节点清掉
   if (signal?.aborted) {
+    if (paused()) {
+      onProgress(file.size, file.size, { speed });
+      return {
+        node: result.node,
+        instant: false,
+        deduplicated: Boolean(result.deduplicated),
+        sha256: result.sha256 || sha256,
+      };
+    }
     await discardUploadedNode(result.node, { quick });
     throw new DOMException("已取消", "AbortError");
   }

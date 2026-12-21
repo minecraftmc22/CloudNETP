@@ -2937,4 +2937,9 @@ export default {
   "目录层级过深，请先整理一下目录": "Folder nesting is too deep; tidy up the folders first",
   "目录层级过深，无法移动": "Folder nesting is too deep to move",
   "图片参数不对": "Invalid image parameters",
+  "会话已切换，图片未发送": "Conversation changed, so the image wasn't sent",
+  "目录层级过深，无法复制或转存": "Folder nesting is too deep to copy or save",
+  "目录层级过深，无法发送": "Folder nesting is too deep to send",
+  "目录层级过深，无法复制": "Folder nesting is too deep to copy",
+  "操作太快了，请稍等一下再试": "Too fast — please wait a moment and try again",
 };

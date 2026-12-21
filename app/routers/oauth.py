@@ -201,7 +201,9 @@ def oauth_callback(
         return _fail("state")
     parts = state.split(".")
     expected = request.cookies.get(OAUTH_NONCE_COOKIE) or ""
-    if len(parts) != 7 or not expected or not secrets.compare_digest(expected, parts[4]):
+    if len(parts) != 7 or not expected or not secrets.compare_digest(
+        expected.encode("utf-8"), parts[4].encode("utf-8")
+    ):
         return _fail("state", "state 与当前浏览器不匹配")
     if error or not code:
         # error=access_denied 是用户自己点了「取消」
@@ -261,10 +263,13 @@ def _login(provider: str, ident: dict, next_path: str, request: Request, db: Ses
     user = db.scalar(select(User).where(getattr(User, column) == ident["subject"]))
 
     if user is None:
-        # 邮箱已被本地账号占用：不自动合并，提示走「密码登录 + 绑定」
-        if ident["emailVerified"] and ident["email"]:
+        # 邮箱已被本地账号占用：不自动合并，提示走「密码登录 + 绑定」。
+        # 不能只在 emailVerified=true 时查：第三方返回未验证邮箱但与本地账号同邮箱时，
+        # 建出第二个同邮箱账号会导致按邮箱登录/找回密码命中任意一条（账号混淆）。
+        email_taken = normalize_email(ident.get("email") or "")
+        if email_taken:
             taken = db.scalar(
-                select(User).where(func.lower(User.email) == ident["email"])
+                select(User.id).where(func.lower(User.email) == email_taken)
             )
             if taken is not None:
                 return _fail("email_taken")
@@ -331,6 +336,14 @@ def _create_user(
         return None
 
     email = normalize_email(ident["email"] or "") or None
+    if email:
+        # 建号前再兜一道（_login 已查，但其他调用/并发下也不能落成重复邮箱）
+        duplicate = db.scalar(
+            select(User.id).where(func.lower(User.email) == email)
+        )
+        if duplicate is not None:
+            log.warning("第三方登录建号失败：邮箱已被占用 provider=%s", provider)
+            return None
     # 随机密码：账号确实「有」密码，但没人知道。忘记密码可走邮箱重置。
     # 空串会踩 password_hash NOT NULL，且 sa 层不该出现 NULL 语义
     password = secrets.token_urlsafe(24)

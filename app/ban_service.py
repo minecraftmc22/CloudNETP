@@ -130,7 +130,18 @@ def review_appeal(
     row.handled_by = actor_id
     row.handled_at = utcnow()
     if approve:
-        clear_ban(db, target)
+        # 申诉是针对提交时那一次封禁的：期间管理员可能解封后又以新原因/新时长重新封禁，
+        # 批准旧申诉不能把后来的新封禁一并清掉。只有当前封禁仍与申诉快照一致才解封。
+        current_is_appealed_ban = True
+        if target.banned:
+            if row.ban_reason is not None and target.ban_reason != row.ban_reason:
+                current_is_appealed_ban = False
+            if row.ban_until is not None and target.ban_until != row.ban_until:
+                current_is_appealed_ban = False
+            if target.banned_at and row.created_at and target.banned_at > row.created_at:
+                current_is_appealed_ban = False
+        if current_is_appealed_ban:
+            clear_ban(db, target)
     return row.status
 
 

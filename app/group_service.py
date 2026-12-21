@@ -451,7 +451,12 @@ def join(db: Session, me: User, conv: ChatConversation, via: str = "link") -> di
         data = cs.list_conversations(db, me)
         hit = next((item for item in data["items"] if item["id"] == conv.id), None)
         return {"joined": False, "conversation": hit}
-    db.add(ChatMember(conversation_id=conv.id, user_id=me.id, role="member"))
+    latest = cs.latest_message_id(db, conv.id)
+    db.add(
+        ChatMember(
+            conversation_id=conv.id, user_id=me.id, role="member", last_read_id=latest
+        )
+    )
     db.flush()
     conv.updated_at = utcnow()
     cs._system_message(db, conv, f"{cs._name_of(me)} 通过{via}加入了群聊")
@@ -657,25 +662,37 @@ def commit_file(
     db: Session, conv: ChatConversation, me: User, name: str, stored: str, size: int
 ) -> GroupFile:
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    size = int(size)
+    quota = file_quota_bytes(db)
+    # 原子「条件累加」：并发上传各按请求开头读到的旧 file_bytes 通过了流式预检，
+    # 落库时必须用数据库里的当前值再判一次上限，否则两个并发大文件能一起突破群空间。
+    result = db.execute(
+        update(ChatConversation)
+        .where(
+            ChatConversation.id == conv.id,
+            ChatConversation.file_bytes + size <= quota,
+        )
+        .values(
+            file_bytes=ChatConversation.file_bytes + size,
+            updated_at=utcnow(),
+        )
+    )
+    if not result.rowcount:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"群文件空间已满（{file_quota_gb(db)} GB）",
+        )
+    db.flush()
     row = GroupFile(
         conversation_id=conv.id,
         uploader_id=me.id,
         name=_safe_name(name),
         file=stored,
-        size=int(size),
+        size=size,
         mime=mime,
         created_at=utcnow(),
     )
     db.add(row)
-    # 原子累加：并发上传时各自读旧值再写回会丢更新（10 个文件最后只剩 1 个的大小）。
-    db.execute(
-        update(ChatConversation)
-        .where(ChatConversation.id == conv.id)
-        .values(
-            file_bytes=ChatConversation.file_bytes + int(size),
-            updated_at=utcnow(),
-        )
-    )
     db.flush()
     db.refresh(conv)
     return row

@@ -455,7 +455,7 @@ async def upload_user_avatar(
     _check_admin_avatar_target(db, me, target)
 
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
+    if declared and declared.isascii() and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "头像不能超过 4 MB"
         )
@@ -583,7 +583,9 @@ def update_settings(
     time_value = patch.get("auto_update_time")
     if time_value is not None and time_value:
         parts = time_value.split(":")
-        bad = len(parts) != 2 or not all(p.isdigit() and len(p) == 2 for p in parts)
+        bad = len(parts) != 2 or not all(
+            p.isascii() and p.isdigit() and len(p) == 2 for p in parts
+        )
         if not bad:
             hour, minute = (int(p) for p in parts)
             bad = hour > 23 or minute > 59

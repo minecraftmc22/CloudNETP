@@ -319,7 +319,9 @@ def verify(
             _codes.pop(key, None)
             return False, "验证码已过期，请重新获取"
 
-        if secrets.compare_digest(item.code, (code or "").strip()):
+        if secrets.compare_digest(
+            item.code.encode("utf-8"), (code or "").strip().encode("utf-8")
+        ):
             _codes.pop(key, None)
             return True, ""
 

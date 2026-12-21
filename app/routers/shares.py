@@ -164,7 +164,7 @@ def public_avatar(token: str, db: DbSession):
     """分享页头像：只有分享者打开「显示完整昵称」时才对外提供。"""
     share = ss.load_share(db, token)
     owner = db.get(User, share.user_id)
-    if not owner or not ps.author_payload(db, share, owner)["avatar"]:
+    if not owner or owner.banned or not ps.author_payload(db, share, owner)["avatar"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "头像不可见")
     path = ps.avatar_path(owner.avatar)
     if path is None:
@@ -370,7 +370,9 @@ def public_text(
         ) from None
 
     # 读文本同样是拿到完整内容：有限次的分享不能靠这个接口无限取全文
-    counted = ss.count_content_access(db, request, share, node)
+    # /text 不看 Range，返回的是 max_bytes 前缀：不能把 Range 里的小区间当续传预算，
+    # 否则 max_downloads=1 的分享能靠 Range 头反复取最多 4MB 正文而不计次
+    counted = ss.count_content_access(db, request, share, node, allow_continuation=False)
     if counted:
         log_action(
             db,
@@ -399,7 +401,6 @@ def report_share(
     node = ss.root_node(db, share)
     ip = client_ip(request)
     ss.report_guard(ip, token)
-    ss.report_hit(ip, token)
 
     reason = (body.reason or "").strip()
     # 合集/文件夹分享举报到整条链接，不定位到单个文件哈希（避免误拉黑同哈希的其它文件）

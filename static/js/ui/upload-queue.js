@@ -120,6 +120,7 @@ async function runJob(job) {
       file: job.file,
       parentId: job.parentId,
       signal: job.controller.signal,
+      isPause: () => Boolean(job.pauseRequested),
       sha256: job.sha256,
       onHash: (sha) => {
         job.sha256 = sha;

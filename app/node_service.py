@@ -584,6 +584,19 @@ def copy_subtree(
     if _depth > 64:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "目录层级过深，无法转存")
     require_parent(db, user.id, parent_id)
+    if _depth == 0:
+        # 校验「落点目录深度 + 源子树高度」而不是只看源子树自身高度
+        base_depth = (
+            0
+            if parent_id is None
+            else node_depth(db, user.id, int(parent_id)) + 1
+        )
+        if base_depth > MAX_DEPTH or base_depth + subtree_height(
+            db, user.id, node.id, MAX_DEPTH - base_depth
+        ) > MAX_DEPTH:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "目录层级过深，无法复制或转存"
+            )
     if node.type == "folder":
         clone = Node(
             user_id=user.id,

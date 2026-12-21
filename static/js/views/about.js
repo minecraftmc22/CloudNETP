@@ -150,6 +150,21 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.80",
+    title: "安全审计续修：快传暂存隔离 / 分享计次 / 上传配额 / 前端竞态",
+    items: [
+      "聊天文件：下载接口 message_file 与单条/批量转发统一拦截 quick_owned / pending_send_id 暂存节点，SQLite 主键复用旧消息也读不到别人发给自己的待接收快传文件",
+      "分享计次：/public/shares/{token}/text 忽略请求头 Range，不再允许用 bytes=1-1024 + 续传票据取走最多 4MB 正文并绕过 max_downloads；重新分享上限与 schema 对齐为 3650 天（不再静默截成 365 天）；被封禁用户分享页头像返回 404",
+      "上传与配额：WebDAV PUT 走 upload_reserve 原子预留并计入未完成分片会话/直接上传预留，并发写入不再突破个人配额；分片 complete 与直传 /api/nodes/upload 在落 blob 前复核父目录，父目录被删时不留无 Blob 行的物理孤儿；save_chunk 先 flush 再统计已传分片，首片 uploadedCount 不再少 1；群文件 commit_file 用条件 UPDATE 原子复查群配额，并发上传不会超出群空间",
+      "账号与登录：自助注销不再先删 QuickTransfer，由 purge_user 统一清理发送方名下对方的待接收暂存副本与 blob 引用；OAuth 自动建号无论第三方邮箱是否已验证都会检查本地邮箱占用，避免重复邮箱账号混淆；旧申诉批准仅在当前封禁仍与申诉快照一致时解封，不会清掉期间重新施加的新封禁",
+      "聊天与内容：入群/被邀请成员的 last_read_id 初始化为入群前最新消息 id，历史消息不再全算未读；清空聊天记录后，别人引用清空点之前的消息不再把原文通过 quote 带回；目录深度限制覆盖 copy_subtree / 分享转存 / AI 复制 / WebDAV 复制 / 快传暂存；非 ASCII 签名 token/state/Digest 与 Unicode 数字 content-length/查询不再 500",
+      "分享/取件码/举报限流改为锁内原子预占，并发请求不能同时绕过次数上限；AI 记忆提炼与 AI 取色补上 1 秒账号冷却",
+      "WebDAV 协议：LOCK 根目录下不存在资源不再误报 409；COPY 到大小写不同的自身路径（CaseDir → casedir）返回 403 不再产生重名节点；路径与 Destination 只解一次百分号，字面名 p%20q 可正常访问",
+      "前端：文件列表遮罩由最新非静默加载控制（慢 A + 快 B 时 B 渲染后立即收遮罩）；上传暂停与取消分开处理，暂停在秒传 init / 合并完成阶段不再删掉已建节点或可续传会话；聊天轮询加 in-flight 锁并按消息 id 去重，发送与轮询交错不重复插入；聊天图片上传记住发起时会话，切走不发错人并提示、忙碌时等待发送不静默丢失",
+      "测试：新增 audit_fix_080_smoke.py（50 项后端回归）与 audit_fix_080_ui.py（11 项浏览器回归）；audit_fix_079 两套与安全/快传/WebDAV/聊天/上传等既有回归全部通过",
+    ],
+  },
+  {
     version: "0.6.79",
     title: "安全审计修复：通行密钥/2FA/容灾/快传暂存/聊天竞态",
     items: [

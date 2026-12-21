@@ -32,16 +32,21 @@ LOCK_TTL = 3600        # 假锁有效期（秒）
 # --------------------------------------------------------------------------- #
 # 路径
 # --------------------------------------------------------------------------- #
-def split_path(path: str) -> list[str]:
-    """把 URL 路径拆成未编码的层级名。
+def split_path(path: str, *, encoded: bool = False) -> list[str]:
+    """把路径拆成层级名。
 
-    必须在拆分之后逐段解码：整体解码会把 %2F 变成真分隔符，产生越权路径。
+    ASGI/FastAPI 传进来的 ``path`` 已经解码过一次（默认 ``encoded=False``），
+    不能再 unquote，否则字面名 ``p%20q``（URL 里的 ``p%2520q``）会被二次解码成 ``p q``。
+    Destination 头里的原始 URL 路径传 ``encoded=True``，按段做唯一一次解码：
+    必须在拆分之后逐段解码，整体解码会把 %2F 变成真分隔符，产生越权路径。
     """
     segments: list[str] = []
     for part in (path or "").split("/"):
         if not part:
             continue
-        name = unquote(part, encoding="utf-8", errors="replace")
+        name = (
+            unquote(part, encoding="utf-8", errors="replace") if encoded else part
+        )
         if name in ("", "."):
             continue
         if name == "..":
@@ -401,6 +406,16 @@ def make_folder(db: Session, user: User, parent_id: int | None, name: str) -> No
 
 def copy_subtree(db: Session, user: User, source: Node, dest_parent_id: int | None, dest_name: str) -> Node:
     """递归复制（文件夹含全部子项）；文件走 blob 引用，不复制字节。"""
+    # 目标目录深度 + 源子树高度必须落在 MAX_DEPTH 内（只查相对深度会造出 >64 层）
+    base_depth = (
+        0
+        if dest_parent_id is None
+        else ns.node_depth(db, user.id, int(dest_parent_id)) + 1
+    )
+    if base_depth > ns.MAX_DEPTH or base_depth + ns.subtree_height(
+        db, user.id, source.id, ns.MAX_DEPTH - base_depth
+    ) > ns.MAX_DEPTH:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "目录层级过深，无法复制")
     if source.type == "file":
         ns.retain_blob(db, source.blob_sha256, source.size)
         now = utcnow()

@@ -100,7 +100,7 @@ async def upload_group_avatar(
     """群头像：原始字节上传，服务端裁方图 + 缩到 256px（与用户头像同一套规格）。"""
     check_origin(request)
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > gs.AVATAR_MAX_BYTES:
+    if declared and declared.isascii() and declared.isdigit() and int(declared) > gs.AVATAR_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "群头像不能超过 4 MB")
     raw = await read_body_limited(request, gs.AVATAR_MAX_BYTES)
     gs.save_avatar(db, user, conversation_id, raw)
@@ -254,7 +254,7 @@ async def upload_group_file(
     """上传群文件：流式落盘（不把整个文件读进内存），边写边核配额。"""
     check_origin(request)
     declared = request.headers.get("content-length")
-    size = int(declared) if declared and declared.isdigit() else 0
+    size = int(declared) if declared and declared.isascii() and declared.isdigit() else 0
     conv, path, stored = gs.prepare_upload(db, user, conversation_id, name, size)
     total = 0
     try:
@@ -543,7 +543,13 @@ def message_file(
     from ..models import Node
 
     node = db.get(Node, node_id)
-    if not node or node.user_id != msg.sender_id or node.deleted_at:
+    if (
+        not node
+        or node.user_id != msg.sender_id
+        or node.deleted_at
+        or node.quick_owned
+        or node.pending_send_id
+    ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件已被发送者删除")
     if node.type != "file" or not node.blob_sha256:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件夹请点「保存到我的文件」")

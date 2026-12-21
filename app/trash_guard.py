@@ -85,7 +85,9 @@ def verify(user_id: int, code: str) -> tuple[bool, str]:
             _codes.pop(user_id, None)
             return False, "尝试次数过多，请重新获取验证码"
 
-        if not secrets.compare_digest(item.code, (code or "").strip().upper()):
+        if not secrets.compare_digest(
+            item.code.encode("utf-8"), (code or "").strip().upper().encode("utf-8")
+        ):
             left = MAX_ATTEMPTS - item.attempts
             return False, f"验证码不正确，还可尝试 {max(left, 0)} 次"
 

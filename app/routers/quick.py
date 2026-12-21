@@ -365,7 +365,7 @@ def pickup_info(code: str, request: Request, db: DbSession, user: CurrentUser) -
     qs.pickup_guard(key)
     try:
         qt = qs.find_pickup(db, code)
-    except HTTPException:
+    except Exception:
         qs.pickup_miss(key)
         raise
     qs.pickup_hit(key)
@@ -381,7 +381,7 @@ def pickup_save(
     qs.pickup_guard(key)
     try:
         qt = qs.find_pickup(db, code)
-    except HTTPException:
+    except Exception:
         qs.pickup_miss(key)
         raise
     qs.pickup_hit(key)
@@ -533,7 +533,7 @@ def pickup_meta(code: str, request: Request, db: DbSession) -> dict:
     qs.pickup_guard(ip)
     try:
         qt = qs.find_pickup(db, code)
-    except HTTPException:
+    except Exception:
         qs.pickup_miss(ip)
         raise
     qs.pickup_hit(ip)
@@ -553,7 +553,7 @@ def pickup_download(
         # 允许「已用完」也进来：同一次下载的后续分段要能接着传，
         # 真正的新下载由 consume_pickup 的原子扣次数拦住。
         qt = qs.find_pickup(db, code, allow_used_up=True)
-    except HTTPException:
+    except Exception:
         qs.pickup_miss(ip)
         raise
     qs.pickup_hit(ip)
@@ -589,7 +589,7 @@ def pickup_report(
     qs.pickup_guard(ip)
     try:
         qt = qs.find_pickup(db, code)
-    except HTTPException:
+    except Exception:
         qs.pickup_miss(ip)
         raise
     qs.pickup_hit(ip)

@@ -714,6 +714,18 @@ def rename_group(db: Session, me: User, conversation_id: int, title: str) -> Cha
     return conv
 
 
+def latest_message_id(db: Session, conversation_id: int) -> int:
+    """会话当前最新消息 id（新入群成员用它初始化已读线，避免入群前历史全算未读）。"""
+    return int(
+        db.scalar(
+            select(func.max(ChatMessage.id)).where(
+                ChatMessage.conversation_id == int(conversation_id)
+            )
+        )
+        or 0
+    )
+
+
 def add_members(db: Session, me: User, conversation_id: int, ids: list[int]) -> ChatConversation:
     conv, member = require_member(db, conversation_id, me)
     if conv.kind != "group":
@@ -731,12 +743,20 @@ def add_members(db: Session, me: User, conversation_id: int, ids: list[int]) -> 
     users = _users(db, fresh)
     if len(users) != len(fresh):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "有用户不存在")
+    latest = latest_message_id(db, conv.id)
     for uid, user in users.items():
         if user.banned:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"「{_name_of(user)}」已被封禁")
         if not _are_friends(db, me.id, uid):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"「{_name_of(user)}」还不是你的好友")
-        db.add(ChatMember(conversation_id=conv.id, user_id=uid, role="member"))
+        db.add(
+            ChatMember(
+                conversation_id=conv.id,
+                user_id=uid,
+                role="member",
+                last_read_id=latest,
+            )
+        )
     db.flush()
     _system_message(db, conv, f"{_name_of(me)} 邀请了 " + "、".join(_name_of(u) for u in users.values()))
     for uid in fresh:
@@ -999,6 +1019,9 @@ def list_messages(
             q.id: q
             for q in db.scalars(select(ChatMessage).where(ChatMessage.id.in_(reply_ids))).all()
         }
+        # 我已经「清空聊天记录」：引用清空点之前消息的 quoted 原消息不能再把原文带回来
+        if member.cleared_id:
+            quotes = {qid: q for qid, q in quotes.items() if qid > member.cleared_id}
         for q in quotes.values():
             if q.sender_id and q.sender_id not in senders:
                 sender = db.get(User, q.sender_id)
@@ -1371,7 +1394,10 @@ def forward(db: Session, me: User, message_id: int, conversation_ids: list[int])
         files = [
             n
             for n in db.scalars(select(Node).where(Node.id.in_(ids))).all()
-            if n.user_id == me.id and not n.deleted_at
+            if n.user_id == me.id
+            and not n.deleted_at
+            and not n.quick_owned
+            and not n.pending_send_id
         ]
         # 别人的文件先落到自己网盘（复用 blob），否则转发出去对方也下载不了
         if len(files) != len(ids):
@@ -1426,7 +1452,10 @@ def _forward_payload(db: Session, me: User, src: ChatMessage) -> dict[str, Any] 
         files = [
             n
             for n in db.scalars(select(Node).where(Node.id.in_(ids))).all()
-            if n.user_id == me.id and not n.deleted_at
+            if n.user_id == me.id
+            and not n.deleted_at
+            and not n.quick_owned
+            and not n.pending_send_id
         ]
         # 别人的文件先落到自己网盘（复用 blob），否则转发出去对方也下载不了
         if len(files) != len(ids):

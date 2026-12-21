@@ -213,7 +213,9 @@ def verify(captcha_id: str, code: str) -> tuple[bool, str]:
             return False, "验证码已过期，请点击刷新重试"
 
         _codes.pop(captcha_id, None)
-        if not secrets.compare_digest(item.code, (code or "").strip().upper()):
+        if not secrets.compare_digest(
+            item.code.encode("utf-8"), (code or "").strip().upper().encode("utf-8")
+        ):
             return False, "验证码不正确"
         return True, ""
 

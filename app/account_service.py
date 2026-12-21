@@ -115,11 +115,9 @@ def purge_account(db: Session, user: User, *, drop_avatar_file: bool = True) -> 
     # 举报记录先清：share_id / quick_id 都不是外键，留着会指向空气
     if share_ids:
         db.execute(delete(ShareReport).where(ShareReport.share_id.in_(share_ids)))
-    if quick_ids:
-        db.execute(delete(ShareReport).where(ShareReport.quick_id.in_(quick_ids)))
-        # 快传与取件项（取件项没有外键，必须显式删）
-        db.execute(delete(QuickPickupItem).where(QuickPickupItem.quick_id.in_(quick_ids)))
-        db.execute(delete(QuickTransfer).where(QuickTransfer.id.in_(quick_ids)))
+    # 快传记录不要在这里先删：purge_user 需要按 QuickTransfer 清理对方名下的
+    # 待接收暂存副本（quick_owned + pending_send_id），先删了记录它就找不到来源了。
+    # 快传 / 取件项 / 对应举报记录连同暂存副本统一由 admin_service.purge_user 处理。
     # 看板娘：消息 → 会话；长期记忆存在 user_settings 里，跟着设置一起没
     if session_ids:
         db.execute(delete(AiChatMessage).where(AiChatMessage.session_id.in_(session_ids)))

@@ -30,6 +30,7 @@ from .. import dav_service as ds
 from .. import node_service as ns
 from .. import quota_service
 from .. import storage
+from .. import upload_reserve
 from ..config import settings
 from ..models import Node, User, utcnow
 from ..db import get_db
@@ -391,65 +392,85 @@ async def _put(request: Request, db: Session, user: User, segments: list[str]) -
 
     old_size = existing.size if existing is not None else 0
     max_size = get_int(db, "max_file_size_bytes") or settings.max_file_size_bytes
-    # MySQL 一致性读快照会让 user.used_bytes 停在请求开头，先刷新并锁住 users 行
-    user = quota_service.lock_user_for_quota(db, user.id) or user
-    quota = int(user.quota_bytes or 0)
-    allowance = quota - int(user.used_bytes or 0) + old_size
-    if allowance <= 0:
+    declared = request.headers.get("content-length")
+    expected = int(declared) if declared and declared.isascii() and declared.isdigit() else 0
+    if expected and expected > max_size:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"文件超过单文件上限（{max_size // 1024 // 1024} MB）",
+        )
+    # 走与直传/分片相同的配额总账（used + pending 会话 + 预留）：否则 WebDAV PUT
+    # 看不见并发上传预留，两边各按旧 used_bytes 放行会一起突破个人配额；
+    # 替换同名文件时只预留增量（旧文件在落库时才释放）。
+    need = max(0, (expected if expected else max_size) - old_size)
+    reservation = upload_reserve.reserve(
+        db, user, need, allow_partial=not bool(expected)
+    )
+    if reservation is None:
         raise HTTPException(
             status.HTTP_507_INSUFFICIENT_STORAGE, "存储空间不足，请清理回收站或联系管理员扩容"
         )
+    reserve_token, allowed_extra = reservation
+    allowance = old_size + allowed_extra
 
     tmp = storage.new_tmp_path()
     digest = hashlib.sha256()
     size = 0
+    committed = False
     try:
-        with tmp.open("wb") as handle:
-            async for block in request.stream():
-                if not block:
-                    continue
-                size += len(block)
-                if size > max_size:
-                    raise HTTPException(
-                        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        f"文件超过单文件上限（{max_size // 1024 // 1024} MB）",
-                    )
-                if size > allowance:
-                    raise HTTPException(
-                        status.HTTP_507_INSUFFICIENT_STORAGE,
-                        "存储空间不足，请清理回收站或联系管理员扩容",
-                    )
-                digest.update(block)
-                handle.write(block)
-        sha256 = digest.hexdigest()
-        storage.commit_tmp(tmp, sha256)
+        try:
+            with tmp.open("wb") as handle:
+                async for block in request.stream():
+                    if not block:
+                        continue
+                    size += len(block)
+                    if size > max_size:
+                        raise HTTPException(
+                            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            f"文件超过单文件上限（{max_size // 1024 // 1024} MB）",
+                        )
+                    if size > allowance:
+                        raise HTTPException(
+                            status.HTTP_507_INSUFFICIENT_STORAGE,
+                            "存储空间不足，请清理回收站或联系管理员扩容",
+                        )
+                    digest.update(block)
+                    handle.write(block)
+            sha256 = digest.hexdigest()
+            ns.require_parent(db, user.id, parent.id if parent else None)
+            storage.commit_tmp(tmp, sha256)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+        header_mime = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if not header_mime or header_mime in ("application/octet-stream", "application/x-www-form-urlencoded"):
+            header_mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+        node = ds.make_file(
+            db,
+            user,
+            parent.id if parent else None,
+            name,
+            sha256,
+            size,
+            header_mime[:127],
+            replace=existing,
+        )
+        ns.recalc_usage(db, user)
+        log_action(db, "dav_upload", user.id, {"name": name, "size": size}, request)
+        db.commit()
+        committed = True
+
+        code = status.HTTP_201_CREATED if existing is None else status.HTTP_204_NO_CONTENT
+        stamp = utcnow()
+        return Response(
+            status_code=code,
+            headers={"ETag": f'"{sha256[:20]}-{size}"', "Last-Modified": ds.http_date(stamp)},
+        )
     finally:
-        tmp.unlink(missing_ok=True)
-
-    header_mime = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if not header_mime or header_mime in ("application/octet-stream", "application/x-www-form-urlencoded"):
-        header_mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-
-    node = ds.make_file(
-        db,
-        user,
-        parent.id if parent else None,
-        name,
-        sha256,
-        size,
-        header_mime[:127],
-        replace=existing,
-    )
-    ns.recalc_usage(db, user)
-    log_action(db, "dav_upload", user.id, {"name": name, "size": size}, request)
-    db.commit()
-
-    code = status.HTTP_201_CREATED if existing is None else status.HTTP_204_NO_CONTENT
-    stamp = utcnow()
-    return Response(
-        status_code=code,
-        headers={"ETag": f'"{sha256[:20]}-{size}"', "Last-Modified": ds.http_date(stamp)},
-    )
+        if not committed:
+            db.rollback()
+        upload_reserve.release(db, reserve_token)
 
 
 async def _delete(request: Request, db: Session, user: User, segments: list[str]) -> Response:
@@ -495,11 +516,11 @@ def _destination(request: Request, user: User, db: Session) -> list[str]:
     if not raw:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "缺少 Destination 头")
     path = urlsplit(raw).path if "://" in raw else raw
-    path = unquote(path, encoding="utf-8", errors="replace")
     base = _base(request)
     if path.startswith(base):
         path = path[len(base) :]
-    segments = ds.split_path(path)
+    # Destination 头是原始百分号编码路径：交给 split_path 按段单次解码
+    segments = ds.split_path(path, encoded=True)
     if not segments:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "目标路径无效")
     return segments
@@ -569,7 +590,7 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
         raise HTTPException(status.HTTP_405_METHOD_NOT_ALLOWED, "不支持复制根目录")
 
     dest = _destination(request, user, db)
-    if dest == segments:
+    if dest == segments or [s.lower() for s in dest] == [s.lower() for s in segments]:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "源和目标是同一个资源")
     # 复制前先按子树大小做配额预检：copy_subtree 只建节点、不再查配额
     user = quota_service.lock_user_for_quota(db, user.id) or user
@@ -590,6 +611,9 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
     if int(user.used_bytes or 0) + add > int(user.quota_bytes or 0):
         raise HTTPException(status.HTTP_507_INSUFFICIENT_STORAGE, "存储空间不足，请清理或联系管理员扩容")
     dest_parent_id, target = _prepare_destination(request, db, user, source, segments, dest)
+    # CaseDir -> casedir 在大小写不敏感解析里是同一个节点；不能拿它当空目标再复制一份
+    if target is not None and target.id == source.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "源和目标是同一个资源")
     code = status.HTTP_204_NO_CONTENT if target is not None else status.HTTP_201_CREATED
 
     ds.copy_subtree(db, user, source, dest_parent_id, ds.valid_name(dest[-1]))
@@ -601,8 +625,8 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
 
 async def _lock(request: Request, db: Session, user: User, segments: list[str]) -> Response:
     parent, node, _ = ds.resolve(db, user.id, segments)
-    if node is None and parent is None and segments:
-        raise HTTPException(status.HTTP_409_CONFLICT, "上级目录不存在")
+    # 根目录下的 /newfile.txt 解析结果是 (None, None, name)：父目录 None 就是根，
+    # 不是「上级目录不存在」（中间层级缺失时 resolve 自己会抛 404）
     await read_body_limited(request, 64 * 1024)  # 可能是空的（锁刷新），读完避免连接挂住
 
     depth = (request.headers.get("depth") or "infinity").strip().lower()

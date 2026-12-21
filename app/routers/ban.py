@@ -244,7 +244,7 @@ async def upload_attachment(
         f"{label}不能超过 {info['maxMb']} MB",
     )
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > info["maxBytes"]:
+    if declared.isascii() and declared.isdigit() and int(declared) > info["maxBytes"]:
         raise too_large
     tmp = storage.new_tmp_path()
     written = 0

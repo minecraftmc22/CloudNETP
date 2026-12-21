@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import timedelta
@@ -47,6 +48,8 @@ _REPORT_GLOBAL_WINDOW = 3600
 _REPORT_GLOBAL_LIMIT = 30
 _report_failures: dict[str, deque[float]] = defaultdict(deque)
 _report_global: deque[float] = deque()
+_report_lock = threading.Lock()
+_unlock_lock = threading.Lock()
 
 
 # --------------------------------------------------------------------------- #
@@ -90,7 +93,11 @@ def root_ids(share: Share) -> list[int]:
         except (TypeError, ValueError):
             data = None
         if isinstance(data, list):
-            ids = [int(x) for x in data if isinstance(x, (int, str)) and str(x).isdigit()]
+            ids = [
+                int(x)
+                for x in data
+                if isinstance(x, (int, str)) and str(x).isascii() and str(x).isdigit()
+            ]
             if ids:
                 return ids
     return [share.node_id]
@@ -476,23 +483,26 @@ def _prune_guard(bucket, now: float, window: float) -> None:
 
 
 def report_guard(ip: str, token: str) -> None:
+    """检查并原子记录一次举报：并发请求不会都在写入失败记录前同时通过。"""
     now = time.time()
-    _prune_guard(_report_failures, now, _REPORT_WINDOW)
     key = f"{ip}|{token}"
-    q = _report_failures[key]
-    while q and now - q[0] > _REPORT_WINDOW:
-        q.popleft()
-    g = _report_global
-    while g and now - g[0] > _REPORT_GLOBAL_WINDOW:
-        g.popleft()
-    if len(q) >= _REPORT_LIMIT or len(g) >= _REPORT_GLOBAL_LIMIT:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "举报太频繁，请稍后再试")
+    with _report_lock:
+        _prune_guard(_report_failures, now, _REPORT_WINDOW)
+        q = _report_failures[key]
+        while q and now - q[0] > _REPORT_WINDOW:
+            q.popleft()
+        g = _report_global
+        while g and now - g[0] > _REPORT_GLOBAL_WINDOW:
+            g.popleft()
+        if len(q) >= _REPORT_LIMIT or len(g) >= _REPORT_GLOBAL_LIMIT:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "举报太频繁，请稍后再试")
+        q.append(now)
+        g.append(now)
 
 
 def report_hit(ip: str, token: str) -> None:
-    now = time.time()
-    _report_failures[f"{ip}|{token}"].append(now)
-    _report_global.append(now)
+    # 兼容旧调用：report_guard 已在锁内记录本次举报
+    return None
 
 
 def _has_access(request: Request, share: Share) -> bool:
@@ -623,17 +633,28 @@ def count_download(db: Session, share: Share) -> None:
         )
 
 
-def count_content_access(db: Session, request: Request, share: Share, node: Node) -> bool:
+def count_content_access(
+    db: Session,
+    request: Request,
+    share: Share,
+    node: Node,
+    *,
+    allow_continuation: bool = True,
+) -> bool:
     """预览 / 读文本也算一次访问。
 
     有次数上限的分享不能靠 ``/preview``、``/text`` 无限取全文（审计发现：
     只调这两个接口时 download_count 永远是 0）。没有上限的分享不计次，
     ``downloadCount`` 保持「下载」语义。返回这次是否计了次，调用方据此下发
     续传票据，视频分段 / 后续请求不重复扣。
+
+    ``allow_continuation=False`` 用于忽略请求头 Range 的接口（如 /text）：
+    那里不看 Range、返回的是 max_bytes 前缀，不能拿一个很小的 bytes 区间冒充
+    续传去消耗票据预算、却拿走几 MB 正文。
     """
     if share.max_downloads is None:
         return False
-    if is_download_continuation(request, share, node):
+    if allow_continuation and is_download_continuation(request, share, node):
         return False
     count_download(db, share)
     return True
@@ -653,15 +674,24 @@ def check_access(request: Request, share: Share, code: str | None = None) -> boo
     """校验访问权：免密直接过；有提取码则认 Cookie 或本次传入的 code。
 
     返回 True 表示本次是「用 code 换来的新授权」，调用方应调用 set_access_cookie 落 Cookie。
+    尝试次数在验密码前就于锁内预占：并发猜码不能都在失败记录写入前同时通过。
     """
     if _has_access(request, share):
         return False
     key = f"{client_ip(request)}|{share.id}"
-    _guard(key)
+    now = time.time()
+    with _unlock_lock:
+        _prune_guard(_unlock_failures, now, _UNLOCK_WINDOW)
+        q = _unlock_failures[key]
+        while q and now - q[0] > _UNLOCK_WINDOW:
+            q.popleft()
+        if len(q) >= _UNLOCK_LIMIT:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "提取码错误次数过多，请 10 分钟后再试")
+        q.append(now)
     if code and share.extract_code and verify_password(normalize_code(code), share.extract_code):
-        _unlock_failures.pop(key, None)
+        with _unlock_lock:
+            _unlock_failures.pop(key, None)
         return True
-    _unlock_failures[key].append(time.time())
     if not code:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "需要提取码")
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "提取码不正确")
@@ -798,7 +828,8 @@ def renew(
     days = None
     if share.expires_at:
         span = share.expires_at - share.created_at
-        days = max(1, min(365, round(span.total_seconds() / 86400) or 1))
+        # 与分享接口 schema 的上限一致（le=3650），别把合法的长时长静默截成 1 年
+        days = max(1, min(3650, round(span.total_seconds() / 86400) or 1))
     code = random_code(4) if share.extract_code else None
     fresh = create_share(
         db,

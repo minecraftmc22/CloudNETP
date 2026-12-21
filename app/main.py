@@ -77,7 +77,7 @@ class BodyLimitMiddleware:
             return
         headers = {key.lower(): value for key, value in scope.get("headers", [])}
         declared = headers.get(b"content-length", b"").decode("latin1")
-        if declared.isdigit() and int(declared) > MAX_JSON_BODY:
+        if declared.isascii() and declared.isdigit() and int(declared) > MAX_JSON_BODY:
             await _send_too_large(send)
             return
         total = 0

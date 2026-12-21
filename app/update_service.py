@@ -405,7 +405,9 @@ def _schedule_config(db) -> tuple[bool, int, tuple[int, int] | None]:
     at_time: tuple[int, int] | None = None
     raw = (settings_store.get_value(db, "auto_update_time") or "").strip()
     parts = raw.split(":")
-    if len(parts) == 2 and all(p.isdigit() and len(p) == 2 for p in parts):
+    if len(parts) == 2 and all(
+        p.isascii() and p.isdigit() and len(p) == 2 for p in parts
+    ):
         hour, minute = (int(p) for p in parts)
         if hour <= 23 and minute <= 59:
             at_time = (hour, minute)

@@ -606,7 +606,7 @@ async def upload(
     ns.require_parent(db, user.id, target_parent)
 
     declared = request.headers.get("content-length")
-    expected = int(declared) if declared and declared.isdigit() else 0
+    expected = int(declared) if declared and declared.isascii() and declared.isdigit() else 0
     max_size = get_int(db, "max_file_size_bytes") or settings.max_file_size_bytes
     if expected and expected > max_size:
         raise HTTPException(
@@ -650,6 +650,9 @@ async def upload(
                     digest.update(block)
                     fh.write(block)
             sha = digest.hexdigest()
+            # 流式期间父目录可能被删：先复核再落 blob，避免 commit_tmp 后 create_file
+            # 抛 404 留下没有 Blob 行的物理孤儿
+            ns.require_parent(db, user.id, target_parent)
             dedup = storage.blob_exists(sha, written)
             storage.commit_tmp(tmp, sha)
         finally:

@@ -178,13 +178,17 @@ export function renderFiles(root) {
   /* ------------------------------------------------------------------ */
   // 请求序号：快速切目录 / 搜索时，慢的旧回包不能覆盖新状态
   let loadSeq = 0;
+  // 加载遮罩由「最新一次非静默加载」独占：A 慢 B 快时 B 完成就收遮罩，
+  // 不能让仍在途的 A 把 loading 计数留着压住新内容
+  let loadingSeq = 0;
   async function load({ keepScroll = false, silent = false } = {}) {
     const seq = ++loadSeq;
     state.loading = true;
     // silent：后台自动刷新（上传完成 / AI 改文件）不盖遮罩、不清选中、不重置滚动，
     // 只在数据回来后重画列表——否则用户正在操作时整页一闪，看起来像页面被刷新了。
     if (!silent) {
-      setLoading(true);
+      loadingSeq = seq;
+      paintLoading();
       if (!keepScroll) bodyEl.scrollTop = 0;
     }
     const searchMode = state.searchMode;
@@ -228,17 +232,18 @@ export function renderFiles(root) {
       }
     } finally {
       if (seq === loadSeq) state.loading = false;
-      if (!silent) setLoading(false);
+      if (!silent && loadingSeq === seq) {
+        loadingSeq = 0;
+        paintLoading();
+      }
       if (shouldRender && seq === loadSeq) render();
     }
   }
 
   /** 切目录 / 首次进入时的加载提示：盖在列表上，带旋转图标 */
-  let loadingDepth = 0;
-  function setLoading(on) {
-    loadingDepth = Math.max(0, loadingDepth + (on ? 1 : -1));
+  function paintLoading() {
     if (!loadingEl) return;
-    const busy = loadingDepth > 0;
+    const busy = loadingSeq > 0;
     loadingEl.hidden = !busy;
     bodyEl.classList.toggle("is-loading", busy);
   }

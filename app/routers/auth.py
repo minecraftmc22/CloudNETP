@@ -1416,7 +1416,7 @@ async def upload_avatar(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "头像已被管理员封禁，暂时不能修改")
 
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
+    if declared and declared.isascii() and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "头像不能超过 4 MB")
 
     raw = await read_body_limited(request, ps.AVATAR_MAX_BYTES)
@@ -1473,7 +1473,7 @@ async def upload_background(
     check_origin(request)
 
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > ps.BACKGROUND_MAX_BYTES:
+    if declared and declared.isascii() and declared.isdigit() and int(declared) > ps.BACKGROUND_MAX_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "背景图片不能超过 16 MB")
 
     raw = await read_body_limited(request, ps.BACKGROUND_MAX_BYTES)

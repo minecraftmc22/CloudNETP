@@ -99,6 +99,7 @@ export function renderChat(root, { sub = "" } = {}) {
     mentionAll: false,
     busy: false,
     loadingOlder: false,
+    polling: false,
     hasMore: false,
     lastId: 0,
     // 每次打开/切换会话自增：异步回包（加载/轮询/发送/已读）必须核对它，
@@ -732,7 +733,8 @@ export function renderChat(root, { sub = "" } = {}) {
   }
 
   async function pollMessages() {
-    if (!state.current || document.hidden || state.busy) return;
+    if (!state.current || document.hidden || state.busy || state.polling) return;
+    state.polling = true;
     const convId = state.current.id;
     const epoch = state.convEpoch;
     const afterId = state.lastId;
@@ -755,16 +757,26 @@ export function renderChat(root, { sub = "" } = {}) {
       // lastId 按原始列表推进：被本地删除的消息也要越过，否则每轮都重复拉同一段
       state.lastId = Math.max(state.lastId, ...rawItems.map((m) => m.id));
       if (!items.length) return;
+      // 轮询与发送可能交错：发送回包/轮询回包都包含同一条新消息时按 id 去重，
+      // 否则 state.messages 与 DOM 会重复插入同一条
+      const known = new Set(state.messages.map((m) => Number(m.id)));
+      const fresh = items.filter((m) => !known.has(Number(m.id)));
+      if (!fresh.length) {
+        await markRead(convId, state.lastId, epoch);
+        return;
+      }
       const list = mainEl.querySelector("[data-feed-list]");
       if (!list) return;
       const feed = mainEl.querySelector("[data-feed]");
       const atBottom = feed ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120 : true;
-      list.insertAdjacentHTML("beforeend", items.map(msgHtml).join(""));
-      state.messages.push(...items);
+      list.insertAdjacentHTML("beforeend", fresh.map(msgHtml).join(""));
+      state.messages.push(...fresh);
       if (atBottom) scrollToEnd();
       await markRead(convId, state.lastId, epoch);
     } catch {
       /* 轮询失败静默，下一轮再试（recallSync 不推进，失败窗口下轮补上） */
+    } finally {
+      state.polling = false;
     }
   }
 
@@ -840,11 +852,12 @@ export function renderChat(root, { sub = "" } = {}) {
     paintList();
   }
 
-  async function send(kind, payload, body = "", extra = {}) {
-    if (!state.current || state.busy) return;
+  async function send(kind, payload, body = "", extra = {}, target = null) {
+    if (!state.current || state.busy) return false;
+    const convId = target?.convId ?? state.current.id;
+    const epoch = target?.epoch ?? state.convEpoch;
+    if (state.current.id !== convId || state.convEpoch !== epoch) return false;
     state.busy = true;
-    const convId = state.current.id;
-    const epoch = state.convEpoch;
     // 引用挂在「下一条要发的消息」上：发出去就清掉，避免手滑连发两条都带着引用
     const quoted = state.reply;
     try {
@@ -859,24 +872,30 @@ export function renderChat(root, { sub = "" } = {}) {
       bumpConversation(msg);
       // 发送期间切走了会话：消息已发给原会话，别把它插进新会话的消息流/state
       if (!root.isConnected || state.current?.id !== convId || state.convEpoch !== epoch) {
-        return;
+        return true;
       }
-      state.messages.push(msg);
+      // 轮询可能先一步把这条消息补进消息流（target 的消息 id 相同）：按 id 去重
+      const already = state.messages.some((m) => Number(m.id) === Number(msg.id));
+      if (!already) {
+        state.messages.push(msg);
+        const list = mainEl.querySelector("[data-feed-list]");
+        if (list) {
+          const placeholder = list.querySelector(".chat-loading");
+          if (placeholder) placeholder.remove();
+          list.insertAdjacentHTML("beforeend", msgHtml(msg));
+          scrollToEnd();
+        }
+      }
       state.lastId = Math.max(state.lastId, msg.id);
       if (quoted && state.reply === quoted) cancelReply();
-      const list = mainEl.querySelector("[data-feed-list]");
-      if (list) {
-        const placeholder = list.querySelector(".chat-loading");
-        if (placeholder) placeholder.remove();
-        list.insertAdjacentHTML("beforeend", msgHtml(msg));
-        scrollToEnd();
-      }
+      return true;
     } catch (err) {
       if (state.current?.id === convId && state.convEpoch === epoch) {
         Toast.error(err?.message || t("发送失败"));
         // 刚被禁言：马上同步一次会话把输入框锁上，别等下一轮列表轮询
         if (String(err?.message || "").includes("禁言")) void syncCurrent();
       }
+      return false;
     } finally {
       state.busy = false;
     }
@@ -1065,9 +1084,27 @@ export function renderChat(root, { sub = "" } = {}) {
       Toast.error(t("图片不能超过 8 MB"));
       return;
     }
+    // 上传是异步的：必须记住发起时的会话，完成后不能拿那时的 state.current 当目标
+    const convId = state.current?.id;
+    const epoch = state.convEpoch;
+    if (!convId) return;
     try {
       const data = await api.raw("/api/chat/images", file, "PUT");
-      await send("image", { name: data.name, width: data.width, height: data.height });
+      for (;;) {
+        if (!root.isConnected || state.current?.id !== convId || state.convEpoch !== epoch) {
+          Toast.info(t("会话已切换，图片未发送"));
+          return;
+        }
+        // 上传期间用户可能刚发了文字（busy=true）：等它发完再发图片，别静默丢掉
+        if (!state.busy) {
+          await send("image", { name: data.name, width: data.width, height: data.height }, "", {}, {
+            convId,
+            epoch,
+          });
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
     } catch (err) {
       Toast.error(err?.message || t("图片上传失败"));
     }

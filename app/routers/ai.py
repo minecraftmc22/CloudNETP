@@ -49,6 +49,16 @@ _cooldown_lock = threading.Lock()
 COOLDOWN_SECONDS = 1.0
 
 
+def _claim_ai_slot(user_id: int, message: str = "操作太快了，请稍等一下再试") -> None:
+    """同一账号 1 秒内只能发起一次会打上游模型的请求（对话 / 生成记忆 / 取色）。"""
+    now = time.monotonic()
+    with _cooldown_lock:
+        last = _cooldown.get(user_id, 0.0)
+        if now - last < COOLDOWN_SECONDS:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, message)
+        _cooldown[user_id] = now
+
+
 def _sse(event: str, payload: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -173,12 +183,7 @@ def chat(
     if not cfg["model"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "还没选择模型，先在对话设置里选一个")
 
-    now = time.monotonic()
-    with _cooldown_lock:
-        last = _cooldown.get(user.id, 0.0)
-        if now - last < COOLDOWN_SECONDS:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "说慢一点，云奈还在想上一句")
-        _cooldown[user.id] = now
+    _claim_ai_slot(user.id, "说慢一点，云奈还在想上一句")
 
     messages = [m.model_dump() for m in payload.messages if (m.content or "").strip() or m.images]
     if not messages:
@@ -346,6 +351,7 @@ def generate_memories(
     messages = [m.model_dump() for m in payload.messages if (m.content or "").strip()]
     if not messages:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "先聊几句再提炼")
+    _claim_ai_slot(user.id)
     try:
         memories, added = ai_memory.generate_from_messages(db, user, cfg, messages, payload.lang)
     except ai.AiError as exc:
@@ -388,6 +394,7 @@ def pick_accent(
     except ai.AiError as exc:
         # 图本身有问题算用户的输入错误，别报成「上游挂了」
         raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from None
+    _claim_ai_slot(user.id)
     try:
         result = ai.suggest_accent(
             user,

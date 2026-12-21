@@ -217,7 +217,7 @@ def list_users(
                     func.lower(func.coalesce(User.email, "")).like(like),
                 )
             )
-        if text.isdigit():
+        if text.isascii() and text.isdigit():
             conds.append(or_(User.id == int(text), *name_conds))
         else:
             conds.extend(name_conds)

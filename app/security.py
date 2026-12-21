@@ -15,6 +15,15 @@ from fastapi import HTTPException, Request, status
 
 from .config import settings
 
+
+def _sig_equal(a: str, b: str) -> bool:
+    """比较签名字符串：统一按 utf-8 字节比较，非 ASCII 输入不会触发 compare_digest TypeError。"""
+    try:
+        return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    except (AttributeError, TypeError, UnicodeEncodeError):
+        return False
+
+
 _SCRYPT_N = 2**14
 _SCRYPT_R = 8
 _SCRYPT_P = 1
@@ -130,7 +139,7 @@ def decode_token(token: str) -> dict | None:
         raw = _b64d(body_b64)
     except (ValueError, TypeError):
         return None
-    if not hmac.compare_digest(_sign(raw), sig):
+    if not _sig_equal(_sign(raw), sig):
         return None
     try:
         payload = json.loads(raw)
@@ -159,7 +168,7 @@ def verify_resource(scope: str, resource_id: int, token: str, extra: str = "") -
     if exp < int(time.time()):
         return False
     raw = f"{scope}:{resource_id}:{exp}:{extra}".encode()
-    return hmac.compare_digest(_sign(raw), sig)
+    return _sig_equal(_sign(raw), sig)
 
 
 # --------------------------------------------------------------------------- #
@@ -186,7 +195,7 @@ def verify_reset(token: str, password_hash: str) -> int | None:
     if exp < int(time.time()):
         return None
     raw = f"pwreset:{uid}:{exp}:{password_hash[-16:]}".encode()
-    if not hmac.compare_digest(_sign(raw), sig):
+    if not _sig_equal(_sign(raw), sig):
         return None
     return uid
 
@@ -215,7 +224,7 @@ def verify_ban_ticket(token: str) -> tuple[int, str] | None:
     if exp < int(time.time()):
         return None
     raw = f"banticket:{uid}:{exp}:{stamp}".encode()
-    if not hmac.compare_digest(_sign(raw), sig):
+    if not _sig_equal(_sign(raw), sig):
         return None
     return uid, stamp
 
@@ -259,7 +268,7 @@ def verify_pending(token: str, user_id: int, token_version: int) -> str | None:
         return None
     if uid != user_id or exp < int(time.time()):
         return None
-    if not hmac.compare_digest(_sign(_pending_raw(uid, exp, nonce, token_version)), sig):
+    if not _sig_equal(_sign(_pending_raw(uid, exp, nonce, token_version)), sig):
         return None
     return nonce
 
@@ -319,7 +328,7 @@ def verify_oauth_state(state: str) -> dict | None:
     if exp < int(time.time()):
         return None
     raw = _oauth_state_raw(provider, mode, uid, exp, nonce, next_b64)
-    if not hmac.compare_digest(_sign(raw), sig):
+    if not _sig_equal(_sign(raw), sig):
         return None
     if mode not in {"login", "bind"}:
         return None
@@ -340,7 +349,7 @@ async def read_body_limited(request: Request, limit: int) -> bytes:
     没有 Content-Length，发个几 GB 的体就能把进程打爆。这里逐块累加，超了立刻 413。
     """
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > limit:
+    if declared.isascii() and declared.isdigit() and int(declared) > limit:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "请求体过大")
     chunks: list[bytes] = []
     total = 0

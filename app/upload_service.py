@@ -350,6 +350,9 @@ def save_chunk(db: Session, user_id: int, session_id: str, index: int, data: byt
         row.size = len(data)
         row.sha256 = sha
     session.updated_at = utcnow()
+    # autoflush=False：不 flush 的话下面的 uploaded_indexes 看不到刚 add 的这条，
+    # 首次上传分片返回的 uploadedCount 会少 1（调用方以为没传完）
+    db.flush()
     uploaded = uploaded_indexes(db, session)
     return {
         "index": index,
@@ -410,6 +413,10 @@ def complete_upload(
             )
         if guard is not None:
             guard(real_sha, written)
+        # 先校验目标父目录再落 blob：父目录在分片上传期间被删时，commit_tmp 会把
+        # 内容写进 storage/blobs 却没有 Blob 行（create_file 的 require_parent 抛 404
+        # 后事务回滚），自动孤儿清理只扫 blobs 表，永远扫不到这个物理文件。
+        ns.require_parent(db, user.id, session.target_node_id)
         dedup = storage.blob_exists(real_sha, written)
         storage.commit_tmp(tmp, real_sha)
     finally:
