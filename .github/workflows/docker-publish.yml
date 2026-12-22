@@ -182,7 +182,7 @@ jobs:
       - name: 构建并推送
         id: build
         if: steps.exists.outputs.built != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
