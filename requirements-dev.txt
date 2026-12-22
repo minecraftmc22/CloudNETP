@@ -3,4 +3,4 @@
 #   python -m playwright install chromium
 # 回归入口见 scripts/run_regression.py；浏览器自动化脚本需要本机 Chrome 或 Playwright Chromium。
 playwright>=1.49
-pip-audit>=2.7
+pip-audit>=2.10.1
