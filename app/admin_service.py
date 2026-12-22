@@ -32,10 +32,14 @@ from .models import (
     ChatMemberNote,
     ChatMessage,
     ChatReport,
+    DavTombstone,
     Feedback,
+    FolderCollaborator,
     Friendship,
     GroupFile,
     Node,
+    NodePermission,
+    NodeVersion,
     Notice,
     QuickPickupItem,
     QuickTransfer,
@@ -604,10 +608,32 @@ def purge_user(db: Session, user: User) -> dict:
 
     # 分享先删：node_id 不是外键，留着会变成指向空气的记录
     db.execute(delete(Share).where(Share.user_id == uid))
+    # 历史版本持有 blob 引用，必须在删节点前先取出来并释放
+    version_shas = [
+        str(sha)
+        for sha in db.scalars(
+            select(NodeVersion.sha256).where(NodeVersion.user_id == uid)
+        ).all()
+        if sha
+    ]
+    db.execute(delete(DavTombstone).where(DavTombstone.user_id == uid))
+    db.execute(
+        delete(FolderCollaborator).where(
+            (FolderCollaborator.user_id == uid) | (FolderCollaborator.owner_id == uid)
+        )
+    )
+    db.execute(
+        delete(NodePermission).where(
+            (NodePermission.user_id == uid) | (NodePermission.owner_id == uid)
+        )
+    )
+    db.execute(delete(NodeVersion).where(NodeVersion.user_id == uid))
     db.execute(delete(Node).where(Node.user_id == uid))
     # 同一份内容可能出现在多个节点里：按出现次数递减，去重只减一次会让 ref_count 偏高、
     # blob 永远删不掉（purge_node 里用的是同一套 Counter 口径）
     for sha, times in Counter(shas).items():
+        ns.release_blob(db, sha, times)
+    for sha, times in Counter(version_shas).items():
         ns.release_blob(db, sha, times)
     db.execute(delete(UploadSession).where(UploadSession.user_id == uid))
     db.execute(delete(UploadReservation).where(UploadReservation.user_id == uid))

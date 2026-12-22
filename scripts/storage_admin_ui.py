@@ -245,7 +245,9 @@ def main() -> None:
             page.wait_for_selector("[data-card='cleanup']", timeout=20000)
 
             print("\n[A] 页签与概况")
-            check("存储页签在", page.locator("[data-tab='storage']").count() == 1)
+            # panel 也会写 data-tab="storage" 做样式标记（admin.js switchTab），页签按钮只在 nav 里
+            tab_count = page.locator(".admin-nav [data-tab='storage']").count()
+            check("存储页签在", tab_count == 1, str(tab_count))
             text = page.inner_text("[data-body], .admin-body")
             check("四个统计卡都在", page.locator(".stat-card").count() == 4)
             check("有无引用统计卡", "无人引用" in text)

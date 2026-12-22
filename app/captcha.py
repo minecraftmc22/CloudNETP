@@ -5,15 +5,16 @@
 - 一次性：无论是核验成功还是输错，这张码都立即销毁（前端会自动换一张）；
 - 有效期 5 分钟，过期自动清；
 - 签发限流：同一 IP 每分钟最多 20 张，防止被当成图片工厂刷内存；
-- 总量上限 5000 条，超了直接清最旧的一批，避免被刷爆内存。
+- 状态走 shared_state：单实例默认进程内存，多实例落库共享，A 实例签发 B 实例可核验；
+- 总量上限 5000 条，超了淘汰最旧一批。
 """
 
 from __future__ import annotations
 
 import secrets
-import threading
 import time
-from dataclasses import dataclass
+
+from . import shared_state
 
 # 去掉 0/O/1/I/L 这类一眼看不出区别的字符
 ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
@@ -24,41 +25,14 @@ ISSUE_WINDOW_SECONDS = 60
 ISSUE_LIMIT_PER_IP = 20
 MAX_ENTRIES = 5000
 
-_lock = threading.Lock()
-_codes: dict[str, "Challenge"] = {}
-_issue_log: dict[str, list[float]] = {}
-
-
-@dataclass
-class Challenge:
-    code: str
-    expires_at: float
+_PREFIX = "cap:"
+_CODE_KEY = _PREFIX + "code:"
+_RATE_KEY = _PREFIX + "rate:"
 
 
 class TooManyRequests(Exception):
     """签发过于频繁。"""
 
-
-def _purge(now: float) -> None:
-    for key, item in list(_codes.items()):
-        if item.expires_at <= now:
-            _codes.pop(key, None)
-    if len(_codes) > MAX_ENTRIES:
-        # 按过期时间排序，砍掉最早的一批
-        ordered = sorted(_codes.items(), key=lambda kv: kv[1].expires_at)
-        for key, _ in ordered[: len(_codes) - MAX_ENTRIES]:
-            _codes.pop(key, None)
-    # 签发限流表按 IP 存，换了 IP 的旧键不清理会跟着进程一直长
-    for ip, stamps in list(_issue_log.items()):
-        alive = [t for t in stamps if now - t < ISSUE_WINDOW_SECONDS]
-        if alive:
-            _issue_log[ip] = alive
-        else:
-            _issue_log.pop(ip, None)
-    if len(_issue_log) > MAX_ENTRIES:
-        ordered = sorted(_issue_log.items(), key=lambda kv: kv[1][-1] if kv[1] else 0)
-        for ip, _ in ordered[: len(_issue_log) - MAX_ENTRIES]:
-            _issue_log.pop(ip, None)
 
 
 # 5×7 点阵字形。用点阵而不是 <text> 是刻意的：
@@ -177,21 +151,23 @@ def _svg(code: str) -> str:
 
 
 def issue(ip: str) -> tuple[str, str]:
-    """签发一张验证码，返回 (captcha_id, svg)。"""
+    """签发一张验证码，返回 (captcha_id, svg)。
+
+    签发限流用共享计数器（固定 60 秒窗口）：多实例下同一 IP 打不同实例
+    也会被合计限制在每分钟 20 张。
+    """
     now = time.time()
-    with _lock:
-        _purge(now)
+    count = shared_state.incr(f"{_RATE_KEY}{(ip or '').strip()}", ttl=ISSUE_WINDOW_SECONDS)
+    if count > ISSUE_LIMIT_PER_IP:
+        raise TooManyRequests
 
-        recent = [t for t in _issue_log.get(ip, []) if now - t < ISSUE_WINDOW_SECONDS]
-        if len(recent) >= ISSUE_LIMIT_PER_IP:
-            raise TooManyRequests
-        recent.append(now)
-        _issue_log[ip] = recent
-
-        code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LENGTH))
-        cid = secrets.token_urlsafe(16)
-        _codes[cid] = Challenge(code=code, expires_at=now + CODE_TTL_SECONDS)
-        return cid, _svg(code)
+    code = "".join(secrets.choice(ALPHABET) for _ in range(CODE_LENGTH))
+    cid = secrets.token_urlsafe(16)
+    shared_state.set_json(
+        f"{_CODE_KEY}{cid}", {"code": code, "expires_at": now + CODE_TTL_SECONDS}, CODE_TTL_SECONDS
+    )
+    shared_state.limit_prefix(_CODE_KEY, MAX_ENTRIES)
+    return cid, _svg(code)
 
 
 def verify(captcha_id: str, code: str) -> tuple[bool, str]:
@@ -199,28 +175,30 @@ def verify(captcha_id: str, code: str) -> tuple[bool, str]:
 
     无论成功还是输错，这张码都立刻作废（前端在报错后会自动换一张）。
     这样既不给撞码留重试空间，也避免「图还是旧的、码已经死了」的迷惑状态。
+    pop_json 是原子取出删除：并发提交同一张码只有一个请求能拿到。
     """
     if not captcha_id or not code:
         return False, "请输入验证码"
 
-    now = time.time()
-    with _lock:
-        item = _codes.get(captcha_id)
-        if item is None:
-            return False, "验证码已失效，请点击刷新重试"
-        if item.expires_at <= now:
-            _codes.pop(captcha_id, None)
-            return False, "验证码已过期，请点击刷新重试"
-
-        _codes.pop(captcha_id, None)
-        if not secrets.compare_digest(
-            item.code.encode("utf-8"), (code or "").strip().upper().encode("utf-8")
-        ):
-            return False, "验证码不正确"
-        return True, ""
+    item = shared_state.pop_json(f"{_CODE_KEY}{captcha_id}")
+    if not isinstance(item, dict):
+        return False, "验证码已失效，请点击刷新重试"
+    if float(item.get("expires_at") or 0) <= time.time():
+        return False, "验证码已过期，请点击刷新重试"
+    expected = str(item.get("code") or "")
+    if not secrets.compare_digest(
+        expected.encode("utf-8"), (code or "").strip().upper().encode("utf-8")
+    ):
+        return False, "验证码不正确"
+    return True, ""
 
 
 def consume(captcha_id: str) -> None:
     """作废一张验证码（核验失败后前端会换新的，这里用于主动清理）。"""
-    with _lock:
-        _codes.pop(captcha_id, None)
+    if captcha_id:
+        shared_state.delete(f"{_CODE_KEY}{captcha_id}")
+
+
+def reset() -> None:
+    """清空全部验证码与签发限流（测试用）。"""
+    shared_state.clear_prefix(_PREFIX)

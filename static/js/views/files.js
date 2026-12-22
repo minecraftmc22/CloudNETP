@@ -17,6 +17,8 @@ import { enqueue as enqueueUploadsQueue, onChange as onUploadChange } from "../u
 
 const SORT_LABELS = { name: "名称", size: "大小", updated: "修改时间", created: "创建时间" };
 const UPLOAD_CONCURRENCY = 2;
+// 大目录分页：每页 100 条，滚到底/点按钮再拉下一页，避免一次渲染几千个节点卡死页面
+const PAGE_SIZE = 100;
 
 /**
  * #view-root 是常驻元素（每次路由只换 innerHTML），所以挂在它上面的拖拽与 keydown
@@ -54,6 +56,10 @@ export function renderFiles(root) {
     searchMode: false,
     loading: false,
     focusId: 0,
+    total: 0,
+    hasMore: false,
+    nextOffset: null,
+    loadingMore: false,
   };
 
   // 云奈 的「在文件夹中定位」会跳到 #/files?parentId=…&focus=…：
@@ -72,6 +78,9 @@ export function renderFiles(root) {
       </div>
       <span class="view-sub" data-quota></span>
       <div class="grow"></div>
+      <button class="icon-btn" type="button" data-act="collab" title="${t("协作文件夹")}">
+        <svg class="icon"><use href="#i-users"/></svg>
+      </button>
       <button class="icon-btn" type="button" data-act="refresh" title="刷新列表">
         <svg class="icon"><use href="#i-refresh"/></svg>
       </button>
@@ -202,7 +211,11 @@ export function renderFiles(root) {
       if (searchMode) {
         data = await api.get(`/api/search?q=${encodeURIComponent(keyword)}`);
       } else {
-        const params = new URLSearchParams({ sort, order });
+        // 静默刷新保留已经加载的页数（上限 1000，避免一个请求重新拉超大目录全部）
+        const want = silent && state.items.length > PAGE_SIZE
+          ? Math.min(1000, Math.max(PAGE_SIZE, state.items.length))
+          : PAGE_SIZE;
+        const params = new URLSearchParams({ sort, order, limit: String(want), offset: "0" });
         if (parentId !== null && parentId !== undefined) {
           params.set("parentId", String(parentId));
         }
@@ -211,10 +224,17 @@ export function renderFiles(root) {
       if (seq !== loadSeq || view.signal.aborted || !root.isConnected) return;
       if (searchMode) {
         state.items = data.items || [];
+        state.total = state.items.length;
+        state.hasMore = false;
+        state.nextOffset = null;
       } else {
         state.items = data.items || [];
         state.breadcrumb = data.breadcrumb || [{ id: null, name: "我的文件" }];
+        state.total = Number(data.total ?? state.items.length);
+        state.hasMore = Boolean(data.hasMore);
+        state.nextOffset = data.nextOffset ?? null;
       }
+      state.loadingMore = false;
       // 只保留仍然存在的选中项
       for (const id of [...state.selected]) {
         if (!state.items.some((item) => item.id === id)) state.selected.delete(id);
@@ -238,6 +258,61 @@ export function renderFiles(root) {
       }
       if (shouldRender && seq === loadSeq) render();
     }
+  }
+
+  /** 拉取下一页并追加（保留当前滚动位置与选择） */
+  async function loadMore() {
+    if (state.loadingMore || !state.hasMore || state.searchMode || state.nextOffset == null) {
+      return;
+    }
+    const seq = loadSeq;
+    const parentId = state.parentId;
+    const sort = state.sort;
+    const order = state.order;
+    const offset = state.nextOffset;
+    state.loadingMore = true;
+    renderMore();
+    try {
+      const params = new URLSearchParams({
+        sort,
+        order,
+        limit: String(PAGE_SIZE),
+        offset: String(offset),
+      });
+      if (parentId !== null && parentId !== undefined) {
+        params.set("parentId", String(parentId));
+      }
+      const data = await api.get(`/api/nodes?${params.toString()}`);
+      if (seq !== loadSeq || view.signal.aborted || !root.isConnected) return;
+      const known = new Set(state.items.map((item) => item.id));
+      const fresh = (data.items || []).filter((item) => !known.has(item.id));
+      state.items = [...state.items, ...fresh];
+      state.total = Number(data.total ?? state.total);
+      state.hasMore = Boolean(data.hasMore);
+      state.nextOffset = data.nextOffset ?? null;
+      const top = bodyEl.scrollTop;
+      render();
+      bodyEl.scrollTop = top;
+    } catch (err) {
+      Toast.error(err?.message || t("加载更多失败，请稍后再试"));
+    } finally {
+      state.loadingMore = false;
+      renderMore();
+    }
+  }
+
+  /** 列表尾部「加载更多」按钮 / 进度；没有更多时不显示 */
+  function renderMore() {
+    bodyEl.querySelector("[data-more-wrap]")?.remove();
+    if (state.searchMode || !state.hasMore) return;
+    const wrap = document.createElement("div");
+    wrap.dataset.moreWrap = "";
+    wrap.style.cssText = "display:flex;justify-content:center;padding:14px 0 4px";
+    wrap.innerHTML = H`<button class="btn" type="button" data-load-more ${state.loadingMore ? "disabled" : ""}>
+      ${state.loadingMore ? t("加载中…") : t("加载更多（已加载 {n} / {total}）", { n: state.items.length, total: state.total })}
+    </button>`;
+    bodyEl.appendChild(wrap);
+    wrap.querySelector("[data-load-more]")?.addEventListener("click", loadMore);
   }
 
   /** 切目录 / 首次进入时的加载提示：盖在列表上，带旋转图标 */
@@ -380,6 +455,7 @@ export function renderFiles(root) {
     bodyEl.innerHTML = state.view === "list" ? renderList() : renderGrid();
     bindItems();
     highlightFocus();
+    renderMore();
   }
 
   function highlightFocus() {
@@ -779,6 +855,15 @@ export function renderFiles(root) {
           { label: "重命名", icon: "i-file", onClick: () => renameItem(item) },
           { label: "移动到…", icon: "i-share", onClick: () => moveItems([item]) },
           { label: "复制", icon: "i-copy", onClick: () => copyItems([item]) },
+          ...(item.type === "folder"
+            ? [{ label: t("协作共享…"), icon: "i-users", onClick: () => openCollabMembers(item) }]
+            : []),
+          ...(item.type === "file"
+            ? [
+                { label: t("协作权限…"), icon: "i-users", onClick: () => openFileCollab(item) },
+                { label: t("历史版本"), icon: "i-refresh", onClick: () => openVersions(item) },
+              ]
+            : []),
           { sep: true },
           { label: "删除", icon: "i-trash", danger: true, onClick: () => deleteItems([item]) },
         ];
@@ -787,6 +872,372 @@ export function renderFiles(root) {
       y,
       header: { name: multi ? t("{n} 个项目", { n: state.selected.size }) : item.name, meta: multi ? t("批量操作") : metaOf(item) },
       items,
+    });
+  }
+
+  async function openVersions(item) {
+    await Dialog.custom({
+      title: t("历史版本"),
+      confirmText: t("关闭"),
+      showCancel: false,
+      html: H`<div data-versions class="muted">${t("加载中…")}</div>`,
+      onMount(el) {
+        const box = el.querySelector("[data-versions]");
+        async function paintVersions() {
+          try {
+            const data = await api.get(`/api/nodes/${item.id}/versions`);
+            const rows = data.items || [];
+            if (!rows.length) {
+              box.textContent = t("这个文件还没有历史版本");
+              return;
+            }
+            box.innerHTML = H`<div style="max-height:52vh;overflow:auto">
+              ${rows
+                .map(
+                  (v) => H`<div style="display:flex;align-items:center;gap:8px;padding:8px 2px;border-bottom:1px solid var(--line)">
+                    <div style="flex:1;min-width:0">
+                      <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(v.name)}">${escapeHtml(v.name)}</div>
+                      <div class="muted" style="font-size:12px">${formatTime(v.createdAt)} · ${formatBytes(v.size || 0)}</div>
+                    </div>
+                    <a class="btn btn--subtle btn--sm" href="/api/nodes/${item.id}/versions/${v.id}/download" download>${t("下载")}</a>
+                    <button class="btn btn--subtle btn--sm" type="button" data-diff="${v.id}">${t("与当前对比")}</button>
+                    <button class="btn btn--accent btn--sm" type="button" data-restore="${v.id}">${t("恢复")}</button>
+                  </div>`
+                )
+                .join("")}
+            </div>`;
+          } catch (err) {
+            box.textContent = err?.message || t("加载失败");
+          }
+        }
+        box.addEventListener("click", async (event) => {
+          const diffBtn = event.target.closest("[data-diff]");
+          if (diffBtn && !diffBtn.disabled) {
+            diffBtn.disabled = true;
+            try {
+              const diff = await api.get(
+                `/api/nodes/${item.id}/versions/diff?from=${diffBtn.dataset.diff}&to=current`
+              );
+              const text = diff.unified || "";
+              await Dialog.alert({
+                title: t("版本对比"),
+                message: H`<div style="max-height:55vh;overflow:auto"><pre style="white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px">${escapeHtml(
+                  text || t("没有差异")
+                )}</pre></div>${diff.truncated ? H`<div class="muted" style="margin-top:6px">${t("内容过多，diff 已截断")}</div>` : ""}`,
+              });
+            } catch (err) {
+              Toast.error(err?.message || t("对比失败"));
+            } finally {
+              diffBtn.disabled = false;
+            }
+            return;
+          }
+          const btn = event.target.closest("[data-restore]");
+          if (!btn || btn.disabled) return;
+          btn.disabled = true;
+          try {
+            await api.post(`/api/nodes/${item.id}/versions/${btn.dataset.restore}/restore`, {});
+            Toast.success(t("已恢复历史版本"));
+            el.querySelector('[data-act="cancel"]')?.click();
+            window.dispatchEvent(new CustomEvent("files:changed"));
+          } catch (err) {
+            Toast.error(err?.message || t("恢复历史版本失败"));
+            btn.disabled = false;
+          }
+        });
+        paintVersions();
+      },
+    });
+  }
+
+  async function openCollab() {
+    let data;
+    let fileData = { incoming: [], outgoing: [] };
+    try {
+      [data, fileData] = await Promise.all([
+        api.get("/api/collab/folders"),
+        api.get("/api/collab/files").catch(() => ({ incoming: [], outgoing: [] })),
+      ]);
+    } catch (err) {
+      Toast.error(err?.message || t("加载失败"));
+      return;
+    }
+    const incoming = data.incoming || [];
+    const outgoing = data.outgoing || [];
+    const incomingFiles = fileData.incoming || [];
+    await Dialog.custom({
+      title: t("协作文件夹"),
+      confirmText: t("关闭"),
+      showCancel: false,
+      html: H`<div data-collab-list>
+        <div class="muted" style="margin-bottom:6px">${t("共享给我的")}</div>
+        ${
+          incoming.length
+            ? incoming
+                .map(
+                  (f) => H`<div style="display:flex;align-items:center;gap:8px;padding:8px 2px;border-bottom:1px solid var(--line)">
+                    <div style="flex:1;min-width:0">
+                      <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(f.name)}</div>
+                      <div class="muted" style="font-size:12px">${escapeHtml(f.owner?.displayName || f.owner?.username || "")} · ${f.permission === "write" ? t("可写") : t("只读")}</div>
+                    </div>
+                    <button class="btn btn--accent btn--sm" type="button" data-collab-open="${f.folderId}">${t("打开")}</button>
+                  </div>`
+                )
+                .join("")
+            : H`<div class="muted" style="padding:6px 2px 12px">${t("还没有协作文件夹")}</div>`
+        }
+        <div class="muted" style="margin:12px 0 6px">${t("共享给我的文件")}</div>
+        ${
+          incomingFiles.length
+            ? incomingFiles
+                .map(
+                  (f) => H`<div style="display:flex;align-items:center;gap:8px;padding:8px 2px;border-bottom:1px solid var(--line)">
+                    <div style="flex:1;min-width:0">
+                      <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(f.name)}</div>
+                      <div class="muted" style="font-size:12px">${escapeHtml(f.owner?.displayName || f.owner?.username || "")} · ${f.permission === "write" ? t("可写") : t("只读")}</div>
+                    </div>
+                    <a class="btn btn--subtle btn--sm" href="/api/collab/nodes/${f.nodeId}/download" download>${t("下载")}</a>
+                  </div>`
+                )
+                .join("")
+            : H`<div class="muted" style="padding:6px 2px 12px">${t("还没有单文件协作")}</div>`
+        }
+        <div class="muted" style="margin:12px 0 6px">${t("我共享出去的")}</div>
+        ${
+          outgoing.length
+            ? outgoing
+                .map(
+                  (f) => H`<div style="display:flex;align-items:center;gap:8px;padding:8px 2px;border-bottom:1px solid var(--line)">
+                    <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(f.name)}</span>
+                    <span class="muted" style="font-size:12px">${t("{n} 位成员", { n: f.memberCount || 0 })}</span>
+                  </div>`
+                )
+                .join("")
+            : H`<div class="muted" style="padding:6px 2px">${t("在文件夹右键菜单里选择「协作共享…」邀请成员")}</div>`
+        }
+      </div>`,
+      onMount(el) {
+        el.querySelectorAll("[data-collab-open]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const folderId = Number(btn.dataset.collabOpen);
+            const item = incoming.find((f) => Number(f.folderId) === folderId);
+            el.querySelector('[data-act="cancel"]')?.click();
+            void openCollabBrowse(folderId, item?.permission || "read");
+          });
+        });
+      },
+    });
+  }
+
+  async function openCollabBrowse(folderId, permission) {
+    await Dialog.custom({
+      title: t("协作文件夹"),
+      confirmText: t("关闭"),
+      showCancel: false,
+      html: H`<div data-cb-path class="muted" style="margin-bottom:8px"></div>
+        <div data-cb-list class="muted">${t("加载中…")}</div>`,
+      onMount(el) {
+        let parentId = null;
+        let canWrite = permission === "owner" || permission === "write";
+        const pathEl = el.querySelector("[data-cb-path]");
+        const listEl = el.querySelector("[data-cb-list]");
+        async function loadDir(pid = null) {
+          parentId = pid;
+          listEl.innerHTML = H`<div class="muted">${t("加载中…")}</div>`;
+          try {
+            const params = new URLSearchParams();
+            if (pid !== null) params.set("parentId", String(pid));
+            const data = await api.get(`/api/collab/${folderId}/nodes?${params.toString()}`);
+            canWrite = Boolean(data.folder?.canWrite);
+            const crumbs = data.breadcrumb || [];
+            pathEl.innerHTML = H`${crumbs
+              .map(
+                (c, index) =>
+                  H`<button class="link-btn" type="button" data-cb-go="${c.id}">${escapeHtml(c.name)}</button>${index < crumbs.length - 1 ? " / " : ""}`
+              )
+              .join("")}
+              ${canWrite ? H`<input type="file" data-cb-upload hidden><button class="btn btn--subtle btn--sm" type="button" data-cb-pick style="margin-left:8px">${t("上传")}</button>` : ""}`;
+            const uploadInput = pathEl.querySelector("[data-cb-upload]");
+            pathEl.querySelector("[data-cb-pick]")?.addEventListener("click", () => uploadInput?.click());
+            uploadInput?.addEventListener("change", async () => {
+              const file = uploadInput.files?.[0];
+              if (!file) return;
+              const q = new URLSearchParams({ name: file.name });
+              if (pid !== null) q.set("parentId", String(pid));
+              try {
+                const resp = await fetch(`/api/collab/${folderId}/nodes/upload?${q.toString()}`, {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: { "x-file-mime": file.type || "" },
+                  body: file,
+                });
+                if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || t("上传失败"));
+                Toast.success(t("上传成功"));
+                await loadDir(pid);
+              } catch (err) {
+                Toast.error(err?.message || t("上传失败"));
+              } finally {
+                uploadInput.value = "";
+              }
+            });
+            pathEl.querySelectorAll("[data-cb-go]").forEach((btn) => {
+              btn.addEventListener("click", () => {
+                const target = Number(btn.dataset.cbGo);
+                void loadDir(target === Number(data.folder?.id) ? null : target);
+              });
+            });
+            const items = data.items || [];
+            if (!items.length) {
+              listEl.innerHTML = H`<div class="muted" style="padding:8px 2px">${t("这里还空空的")}</div>`;
+              return;
+            }
+            listEl.innerHTML = items
+              .map((item) => {
+                const isFolder = item.type === "folder";
+                const action = isFolder
+                  ? H`<button class="btn btn--subtle btn--sm" type="button" data-cb-dir="${item.id}">${t("打开")}</button>`
+                  : H`<a class="btn btn--subtle btn--sm" href="/api/collab/${folderId}/nodes/${item.id}/download" download>${t("下载")}</a>`;
+                return H`<div style="display:flex;align-items:center;gap:8px;padding:7px 2px;border-bottom:1px solid var(--line)">
+                  <svg class="icon icon--s"><use href="#${item.icon || (isFolder ? "i-folder" : "i-file")}"/></svg>
+                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name)}</span>
+                  <span class="muted" style="font-size:12px">${isFolder ? t("{n} 项", { n: item.childCount ?? 0 }) : formatBytes(item.size || 0)}</span>
+                  ${action}
+                </div>`;
+              })
+              .join("");
+            listEl.querySelectorAll("[data-cb-dir]").forEach((btn) => {
+              btn.addEventListener("click", () => void loadDir(Number(btn.dataset.cbDir)));
+            });
+          } catch (err) {
+            listEl.innerHTML = H`<div class="muted">${escapeHtml(err?.message || t("加载失败"))}</div>`;
+          }
+        }
+        void loadDir(null);
+      },
+    });
+  }
+
+  async function openCollabMembers(folder) {
+    await Dialog.custom({
+      title: t("协作共享"),
+      confirmText: t("关闭"),
+      showCancel: false,
+      html: H`<div data-cm-body class="muted">${t("加载中…")}</div>`,
+      onMount(el) {
+        const box = el.querySelector("[data-cm-body]");
+        async function paint() {
+          try {
+            const data = await api.get(`/api/collab/${folder.id}/members`);
+            box.innerHTML = H`<div class="row" style="gap:6px;margin-bottom:10px;flex-wrap:wrap">
+                <span class="textbox" style="flex:1;min-width:140px"><input data-cm-user placeholder="${t("用户名或邮箱")}" maxlength="254"></span>
+                <select data-cm-perm class="selectbox" style="width:auto"><option value="read">${t("只读")}</option><option value="write">${t("可写")}</option></select>
+                <button class="btn btn--accent btn--sm" type="button" data-cm-add>${t("邀请成员")}</button>
+              </div>
+              <div class="muted" style="font-size:12px;margin-bottom:6px">${escapeHtml(data.owner?.displayName || data.owner?.username || "")} · ${t("所有者")}</div>
+              ${(data.members || [])
+                .map(
+                  (m) => H`<div style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--line)">
+                    <span style="flex:1">${escapeHtml(m.user?.displayName || m.user?.username || "")} <span class="muted">@${escapeHtml(m.user?.username || "")}</span></span>
+                    <span class="muted" style="font-size:12px">${m.permission === "write" ? t("可写") : t("只读")}</span>
+                    <button class="btn btn--subtle btn--sm" type="button" data-cm-remove="${m.userId}">${t("移除")}</button>
+                  </div>`
+                )
+                .join("") || H`<div class="muted" style="padding:6px 2px">${t("还没有协作成员")}</div>`}`;
+          } catch (err) {
+            box.innerHTML = H`<div class="muted">${escapeHtml(err?.message || t("加载失败"))}</div>`;
+            return;
+          }
+          box.querySelector("[data-cm-add]")?.addEventListener("click", async () => {
+            const username = box.querySelector("[data-cm-user]")?.value.trim();
+            const perm = box.querySelector("[data-cm-perm]")?.value || "read";
+            if (!username) {
+              Toast.error(t("请输入用户名或邮箱"));
+              return;
+            }
+            try {
+              await api.post(`/api/collab/${folder.id}/members`, { username, permission: perm });
+              Toast.success(t("已邀请"));
+              await paint();
+            } catch (err) {
+              Toast.error(err?.message || t("邀请失败"));
+            }
+          });
+          box.querySelectorAll("[data-cm-remove]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              try {
+                await api.delete(`/api/collab/${folder.id}/members/${btn.dataset.cmRemove}`);
+                Toast.success(t("已移除"));
+                await paint();
+              } catch (err) {
+                Toast.error(err?.message || t("移除失败"));
+              }
+            });
+          });
+        }
+        void paint();
+      },
+    });
+  }
+
+  async function openFileCollab(item) {
+    await Dialog.custom({
+      title: t("文件协作"),
+      confirmText: t("关闭"),
+      showCancel: false,
+      html: H`<div data-fp-body class="muted">${t("加载中…")}</div>`,
+      onMount(el) {
+        const box = el.querySelector("[data-fp-body]");
+        async function paint() {
+          try {
+            const data = await api.get(`/api/collab/nodes/${item.id}/permissions`);
+            box.innerHTML = H`<div class="row" style="gap:6px;margin-bottom:10px;flex-wrap:wrap">
+                <span class="textbox" style="flex:1;min-width:140px"><input data-fp-user placeholder="${t("用户名或邮箱")}" maxlength="254"></span>
+                <select data-fp-perm class="selectbox" style="width:auto"><option value="read">${t("只读")}</option><option value="write">${t("可写")}</option></select>
+                <button class="btn btn--accent btn--sm" type="button" data-fp-add>${t("授权")}</button>
+              </div>
+              <div class="muted" style="font-size:12px;margin-bottom:6px">${escapeHtml(data.owner?.displayName || data.owner?.username || "")} · ${t("所有者")}</div>
+              ${(data.members || [])
+                .map(
+                  (m) => H`<div style="display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--line)">
+                    <span style="flex:1">${escapeHtml(m.user?.displayName || m.user?.username || "")} <span class="muted">@${escapeHtml(m.user?.username || "")}</span></span>
+                    <span class="muted" style="font-size:12px">${m.permission === "write" ? t("可写") : t("只读")}</span>
+                    <button class="btn btn--subtle btn--sm" type="button" data-fp-remove="${m.userId}">${t("移除")}</button>
+                  </div>`
+                )
+                .join("") || H`<div class="muted" style="padding:6px 2px">${t("还没有单文件协作")}</div>`}`;
+          } catch (err) {
+            box.innerHTML = H`<div class="muted">${escapeHtml(err?.message || t("加载失败"))}</div>`;
+            return;
+          }
+          box.querySelector("[data-fp-add]")?.addEventListener("click", async () => {
+            const username = box.querySelector("[data-fp-user]")?.value.trim();
+            const permission = box.querySelector("[data-fp-perm]")?.value || "read";
+            if (!username) {
+              Toast.error(t("请输入用户名或邮箱"));
+              return;
+            }
+            try {
+              await api.post(`/api/collab/nodes/${item.id}/permissions`, { username, permission });
+              Toast.success(t("已邀请"));
+              await paint();
+            } catch (err) {
+              Toast.error(err?.message || t("邀请失败"));
+            }
+          });
+          box.querySelectorAll("[data-fp-remove]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              try {
+                await api.delete(`/api/collab/nodes/${item.id}/permissions/${btn.dataset.fpRemove}`);
+                Toast.success(t("已移除"));
+                await paint();
+              } catch (err) {
+                Toast.error(err?.message || t("移除失败"));
+              }
+            });
+          });
+        }
+        void paint();
+      },
     });
   }
 
@@ -945,6 +1396,7 @@ export function renderFiles(root) {
   /* 事件绑定                                                            */
   /* ------------------------------------------------------------------ */
   root.querySelector('[data-act="new-folder"]').addEventListener("click", createFolder);
+  root.querySelector('[data-act="collab"]').addEventListener("click", () => void openCollab());
   root.querySelector('[data-act="refresh"]').addEventListener("click", () => load({ keepScroll: true }));
   root.querySelectorAll('[data-act="upload"]').forEach((btn) =>
     btn.addEventListener("click", () => fileInput.click())

@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
 from types import SimpleNamespace
 from typing import Annotated, Iterator
@@ -20,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from .. import ai_defaults, ai_service as ai, ai_memory, chat_history
+from .. import ai_defaults, ai_service as ai, ai_memory, chat_history, shared_state
 from ..db import get_db
 from ..deps import get_current_user, require_admin
 from ..models import User
@@ -43,20 +42,32 @@ DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AdminUser = Annotated[User, Depends(require_admin)]
 
-# 同一账号两次对话至少隔 1 秒，防止前端连点把上游额度刷爆
-_cooldown: dict[int, float] = {}
-_cooldown_lock = threading.Lock()
+# 同一账号两次对话至少隔 1 秒，防止前端连点把上游额度刷爆。
+# 冷却放共享运行态：单实例默认进程内存，多实例落 runtime_state，跨实例同样生效。
 COOLDOWN_SECONDS = 1.0
+_SLOT_PREFIX = "ai:slot:"
+
+
+class _CooldownView:
+    """测试兼容：保留 _cooldown.clear() 的清理入口（清掉全部用户 AI 冷却键）。"""
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(_SLOT_PREFIX)
+
+    def __len__(self) -> int:
+        return 0
+
+
+_cooldown = _CooldownView()
 
 
 def _claim_ai_slot(user_id: int, message: str = "操作太快了，请稍等一下再试") -> None:
     """同一账号 1 秒内只能发起一次会打上游模型的请求（对话 / 生成记忆 / 取色）。"""
-    now = time.monotonic()
-    with _cooldown_lock:
-        last = _cooldown.get(user_id, 0.0)
-        if now - last < COOLDOWN_SECONDS:
+    name = f"{_SLOT_PREFIX}{user_id}"
+    with shared_state.distributed_lock(f"ai:lock:{user_id}", ttl=5, timeout=2):
+        if shared_state.get_json(name) is not None:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, message)
-        _cooldown[user_id] = now
+        shared_state.set_json(name, {"at": time.time()}, COOLDOWN_SECONDS)
 
 
 def _sse(event: str, payload: dict) -> str:
@@ -161,8 +172,10 @@ def _stream(
         for event, payload in ai.stream_chat(shell, cfg, messages, system, report_usage):
             yield _sse(event, payload)
     finally:
-        with _cooldown_lock:
-            _cooldown[user_id] = time.monotonic()
+        # 流结束再续 1 秒，防止长回答期间/刚结束时立刻连发第二轮
+        shared_state.set_json(
+            f"{_SLOT_PREFIX}{user_id}", {"at": time.time()}, COOLDOWN_SECONDS
+        )
 
 
 @router.post("/chat")

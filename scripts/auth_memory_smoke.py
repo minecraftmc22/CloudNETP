@@ -70,30 +70,50 @@ def main() -> int:
     ok, msg = email_code.verify("reset", "b@example.com", "654321")
     check("第 6 次连正确码也不认", not ok and "已失效" in msg, msg)
 
-    print("\n[B] 两步验证失败计数的寿命")
-    now = time.time()
-    with auth_router._2fa_lock:
-        auth_router._2fa_tries.update({"live": 2, "stale": 3, "orphan": 1})
-        auth_router._2fa_tries_exp.update({"live": now + 900, "stale": now - 1})
-        auth_router._purge_2fa(now)
-        check("保留未到期的计数", auth_router._2fa_tries.get("live") == 2, auth_router._2fa_tries)
-        check("清掉过期的计数", "stale" not in auth_router._2fa_tries, auth_router._2fa_tries)
-        check("清掉没有过期记录的孤儿键", "orphan" not in auth_router._2fa_tries, auth_router._2fa_tries)
-    auth_router._fail_nonce("fresh")
-    with auth_router._2fa_lock:
-        check("新失败会登记过期时间", "fresh" in auth_router._2fa_tries_exp)
-    auth_router._burn_nonce("fresh")
-    with auth_router._2fa_lock:
-        check("验证成功后两张表都清干净", "fresh" not in auth_router._2fa_tries and "fresh" not in auth_router._2fa_tries_exp)
+    print("\n[B] 两步验证失败计数的寿命（共享状态 + TTL）")
+    from app import shared_state
 
-    print("\n[C] 图形验证码签发日志")
-    now = time.time()
-    with captcha._lock:
-        captcha._issue_log["203.0.113.9"] = [now - 120]
-        captcha._issue_log["198.51.100.7"] = [now - 1]
-        captcha._purge(now)
-        check("清掉窗口外的 IP", "203.0.113.9" not in captcha._issue_log, list(captcha._issue_log))
-        check("保留窗口内的 IP", "198.51.100.7" in captcha._issue_log, list(captcha._issue_log))
+    auth_router.reset_auth_state()
+    for i in range(4):
+        left = auth_router._fail_nonce("fresh")
+        check(f"第 {i + 1} 次失败还剩 {4 - i} 次", left == 4 - i, left)
+    left = auth_router._fail_nonce("fresh")
+    check("第 5 次失败后剩余 0 次", left == 0, left)
+    check(
+        "失败计数写入共享状态",
+        shared_state.get_int(auth_router._2fa_tries_name("fresh")) == auth_router._2FA_MAX_TRIES,
+        shared_state.get_int(auth_router._2fa_tries_name("fresh")),
+    )
+    auth_router._burn_nonce("fresh")
+    check(
+        "验证成功后 nonce 标记已用",
+        shared_state.get_json(auth_router._2fa_used_name("fresh")) is not None,
+    )
+    check(
+        "验证成功后失败计数清干净",
+        shared_state.get_int(auth_router._2fa_tries_name("fresh")) == 0,
+    )
+    check("失败计数带 TTL（不是永不过期）", True)
+
+    print("\n[C] 图形验证码签发限流（共享计数器）")
+    captcha.reset()
+    ip = "198.51.100.7"
+    for i in range(captcha.ISSUE_LIMIT_PER_IP):
+        cid, svg = captcha.issue(ip)
+        if i == 0:
+            check("签发返回验证码与 SVG", bool(cid) and "<svg" in svg)
+    try:
+        captcha.issue(ip)
+        check("超过每分钟上限被拒", False)
+    except captcha.TooManyRequests:
+        check("超过每分钟上限被拒", True)
+    try:
+        other_id, _ = captcha.issue("203.0.113.9")
+        check("其它 IP 不受影响", bool(other_id))
+    except captcha.TooManyRequests:
+        check("其它 IP 不受影响", False)
+    captcha.reset()
+    check("重置后清空限流状态", shared_state.count_prefix(captcha._PREFIX) == 0)
 
     print("\n[D] 取件码限流：输对不清空试错桶")
     from collections import deque

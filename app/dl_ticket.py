@@ -8,49 +8,42 @@
 - 后续 Range 分段从预算里扣，扣得动就按续传处理，不重复计次；
 - 预算不够（重放整包、把同一份再来一遍）就当作新下载计次，并换一张新票据。
 
-预算放进程内存：下载都在前台进程处理，重启后票据仍在（签名有效），只是预算
-丢失——第一次续传会多计一次，之后重新建立，属于可接受的安全默认值。
+多实例下预算放共享运行态（shared_state：单实例默认进程内存、MySQL 或
+SHARED_STATE_BACKEND=db 落库），A 实例首段建立预算、B 实例续传同样能原子扣减；
+重启/过期后预算丢失，第一次续传会多计一次，之后重新建立，属于安全默认值。
 """
 
 from __future__ import annotations
 
 import hashlib
-import threading
-import time
-from collections import OrderedDict
 
-# 票据基数：每个用户、每个分享/取件码各一张，正常并发量远小于这个数。
+from . import shared_state
+
 MAX_ENTRIES = 20000
+_PREFIX = "dlt:"
 
-_lock = threading.Lock()
-# key -> (过期时间, 剩余可免费下发的字节数)；按插入/最近使用顺序淘汰
-_budgets: "OrderedDict[str, tuple[float, int]]" = OrderedDict()
+
+class _BudgetView:
+    """测试/兼容视图：旧代码直接对 _budgets 做 clear()/len()。"""
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(_PREFIX)
+
+    def __len__(self) -> int:
+        return shared_state.count_prefix(_PREFIX)
+
+
+_budgets = _BudgetView()
 
 
 def _key(ticket: str) -> str:
-    return hashlib.sha256(ticket.encode("utf-8", "replace")).hexdigest()[:32]
-
-
-def _prune(now: float) -> None:
-    """超出硬上限时先清过期项，再按最旧顺序淘汰，保证内存不会无限涨。
-
-    20270 张未过期票据全部留着的问题就在这：只清过期项、没有硬淘汰，
-    攻击者可以在 TTL 内不断换票据把进程内存撑大。
-    """
-    if len(_budgets) <= MAX_ENTRIES:
-        return
-    for key, (expires, _remaining) in list(_budgets.items()):
-        if expires <= now:
-            _budgets.pop(key, None)
-    while len(_budgets) > MAX_ENTRIES:
-        _budgets.popitem(last=False)
+    return _PREFIX + hashlib.sha256(ticket.encode("utf-8", "replace")).hexdigest()[:32]
 
 
 def forget(ticket: str) -> None:
     if not ticket:
         return
-    with _lock:
-        _budgets.pop(_key(ticket), None)
+    shared_state.delete(_key(ticket))
 
 
 def grant(ticket: str, total: int, used: int, ttl: float) -> int:
@@ -58,33 +51,16 @@ def grant(ticket: str, total: int, used: int, ttl: float) -> int:
     total = max(0, int(total))
     used = max(0, int(used))
     remaining = max(0, total - used)
-    now = time.time()
-    with _lock:
-        _prune(now)
-        if len(_budgets) >= MAX_ENTRIES and _budgets:
-            _budgets.popitem(last=False)
-        key = _key(ticket)
-        _budgets[key] = (now + max(1.0, float(ttl)), remaining)
-        _budgets.move_to_end(key)
+    if ticket:
+        shared_state.set_int(_key(ticket), remaining, max(1.0, float(ttl)))
+        # 硬上限：防止攻击者在 TTL 内不断换票据把状态表撑大
+        shared_state.limit_prefix(_PREFIX, MAX_ENTRIES)
     return remaining
 
 
 def claim(ticket: str, need: int, ttl: float | None = None) -> bool:
     """从票据预算里扣一段；扣得动返回 True（视为续传），否则 False（应重新计次）。"""
+    if not ticket:
+        return False
     need = max(0, int(need))
-    key = _key(ticket)
-    now = time.time()
-    with _lock:
-        _prune(now)
-        item = _budgets.get(key)
-        if item is None:
-            return False
-        expires, remaining = item
-        if expires <= now:
-            _budgets.pop(key, None)
-            return False
-        if remaining < need:
-            return False
-        _budgets[key] = (expires, remaining - need)
-        _budgets.move_to_end(key)
-        return True
+    return shared_state.take_int(_key(ticket), need)

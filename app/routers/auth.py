@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import html as html_lib
 import math
 import secrets
-import threading
 import time
-from collections import defaultdict, deque
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
@@ -20,7 +21,10 @@ from .. import admin_service
 from .. import ban_service
 from .. import captcha as cap
 from .. import email_code
+from .. import job_queue
+from .. import shared_state
 from .. import mail_config
+from .. import mail_service
 from .. import oauth_config
 from .. import passkey_service
 from .. import profile_service as ps
@@ -87,7 +91,7 @@ CAPTCHA_AFTER_FAILURES = 2
 
 _FAIL_MESSAGE = "用户名或密码错误"
 
-_failures: dict[str, deque[float]] = defaultdict(deque)
+_FAIL_PREFIX = "auth:fail:"
 
 
 def _rate_key(request: Request, account: str) -> str:
@@ -103,28 +107,50 @@ def _login_rate_key(request: Request, user: User | None, ident: str) -> str:
     return _rate_key(request, f"uid:{user.id}" if user is not None else ident)
 
 
+def _fail_name(key: str) -> str:
+    slug = hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:32]
+    return f"{_FAIL_PREFIX}{slug}"
+
+
+class _FailuresView:
+    """兼容旧测试/调用的视图：暴露 pop/clear/len。"""
+
+    def pop(self, key: str, default=None):
+        shared_state.delete(_fail_name(key))
+        return default
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(_FAIL_PREFIX)
+
+    def __len__(self) -> int:
+        return shared_state.count_prefix(_FAIL_PREFIX)
+
+
+_failures = _FailuresView()
+
 _FAIL_PRUNE_AT = 2000
 
 
 def _prune_failures(now: float) -> None:
-    """失败计数按「IP + 账号」存：换账号撞库时旧键不清会一直长，表大了就扫一遍。"""
-    if len(_failures) <= _FAIL_PRUNE_AT:
-        return
-    for key, q in list(_failures.items()):
-        while q and now - q[0] > _FAIL_WINDOW:
-            q.popleft()
-        if not q:
-            _failures.pop(key, None)
+    """共享状态按 TTL 自动过期，旧调用保留为空操作。"""
+    return None
 
 
 def _recent_failures(key: str) -> int:
-    """清掉窗口外的记录后，返回窗口内的失败次数。"""
+    """返回 15 分钟窗口内的失败次数（存列表，精确按滑动窗口过滤）。"""
     now = time.time()
-    _prune_failures(now)
-    q = _failures[key]
-    while q and now - q[0] > _FAIL_WINDOW:
-        q.popleft()
-    return len(q)
+    data = shared_state.get_json(_fail_name(key))
+    if not isinstance(data, list):
+        return 0
+    recent = []
+    for raw in data:
+        try:
+            stamp = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if now - stamp <= _FAIL_WINDOW:
+            recent.append(stamp)
+    return len(recent)
 
 
 def _guard_rate(key: str) -> None:
@@ -135,7 +161,25 @@ def _guard_rate(key: str) -> None:
 
 
 def _record_failure(key: str) -> None:
-    _failures[key].append(time.time())
+    name = _fail_name(key)
+    with shared_state.distributed_lock("auth:rate:lock:" + name[-24:], ttl=10, timeout=5):
+        now = time.time()
+        data = shared_state.get_json(name)
+        stamps: list[float] = []
+        if isinstance(data, list):
+            for raw in data:
+                try:
+                    stamp = float(raw)
+                except (TypeError, ValueError):
+                    continue
+                if now - stamp <= _FAIL_WINDOW:
+                    stamps.append(stamp)
+        stamps.append(now)
+        shared_state.set_json(name, stamps[-_FAIL_LIMIT * 2 :], _FAIL_WINDOW)
+
+
+def _clear_failures(key: str) -> None:
+    shared_state.delete(_fail_name(key))
 
 
 def _auth_error(message: str, need_captcha: bool, failures: int = 0) -> JSONResponse:
@@ -445,7 +489,7 @@ def login(
         db.commit()
         return _auth_error(_FAIL_MESSAGE, count >= CAPTCHA_AFTER_FAILURES, count)
 
-    _failures.pop(key, None)
+    _clear_failures(key)
     blocked = _check_login_allowed(db, user, request, "password")
     if blocked is not None:
         return blocked
@@ -605,21 +649,28 @@ def verify_email_code(payload: EmailVerifyIn, request: Request) -> dict:
 # 两步验证：登录第二步（邮件 / 通行密钥）
 # --------------------------------------------------------------------------- #
 _2FA_MAX_TRIES = 5
-_2fa_lock = threading.Lock()
-_2fa_used: dict[str, float] = {}   # nonce → 失效时间，防同一张票据被重放
-_2fa_tries: dict[str, int] = {}    # nonce → 已失败次数
-_2fa_tries_exp: dict[str, float] = {}  # nonce → 失败计数最晚保留到何时
+_2FA_PREFIX = "auth:2fa:"
+_2FA_USED_PREFIX = _2FA_PREFIX + "used:"
+_2FA_TRIES_PREFIX = _2FA_PREFIX + "tries:"
+
+
+def _2fa_used_name(nonce: str) -> str:
+    return f"{_2FA_USED_PREFIX}{nonce}"
+
+
+def _2fa_tries_name(nonce: str) -> str:
+    return f"{_2FA_TRIES_PREFIX}{nonce}"
 
 
 def _purge_2fa(now: float) -> None:
-    for store in (_2fa_used, _2fa_tries_exp):
-        for key, exp in list(store.items()):
-            if exp <= now:
-                store.pop(key, None)
-    # 没有过期记录的失败计数属于历史遗留 / 异常路径，一并清掉，别让它无限长
-    for key in list(_2fa_tries):
-        if key not in _2fa_tries_exp:
-            _2fa_tries.pop(key, None)
+    """共享状态按 TTL 自动过期，保留旧入口供测试/兼容调用。"""
+    return None
+
+
+def reset_auth_state() -> None:
+    """清空登录限流与 2FA 状态（测试/运维用）。"""
+    shared_state.clear_prefix(_FAIL_PREFIX)
+    shared_state.clear_prefix(_2FA_PREFIX)
 
 
 def _pending_user(payload_ticket: str, db: Session) -> tuple[User, str]:
@@ -633,35 +684,28 @@ def _pending_user(payload_ticket: str, db: Session) -> tuple[User, str]:
     nonce = verify_pending(payload_ticket, user.id, user.token_version)
     if nonce is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "验证已过期，请重新登录")
-    now = time.time()
-    with _2fa_lock:
-        _purge_2fa(now)
-        if nonce in _2fa_used:
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "验证已过期，请重新登录")
-        if _2fa_tries.get(nonce, 0) >= _2FA_MAX_TRIES:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST,
-                {"code": "2fa_locked", "message": "验证失败次数过多，请重新登录"},
-            )
+    if shared_state.get_json(_2fa_used_name(nonce)):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "验证已过期，请重新登录")
+    if shared_state.get_int(_2fa_tries_name(nonce)) >= _2FA_MAX_TRIES:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            {"code": "2fa_locked", "message": "验证失败次数过多，请重新登录"},
+        )
     return user, nonce
 
 
 def _burn_nonce(nonce: str) -> None:
-    with _2fa_lock:
-        _2fa_used[nonce] = time.time() + 900
-        _2fa_tries.pop(nonce, None)
-        _2fa_tries_exp.pop(nonce, None)
+    shared_state.set_json(_2fa_used_name(nonce), {"at": time.time()}, 900)
+    shared_state.delete(_2fa_tries_name(nonce))
 
 
 def _fail_nonce(nonce: str) -> int:
     """记一次失败，返回还剩几次。"""
-    with _2fa_lock:
-        count = _2fa_tries.get(nonce, 0) + 1
-        _2fa_tries[nonce] = count
-        if count == 1:
-            # pending 票据寿命 600s，这里给 900s 上限；到期由 _purge_2fa 统一清掉
-            _2fa_tries_exp[nonce] = time.time() + 900
-        return max(_2FA_MAX_TRIES - count, 0)
+    with shared_state.distributed_lock(
+        _2FA_PREFIX + "lock:" + nonce, ttl=10, timeout=5
+    ):
+        count = shared_state.incr(_2fa_tries_name(nonce), ttl=900)
+    return max(_2FA_MAX_TRIES - int(count), 0)
 
 
 @router.post("/auth/2fa/email")
@@ -902,7 +946,7 @@ def passkey_login_verify(
             status.HTTP_400_BAD_REQUEST, "这个通行密钥的计数异常，请改用密码登录"
         )
 
-    _failures.pop(key, None)
+    _clear_failures(key)
     row.sign_count = result["sign_count"]
     row.last_used_at = utcnow()
     # 封禁 / 后台端口限制必须在验签成功（证明确实持有密钥）之后才判断：
@@ -1118,6 +1162,91 @@ def forgot_by_email(
     return {"token": token, "expiresIn": 900}
 
 
+@router.post("/auth/forgot/link")
+def forgot_by_link(
+    payload: ForgotCheckIn, request: Request, db: Session = Depends(get_db)
+) -> dict:
+    """往绑定且已验证的邮箱发一封一次性重置链接（15 分钟有效，改密即失效）。
+
+    与验证码流程共用「账号 + 邮箱必须匹配」校验，但邮件正文直接带 token：
+    用户点邮件里的链接进入 #/reset?token=... 设置新密码即可，不用再手工抄验证码。
+    同一账号 60 秒内最多发一封，防邮件轰炸。
+    """
+    check_origin(request)
+    ident = payload.account.strip().lower()
+    user = db.scalar(
+        select(User).where(
+            or_(func.lower(User.username) == ident, func.lower(User.email) == ident)
+        )
+    )
+    if user is None or not user.email:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "该账号不存在或还没有绑定邮箱")
+    if normalize_email(payload.email) != normalize_email(user.email):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "邮箱与绑定的邮箱不一致")
+    if not user.email_verified:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "该账号的邮箱还没有验证，无法自助重置；请联系站点管理员核验身份",
+        )
+    if not mail_config.ready():
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "邮件服务未开通，暂时无法自助重置；请联系站点管理员",
+        )
+
+    target = normalize_email(user.email)
+    rail = f"auth:resetlink:{hashlib.sha256(target.encode('utf-8', 'replace')).hexdigest()[:32]}"
+    with shared_state.distributed_lock("auth:resetlink:lock", ttl=10, timeout=5):
+        if shared_state.incr(rail, ttl=60) > 1:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                "重置链接发送太频繁，请 1 分钟后再试",
+                headers={"Retry-After": "60"},
+            )
+
+    token = sign_reset(user.id, user.password_hash, ttl=900)
+    base = settings.SITE_URL or str(request.base_url).rstrip("/")
+    link = f"{base}/#reset?token={quote(token, safe='')}"
+    safe_link = html_lib.escape(link, quote=True)
+    site = html_lib.escape(settings.APP_NAME)
+    subject = f"【{settings.APP_NAME}】重置密码"
+    text = (
+        f"你正在重置 {settings.APP_NAME} 账号 {user.username} 的密码。\n"
+        f"打开下面链接设置新密码（15 分钟内有效，只能用一次）：\n{link}\n\n"
+        "如果这不是你本人操作，忽略这封邮件即可，密码不会被修改。"
+    )
+    html_body = f"""<!doctype html>
+<html><body style="margin:0;padding:24px;background:#f6f7fb;font-family:-apple-system,'Segoe UI',Roboto,Arial,'PingFang SC','Microsoft YaHei',sans-serif;">
+  <div style="max-width:600px;margin:0 auto;background:#fff;border-radius:16px;padding:32px 28px;color:#1f2430;">
+    <div style="font-size:15px;font-weight:600;color:#ff7aa8;margin-bottom:18px;">{site}</div>
+    <div style="font-size:16px;line-height:1.7;">你正在重置账号 <strong>{html_lib.escape(user.username)}</strong> 的密码。</div>
+    <div style="margin:22px 0;text-align:center;">
+      <a href="{safe_link}" style="display:inline-block;padding:12px 26px;border-radius:10px;background:#ff7aa8;color:#fff;text-decoration:none;font-weight:600;">设置新密码</a>
+    </div>
+    <div style="font-size:13px;line-height:1.8;color:#6b7280;">
+      链接 15 分钟内有效、只能使用一次；修改密码后旧链接立即失效。<br>
+      打不开按钮时，把下面地址复制到浏览器：<br>
+      <span style="word-break:break-all;color:#5b6475;">{safe_link}</span><br>
+      如果这不是你本人操作，忽略这封邮件即可，密码不会被修改。
+    </div>
+  </div>
+</body></html>"""
+    try:
+        mail_service.send(target, subject, html_body, text)
+    except mail_service.MailError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, f"重置链接邮件发送失败：{exc.message}"
+        ) from None
+    log_action(db, "password_reset_link", user.id, None, request)
+    db.commit()
+    return {
+        "sent": True,
+        "maskedEmail": _mask_email(user.email),
+        "expiresIn": 900,
+        "retryAfter": 60,
+    }
+
+
 @router.post("/auth/reset")
 def reset_password(
     payload: ResetPasswordIn, request: Request, db: Session = Depends(get_db)
@@ -1260,6 +1389,37 @@ def delete_me(
 
     name = user.username
     uid = user.id
+    # 大账号（文件/分享/聊天消息多）同步删会长时间占着请求事务；改为立即锁定
+    # 账号并撤销会话，把清理写成持久化后台任务，由 worker 异步执行（失败可重试）
+    workload = job_queue.account_delete_workload(db, uid)
+    threshold = int(getattr(settings, "ACCOUNT_DELETE_ASYNC_THRESHOLD", 2000) or 0)
+    if threshold > 0 and workload >= threshold:
+        user.banned = True
+        user.ban_reason = "账号注销处理中"
+        user.banned_at = utcnow()
+        user.ban_until = None
+        user.token_version = int(user.token_version or 1) + 1
+        session_service.revoke_all(db, uid)
+        job = job_queue.enqueue(db, "account_delete", {"user_id": uid, "username": name})
+        log_action(
+            db,
+            "account_delete_queued",
+            uid,
+            {"jobId": job.id, "target": name, "workload": workload},
+            request,
+        )
+        db.commit()
+        response.delete_cookie(settings.COOKIE_NAME, path="/")
+        response.delete_cookie(ban_service.BAN_COOKIE, path="/")
+        return {
+            "deleted": False,
+            "queued": True,
+            "jobId": job.id,
+            "username": name,
+            "workload": workload,
+            "message": "账号数据较多，已转入后台清理；账号已锁定并退出登录",
+        }
+
     result = account_service.purge_account(db, user)
     # 人已经删了，日志不再挂在 user_id 上（外连接取不到用户名），目标写进 detail
     log_action(db, "account_delete", None, {"id": uid, "target": name, **result}, request)

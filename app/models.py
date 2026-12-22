@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -267,6 +268,83 @@ class Node(Base):
         Index("idx_node_search", "user_id", "deleted_at", "name"),
         Index("idx_node_trash", "user_id", "deleted_at"),
         Index("idx_node_blob", "blob_sha256"),
+    )
+
+
+class NodeVersion(Base):
+    """文件历史版本：同名覆盖（WebDAV PUT 等）前保留旧内容，供预览/下载/恢复。
+
+    版本与节点同样引用 blob（ref_count 保持正确），节点彻底删除时一起释放；
+    每个节点只保留最近 VERSION_LIMIT 个版本，更旧的自动淘汰并释放引用。
+    """
+
+    __tablename__ = "node_versions"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    node_id: Mapped[int] = mapped_column(
+        ForeignKey("nodes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    mime: Mapped[str | None] = mapped_column(String(127), nullable=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (Index("idx_node_version_node", "node_id", "id"),)
+
+
+class DavTombstone(Base):
+    """WebDAV sync-collection 的永久删除墓碑（彻底 purge 后仍能增量通知客户端删除）。"""
+
+    __tablename__ = "dav_tombstones"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    path: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    is_dir: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (Index("idx_dav_tombstone_user", "user_id", "deleted_at"),)
+
+
+class FolderCollaborator(Base):
+    """协作共享文件夹成员：folder_id 仍属于 owner，成员按 read/write 权限访问子树。"""
+
+    __tablename__ = "folder_collaborators"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    folder_id: Mapped[int] = mapped_column(
+        ForeignKey("nodes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    permission: Mapped[str] = mapped_column(String(8), nullable=False, default="read")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("folder_id", "user_id", name="uq_folder_collab"),
+        Index("idx_folder_collab_user", "user_id", "folder_id"),
+    )
+
+
+class NodePermission(Base):
+    """单文件粒度协作授权：owner 直接把某个文件按 read/write 授权给指定用户。"""
+
+    __tablename__ = "node_permissions"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    node_id: Mapped[int] = mapped_column(
+        ForeignKey("nodes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    permission: Mapped[str] = mapped_column(String(8), nullable=False, default="read")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("node_id", "user_id", name="uq_node_permission"),
+        Index("idx_node_permission_user", "user_id", "node_id"),
     )
 
 
@@ -920,4 +998,62 @@ class Notice(Base):
     __table_args__ = (
         Index("idx_notice_user", "user_id", "id"),
         Index("idx_notice_scope", "user_id", "scope", "id"),
+    )
+
+
+class RuntimeState(Base):
+    """跨进程共享的短时运行态（验证码、challenge、限流、锁、租约、票据预算）。
+
+    之前这些状态都在各模块的进程内存里：单实例够用，多实例时 A 进程签发的
+    challenge / 验证码到 B 进程核验会直接失效，后台任务也会每个实例各跑一遍。
+    落库后所有实例共享同一份状态；单实例仍默认走进程内存（见 shared_state.py），
+    只有显式开启或多实例 MySQL 部署时才切到这张表。
+    """
+
+    __tablename__ = "runtime_state"
+
+    name: Mapped[str] = mapped_column(String(191), primary_key=True)
+    value: Mapped[str] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False, default=""
+    )
+    num: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    __table_args__ = (Index("idx_runtime_state_exp", "expires_at"),)
+
+
+class BackgroundJob(Base):
+    """持久化后台任务队列（多实例原子认领 + 租约 + 重试 + 指标）。
+
+    大账号注销等重操作不再占着 HTTP 请求同步删几万行；任务写库后由任意
+    实例的 worker 用条件 UPDATE 原子认领，宕机靠 lease_until 过期回收重试。
+    """
+
+    __tablename__ = "background_jobs"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    payload: Mapped[str] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False, default=""
+    )
+    # pending / running / done / failed
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending", index=True)
+    # 数值越大越先被认领（高优先级先调度；允许负值/默认普通 0）
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    run_after: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    lease_owner: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    result: Mapped[str | None] = mapped_column(
+        Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True
+    )
+    last_error: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("idx_job_claim", "status", "priority", "run_after", "id"),
+        Index("idx_job_kind_status", "kind", "status"),
     )

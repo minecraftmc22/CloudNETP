@@ -23,9 +23,10 @@ from sqlalchemy.orm import Session
 from . import appeal_attach_service as attach_svc
 from . import db_failover
 from . import quick_service as qs
+from . import shared_state
 from . import storage
 from .config import settings
-from .models import AppealAttachment, Blob, BlockedBlob, Node
+from .models import AppealAttachment, Blob, BlockedBlob, Node, NodeVersion
 from .settings_store import get_flag, get_int, get_value, set_value
 
 log = logging.getLogger("uvicorn.error").getChild("cloudnetp.cleanup")
@@ -59,6 +60,7 @@ def _referenced_shas(db: Session) -> set[str]:
     ).all()
     found = {sha for sha in rows if sha}
     found.update(db.scalars(select(AppealAttachment.sha256).distinct()).all())
+    found.update(db.scalars(select(NodeVersion.sha256).distinct()).all())
     return found
 
 
@@ -280,7 +282,7 @@ def run(db: Session, *, orphans: bool | None = None, quick: bool | None = None) 
 
 
 def start_scheduler() -> None:
-    """后台线程：每分钟看一眼是不是到了设定的整点。"""
+    """后台线程：每分钟看一眼是不是到了设定的整点；多实例时只有租约持有者执行。"""
     global _started
     if _started:
         return
@@ -289,53 +291,76 @@ def start_scheduler() -> None:
 
 
 def _loop() -> None:
+    # 多实例只让拿到共享租约的一个实例跑清理，避免重复扫库/重复删文件；
+    # 持有者宕机后租约 150 秒过期，其它实例下一个周期自动接管。
+    leader = shared_state.LeaderLease("leader:cloudnetp-cleanup", ttl=150)
     while True:
         try:
-            tick()
+            if leader.try_acquire():
+                # 调度器只负责入队；真正的清理/GC 由 background_jobs worker 执行并记指标
+                tick(enqueue=True)
         except Exception:  # noqa: BLE001 - 后台任务不能把服务带崩
             log.exception("自动清理失败")
         time.sleep(60)
 
 
-def tick() -> None:
-    """到点且当天没跑过就执行一次。拆出来方便测试直接调。"""
+def tick(*, enqueue: bool = False) -> None:
+    """到点且当天没跑过就执行一次。拆出来方便测试直接调。
+
+    ``enqueue=True`` 为定时调度器使用：只把任务写入 background_jobs（同类型已有
+    pending/running 时不重复入队），由任意实例的 worker 原子认领执行；
+    默认 ``enqueue=False`` 保留同步执行语义供手动/回归调用。
+    """
     session = db_failover.current_sessionmaker()()
+    queue = None
+    if enqueue:
+        from . import job_queue
+
+        queue = job_queue
     try:
         # 暂存附件回收和「到点清理」无关：被 ban 账号选了文件却没提交的那几条
         # 也要按 TTL 收掉，否则不动盘的账号能一直占着。每小时最多查一次。
         global _attach_purged_at
         if time.time() - _attach_purged_at >= 3600:
             _attach_purged_at = time.time()
-            try:
-                dropped = attach_svc.purge_expired(session)
-                if dropped:
-                    log.info("回收 %s 个过期申诉附件", dropped)
-            except Exception:  # noqa: BLE001 - 附属任务失败不能挡住正常清理
-                session.rollback()
-                log.exception("回收申诉附件失败")
+            if queue is not None:
+                if queue.enqueue_unique(session, "attach_gc", {}, max_attempts=2, priority=10):
+                    session.commit()
+            else:
+                try:
+                    dropped = attach_svc.purge_expired(session)
+                    if dropped:
+                        log.info("回收 %s 个过期申诉附件", dropped)
+                except Exception:  # noqa: BLE001 - 附属任务失败不能挡住正常清理
+                    session.rollback()
+                    log.exception("回收申诉附件失败")
         # 过期上传会话同样按小时收：启动时那次管不到长期运行的进程
         global _uploads_gc_at
         if time.time() - _uploads_gc_at >= 3600:
             _uploads_gc_at = time.time()
-            from . import upload_reserve as ur
-            from . import upload_service as us
+            if queue is not None:
+                if queue.enqueue_unique(session, "upload_gc", {}, max_attempts=2, priority=10):
+                    session.commit()
+            else:
+                from . import upload_reserve as ur
+                from . import upload_service as us
 
-            try:
-                stale = us.gc_stale_sessions(session)
-                session.commit()
-                if stale:
-                    log.info("回收过期上传会话 %s 个", stale)
-            except Exception:  # noqa: BLE001
-                session.rollback()
-                log.exception("回收上传会话失败")
-            try:
-                # 直传预留：正常结束会主动删，进程崩了/连接断了靠 TTL 兜底
-                dropped = ur.purge_expired(session)
-                if dropped:
-                    log.info("回收过期上传预留 %s 条", dropped)
-            except Exception:  # noqa: BLE001
-                session.rollback()
-                log.exception("回收上传预留失败")
+                try:
+                    stale = us.gc_stale_sessions(session)
+                    session.commit()
+                    if stale:
+                        log.info("回收过期上传会话 %s 个", stale)
+                except Exception:  # noqa: BLE001
+                    session.rollback()
+                    log.exception("回收上传会话失败")
+                try:
+                    # 直传预留：正常结束会主动删，进程崩了/连接断了靠 TTL 兜底
+                    dropped = ur.purge_expired(session)
+                    if dropped:
+                        log.info("回收过期上传预留 %s 条", dropped)
+                except Exception:  # noqa: BLE001
+                    session.rollback()
+                    log.exception("回收上传预留失败")
         cfg = config(session)
         if not cfg["enabled"]:
             return
@@ -343,6 +368,27 @@ def tick() -> None:
         if now.hour != cfg["hour"]:
             return
         if (cfg["lastRun"] or "")[:10] == now.date().isoformat():
+            return
+        if queue is not None:
+            with _lock:
+                job = queue.enqueue_unique(
+                    session,
+                    "cleanup_auto",
+                    {"orphans": cfg["orphans"], "quick": cfg["quick"]},
+                    max_attempts=2,
+                    priority=20,
+                )
+                if job is not None:
+                    # 先记运行占位，避免 worker 还没跑完时调度器下一分钟重复入队；
+                    # worker 里的 cleanup.run 会写回真实完成时间与结果
+                    set_value(
+                        session,
+                        "auto_cleanup_last_run",
+                        datetime.now().isoformat(timespec="seconds"),
+                    )
+                session.commit()
+            if job is not None:
+                log.info("自动清理已入队 #%s（无人引用=%s 快传=%s）", job.id, cfg["orphans"], cfg["quick"])
             return
         with _lock:
             result = run(session)

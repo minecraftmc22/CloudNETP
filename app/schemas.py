@@ -366,6 +366,11 @@ class MoveIn(CamelModel):
     parent_id: int | None = None
 
 
+class CollabInviteIn(CamelModel):
+    username: str = Field(min_length=1, max_length=32)
+    permission: Literal["read", "write"] = "read"
+
+
 # --------------------------------------------------------------------------- #
 # 歌词偏好
 # --------------------------------------------------------------------------- #

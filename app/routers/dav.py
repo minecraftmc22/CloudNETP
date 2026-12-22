@@ -18,7 +18,7 @@ import html
 import mimetypes
 import re
 import time
-from collections import OrderedDict, defaultdict, deque
+from collections import OrderedDict
 from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -29,6 +29,7 @@ from .. import dav_auth as da
 from .. import dav_service as ds
 from .. import node_service as ns
 from .. import quota_service
+from .. import shared_state
 from .. import storage
 from .. import upload_reserve
 from ..config import settings
@@ -41,17 +42,76 @@ from ..user_service import ensure_settings, log_action
 router = APIRouter(tags=["webdav"])
 
 ALLOWED = (
-    "OPTIONS, HEAD, GET, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK"
+    "OPTIONS, HEAD, GET, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK, REPORT"
 )
 METHODS = [m.strip() for m in ALLOWED.split(",")]
 
 _CACHE_TTL = 600
 _CACHE_MAX = 512
+_CACHE_PREFIX = "dav:cred:"
 _cred_cache: OrderedDict[str, tuple[int, int, float]] = OrderedDict()
 
 _FAIL_WINDOW = 300
 _FAIL_LIMIT = 10
-_failures: dict[str, deque[float]] = defaultdict(deque)
+_FAIL_PREFIX = "dav:fail:"
+
+
+def _fail_name(key: str) -> str:
+    return f"{_FAIL_PREFIX}{hashlib.sha256(key.encode('utf-8', 'replace')).hexdigest()[:32]}"
+
+
+class _DavFailuresView:
+    """测试兼容视图：旧代码直接对 _failures 做 pop/clear。"""
+
+    def pop(self, key: str, default=None):
+        shared_state.delete(_fail_name(key))
+        return default
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(_FAIL_PREFIX)
+
+    def __contains__(self, key: str) -> bool:
+        return shared_state.get_json(_fail_name(key)) is not None
+
+    def __len__(self) -> int:
+        return shared_state.count_prefix(_FAIL_PREFIX)
+
+
+_failures = _DavFailuresView()
+
+
+def _failure_stamps(key: str, now: float) -> list[float]:
+    data = shared_state.get_json(_fail_name(key))
+    if not isinstance(data, list):
+        return []
+    out: list[float] = []
+    for raw in data:
+        try:
+            stamp = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if now - stamp <= _FAIL_WINDOW:
+            out.append(stamp)
+    return out
+
+
+def _record_auth_failure(key: str) -> None:
+    now = time.time()
+    name = _fail_name(key)
+    with shared_state.distributed_lock("dav:fail:lock:" + name[-24:], ttl=10, timeout=5):
+        stamps = _failure_stamps(key, now)
+        stamps.append(now)
+        shared_state.set_json(name, stamps[-_FAIL_LIMIT * 2 :], _FAIL_WINDOW)
+
+
+def _clear_auth_failure(key: str) -> None:
+    shared_state.delete(_fail_name(key))
+
+
+def _cred_cache_key(username: str, password: str) -> str:
+    return hashlib.sha256(
+        f"{settings.SECRET_KEY}|dav|{username.lower()}|{password}".encode("utf-8")
+    ).hexdigest()
 
 
 class MultiHeaders:
@@ -124,17 +184,9 @@ def _unauthorized(message: str = "需要登录") -> HTTPException:
 def _guard(username: str, request: Request) -> None:
     key = f"{client_ip(request)}|{username.lower()}"
     now = time.time()
-    # 失败计数按「IP + 用户名」存：WebDAV 客户端会拿错密码反复撞，
-    # 表大了先扫一遍，把窗口外的旧键丢掉
-    if len(_failures) > 2000:
-        for stale, stamps in list(_failures.items()):
-            while stamps and now - stamps[0] > _FAIL_WINDOW:
-                stamps.popleft()
-            if not stamps:
-                _failures.pop(stale, None)
-    queue = _failures[key]
-    while queue and now - queue[0] > _FAIL_WINDOW:
-        queue.popleft()
+    # 失败计数按「IP + 用户名」存：WebDAV 客户端会拿错密码反复撞；
+    # 共享状态按 TTL 过期，多实例下同一 IP/账号的尝试次数合计
+    queue = _failure_stamps(key, now)
     if len(queue) >= _FAIL_LIMIT:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -188,16 +240,16 @@ def _digest_user(request: Request, db: Session, header: str) -> User:
     user = db.scalar(select(User).where(func.lower(User.username) == username))
     # 不存在 / 没初始化 HA1 一律回同一句，避免被用来探测用户名
     if user is None or not user.dav_ha1:
-        _failures[throttle_key].append(time.time())
+        _record_auth_failure(throttle_key)
         raise _unauthorized("用户名或密码错误")
     if user.banned:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "该账号已被封禁")
 
     ok, why = da.verify(header, request.method, _request_uris(request), username, user.dav_ha1)
     if not ok:
-        _failures[throttle_key].append(time.time())
+        _record_auth_failure(throttle_key)
         raise _unauthorized(why or "认证失败")
-    _failures.pop(throttle_key, None)
+    _clear_auth_failure(throttle_key)
     return user
 
 
@@ -214,6 +266,15 @@ def dav_user(request: Request, db: Session = Depends(get_db)) -> User:
     key = _cache_key(username, password)
     now = time.time()
     cached = _cred_cache.get(key)
+    if not cached:
+        saved = shared_state.get_json(f"{_CACHE_PREFIX}{key}")
+        if isinstance(saved, dict):
+            try:
+                cached = (int(saved.get("uid")), int(saved.get("ver")), float(saved.get("exp")))
+            except (TypeError, ValueError):
+                cached = None
+            if cached:
+                _cred_cache[key] = cached
     if cached and cached[2] > now:
         user = db.get(User, cached[0])
         # token_version 变了说明改过密码或被踢过，缓存作废重验
@@ -227,16 +288,25 @@ def dav_user(request: Request, db: Session = Depends(get_db)) -> User:
 
     user = db.scalar(select(User).where(func.lower(User.username) == username.lower()))
     if user is None or not verify_password(password, user.password_hash):
-        _failures[throttle_key].append(time.time())
+        _record_auth_failure(throttle_key)
         raise _unauthorized("用户名或密码错误")
     if user.banned:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "该账号已被封禁")
 
-    _failures.pop(throttle_key, None)
-    _cred_cache[key] = (user.id, user.token_version, now + _CACHE_TTL)
+    _clear_auth_failure(throttle_key)
+    expires = now + _CACHE_TTL
+    _cred_cache[key] = (user.id, user.token_version, expires)
     _cred_cache.move_to_end(key)
     while len(_cred_cache) > _CACHE_MAX:
         _cred_cache.popitem(last=False)
+    try:
+        shared_state.set_json(
+            f"{_CACHE_PREFIX}{key}",
+            {"uid": user.id, "ver": user.token_version, "exp": expires},
+            _CACHE_TTL,
+        )
+    except Exception:
+        pass  # 缓存写失败不影响本次认证
     _seed_ha1(db, user, password)
     return user
 
@@ -313,10 +383,23 @@ async def _propfind(request: Request, db: Session, user: User, segments: list[st
     return _xml(ds.multistatus(entries), 207)
 
 
+def _lock_tokens(request: Request) -> list[str]:
+    """从 If / Lock-Token 头里取出客户端声称持有的锁令牌。
+
+    Windows/macOS 客户端通常写成 ``If: (<opaquelocktoken:...>)``；也兼容
+    直接带多个尖括号列表（``(<a>) (<b>)``）。
+    """
+    text = " ".join(
+        filter(None, [request.headers.get("if") or "", request.headers.get("lock-token") or ""])
+    )
+    return re.findall(r"<([^>]+)>", text)
+
+
 async def _proppatch(request: Request, db: Session, user: User, segments: list[str]) -> Response:
     node = _load(request, db, user, segments)
     if segments and node is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "资源不存在")
+    ds.assert_unlocked(user.id, segments, _lock_tokens(request))
 
     body = (await read_body_limited(request, 1024 * 1024)).decode("utf-8", "replace")
     block = body
@@ -389,6 +472,8 @@ async def _put(request: Request, db: Session, user: User, segments: list[str]) -
     _, existing, _ = ds.resolve(db, user.id, segments)
     if existing is not None and existing.type == "folder":
         raise HTTPException(status.HTTP_405_METHOD_NOT_ALLOWED, "同名资源是文件夹")
+    # 写锁生效：目标或祖先被别的客户端锁定且本次没带匹配 If 令牌 → 423
+    ds.assert_unlocked(user.id, segments, _lock_tokens(request))
 
     old_size = existing.size if existing is not None else 0
     max_size = get_int(db, "max_file_size_bytes") or settings.max_file_size_bytes
@@ -479,6 +564,7 @@ async def _delete(request: Request, db: Session, user: User, segments: list[str]
     node = _load(request, db, user, segments)
     if node is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "资源不存在")
+    ds.assert_unlocked(user.id, segments, _lock_tokens(request))
 
     trash_on = ensure_settings(db, user.id).trash_enabled
     if trash_on:
@@ -498,6 +584,7 @@ async def _mkcol(request: Request, db: Session, user: User, segments: list[str])
     if not segments:
         raise HTTPException(status.HTTP_405_METHOD_NOT_ALLOWED, "根目录已存在")
     name = ds.valid_name(segments[-1])
+    ds.assert_unlocked(user.id, segments, _lock_tokens(request))
     parent, node, _ = ds.resolve(db, user.id, segments)
     if node is not None:
         raise HTTPException(status.HTTP_405_METHOD_NOT_ALLOWED, "同名资源已存在")
@@ -571,6 +658,9 @@ async def _move(request: Request, db: Session, user: User, segments: list[str]) 
     if dest == segments:
         return Response(status_code=204)
 
+    tokens = _lock_tokens(request)
+    ds.assert_unlocked(user.id, segments, tokens)
+    ds.assert_unlocked(user.id, dest, tokens)
     dest_parent_id, target = _prepare_destination(request, db, user, source, segments, dest)
     code = status.HTTP_204_NO_CONTENT if target is not None else status.HTTP_201_CREATED
 
@@ -592,6 +682,8 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
     dest = _destination(request, user, db)
     if dest == segments or [s.lower() for s in dest] == [s.lower() for s in segments]:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "源和目标是同一个资源")
+    # 复制不修改源，但会覆盖/写入目标：目标被锁时同样拒绝
+    ds.assert_unlocked(user.id, dest, _lock_tokens(request))
     # 复制前先按子树大小做配额预检：copy_subtree 只建节点、不再查配额
     user = quota_service.lock_user_for_quota(db, user.id) or user
     if source.type == "folder":
@@ -630,7 +722,16 @@ async def _lock(request: Request, db: Session, user: User, segments: list[str]) 
     await read_body_limited(request, 64 * 1024)  # 可能是空的（锁刷新），读完避免连接挂住
 
     depth = (request.headers.get("depth") or "infinity").strip().lower()
-    token = ds.acquire_lock(user.id, segments)
+    if depth not in ("0", "infinity"):
+        depth = "infinity"
+    tokens = _lock_tokens(request)
+    token_hint = tokens[0] if tokens else ""
+    try:
+        token = ds.acquire_lock(
+            user.id, segments, token_hint=token_hint, depth=depth
+        )
+    except ds.LockedError as exc:
+        raise HTTPException(status.HTTP_423_LOCKED, str(exc)) from None
     href = ds.href_for(_base(request), segments, node is None or node.type == "folder")
     response = _xml(ds.lock_xml(token, href, depth), 200)
     response.headers["Lock-Token"] = f"<{token}>"
@@ -643,6 +744,43 @@ async def _unlock(request: Request, db: Session, user: User, segments: list[str]
     if not ds.release_lock(user.id, segments, token):
         raise HTTPException(status.HTTP_409_CONFLICT, "锁令牌不匹配")
     return Response(status_code=204)
+
+
+async def _report(request: Request, db: Session, user: User, segments: list[str]) -> Response:
+    """RFC 6578 sync-collection：首次完整同步，之后按 sync-token 增量拉变更。"""
+    body = (await read_body_limited(request, 256 * 1024)).decode("utf-8", "replace")
+    if "sync-collection" not in body.lower():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "不支持的 REPORT 类型")
+    node = _load(request, db, user, segments)
+    if segments and node is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "同步目录不存在")
+    if node is not None and node.type != "folder":
+        raise HTTPException(status.HTTP_409_CONFLICT, "只能对目录做 sync-collection")
+
+    match = re.search(
+        r"<(?:[\w.-]+:)?sync-token\b[^>]*>(.*?)</(?:[\w.-]+:)?sync-token>",
+        body,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    token_text = (match.group(1).strip() if match else "")
+    since = None
+    if token_text:
+        # 兼容 XML 实体（理论上 token 只含安全字符，解一下更稳妥）
+        token_text = (
+            token_text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        )
+        since = ds.parse_sync_token(token_text, user.id)
+
+    payload = ds.sync_collection(
+        db,
+        user.id,
+        node,
+        segments,
+        since,
+        ds.quota_of(user),
+        _base(request),
+    )
+    return _xml(payload, 207)
 
 
 # --------------------------------------------------------------------------- #
@@ -684,6 +822,8 @@ async def _dispatch(request: Request, path: str, db: Session) -> Response:
         return await _lock(request, db, user, segments)
     if method == "UNLOCK":
         return await _unlock(request, db, user, segments)
+    if method == "REPORT":
+        return await _report(request, db, user, segments)
     raise HTTPException(status.HTTP_405_METHOD_NOT_ALLOWED, "不支持的方法")
 
 

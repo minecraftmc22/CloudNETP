@@ -150,6 +150,22 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.6.81",
+    title: "多实例共享运行态 / 任务队列优先级 / WebSocket 聊天 / 协作权限与 diff / WebDAV 墓碑同步 / 文件历史版本",
+    items: [
+      "多实例：新增 runtime_state 共享运行态表与 shared_state（单实例默认内存；MySQL 或 SHARED_STATE_BACKEND=db 自动落库），验证码、WebAuthn challenge、登录/找回/提取码/取件码/WebDAV 限流与凭证缓存、AI 冷却、续传票据预算、WebDAV 写锁全部跨实例共享并带 TTL/原子操作；后台清理、自动更新、AI 自动审核、数据库看门狗用数据库租约选主，避免多实例重复执行或互相覆盖",
+      "后台任务：新增 background_jobs 持久化队列（条件 UPDATE 原子认领、租约过期回收、重试退避、完成/失败指标），/api/admin/jobs 与存储页集成；节点+分享+聊天消息超过阈值的账号自助注销改为立即锁定账号/撤销会话并写后台任务异步清理，小账号仍同步删除",
+      "账号与安全：忘记密码新增「发送重置链接到邮箱」流程（/api/auth/forgot/link，60 秒限频，邮件里 #reset?token=... 直接设置新密码，令牌改密后失效）；登录页支持继续用邮箱验证码；WebDAV LOCK 成为真正生效的独占写锁（冲突返回 423，写入/删除/移动/复制/改名必须携带匹配 If 令牌），并实现 REPORT sync-collection（完整同步 + HMAC 令牌绑定的增量同步，含软删除 404 与非法令牌 403）",
+      "性能与规模：修复聊天引用消息发送者、AI 审核申诉人、回收站过期清理等 N+1 查询；文件列表接口支持 limit/offset 并返回 total/hasMore/nextOffset，前端按 100 条分页加载更多；新增群聊/单聊历史消息关键词检索接口与聊天顶栏搜索弹窗（遵守清空聊天记录边界）",
+      "文件历史版本：WebDAV 同名覆盖写前保留旧内容快照（每文件最多 20 个版本），新增历史版本列表/下载/恢复接口与文件右键「历史版本」弹窗，当前内容恢复前也会先留档；blob 引用计数、彻底删除、删号与快传暂存清理同步释放版本引用，孤儿清理识别版本引用",
+      "聊天与协作：新增 /api/chat/ws WebSocket 实时通道（Cookie 握手、按会话订阅、1 秒节拍推送新消息与撤回更新，前端连上后停发 HTTP 消息轮询、断线自动重连并回退原轮询）；新增 folder_collaborators 协作共享文件夹（所有者邀请成员并授 read/write，独立 /api/collab/* 入口校验子树边界，支持浏览、下载/文本预览、上传、新建目录、重命名、删除、移除成员，文件页新增协作入口与成员/浏览弹窗）",
+      "WebDAV 墓碑：新增 dav_tombstones，彻底 purge 子树前记录每个节点路径与类型，sync-collection 增量同步对已被物理删除的文件/目录继续返回 404（同路径若已重建则以现存节点为准）；永久删除不再需要客户端整目录重同步",
+      "后台任务调度：background_jobs 增加 priority（高优先级抢占排队顺序），注册 cleanup_auto / orphan_gc / quick_cleanup / trash_purge / upload_gc / attach_gc 处理器；带租约的自动清理调度器改为只入队不直接跑重活（新增 /api/admin/storage/orphans/async），手动接口仍可同步执行",
+      "协作细化：新增 node_permissions 单文件 read/write 授权（邀请/列表/撤销/下载/文本预览/通知），协作版本列表与 unified diff（文本、300KB/5000 行截断保护），以及 60 秒 TTL 实时协作编辑锁（同一用户续租、他人 423、持锁者或所有者释放，重命名/删除会检查锁）；文件右键新增「协作权限…」、版本弹窗新增「与当前对比」、协作弹窗展示共享给我的单文件",
+      "测试与运维：新增统一回归入口 scripts/run_regression.py（分组/超时/汇总/JSON 报告）、requirements-dev.txt、Dependabot 与每周 pip-audit/PR 依赖审查工作流；新增 features_081_smoke.py（99 项）与 ws_chat_smoke.py（7 项）覆盖共享状态、任务队列优先级与清理/GC 入队、异步删号、重置链接、WebDAV 锁/同步/墓碑、分页与检索、文件历史版本、协作共享/单文件权限/diff/锁与 WebSocket",
+    ],
+  },
+  {
     version: "0.6.80",
     title: "安全审计续修：快传暂存隔离 / 分享计次 / 上传配额 / 前端竞态",
     items: [

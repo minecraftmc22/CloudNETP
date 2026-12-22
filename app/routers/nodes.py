@@ -17,7 +17,7 @@ from .. import lyrics_service
 from ..config import settings
 from ..db import get_db
 from ..deps import get_current_user
-from ..models import AudioPref, Node, User
+from ..models import AudioPref, Node, NodeVersion, User
 from ..schemas import FolderIn, LyricsPrefIn, MoveIn, RenameIn
 from ..security import check_origin, normalize_name
 from ..settings_store import get_int
@@ -48,21 +48,126 @@ def list_nodes(
     parentId: int | None = Query(default=None, alias="parentId"),
     sort: str = Query(default="name", pattern="^(name|size|updated|created)$"),
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
 ) -> dict:
     if parentId is not None:
         ns.require_parent(db, user.id, parentId)
-    items = ns.list_children(db, user.id, parentId, sort, order, is_admin=user.role == 1)
+    total = ns.count_children(db, user.id, parentId)
+    items = ns.list_children(
+        db,
+        user.id,
+        parentId,
+        sort,
+        order,
+        is_admin=user.role == 1,
+        limit=limit,
+        offset=offset,
+    )
+    next_offset = offset + len(items)
+    has_more = next_offset < total
     return {
         "parentId": parentId,
         "breadcrumb": ns.breadcrumb(db, user.id, parentId),
         "items": items,
-        "total": len(items),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "hasMore": has_more,
+        "nextOffset": next_offset if has_more else None,
     }
 
 
 @router.get("/nodes/{node_id}")
 def node_detail(node_id: int, db: DbSession, user: CurrentUser) -> dict:
     node = ns.get_node(db, user.id, node_id, allow_deleted=True)
+    return {"node": ns.node_payload(node, is_admin=user.role == 1)}
+
+
+# --------------------------------------------------------------------------- #
+# 文件历史版本
+# --------------------------------------------------------------------------- #
+def _version_payload(v: NodeVersion) -> dict:
+    return {
+        "id": v.id,
+        "nodeId": v.node_id,
+        "name": v.name,
+        "size": int(v.size or 0),
+        "mime": v.mime,
+        "createdAt": v.created_at.isoformat() + "Z" if v.created_at else None,
+    }
+
+
+@router.get("/nodes/{node_id}/versions")
+def list_versions(node_id: int, db: DbSession, user: CurrentUser) -> dict:
+    node = ns.get_node(db, user.id, node_id)
+    if node.type != "file":
+        return {"items": [], "total": 0}
+    rows = db.scalars(
+        select(NodeVersion)
+        .where(NodeVersion.node_id == node.id, NodeVersion.user_id == user.id)
+        .order_by(NodeVersion.id.desc())
+    ).all()
+    return {"items": [_version_payload(v) for v in rows], "total": len(rows)}
+
+
+@router.get("/nodes/{node_id}/versions/diff")
+def diff_versions(
+    node_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    from_version: str = Query(default="current", alias="from"),
+    to_version: str = Query(default="current", alias="to"),
+) -> dict:
+    """两个历史版本（或历史版本 ↔ 当前）的文本 unified diff。"""
+    node = ns.get_node(db, user.id, node_id)
+    if node.type != "file":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "只有文件支持版本 diff")
+    return ns.version_diff(db, node, from_version, to_version)
+
+
+@router.get("/nodes/{node_id}/versions/{version_id}/download")
+def download_version(
+    node_id: int, version_id: int, request: Request, db: DbSession, user: CurrentUser
+):
+    node = ns.get_node(db, user.id, node_id)
+    version = db.get(NodeVersion, version_id)
+    if not version or version.node_id != node.id or version.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "历史版本不存在")
+    path = storage.blob_path(version.sha256)
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "历史版本内容缺失")
+    return storage.file_response(
+        path, version.name or node.name, version.mime or node.mime, request
+    )
+
+
+@router.post("/nodes/{node_id}/versions/{version_id}/restore")
+def restore_version(
+    node_id: int,
+    version_id: int,
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+) -> dict:
+    """把文件内容恢复到某个历史版本；当前内容会先保留成新的历史版本。"""
+    check_origin(request)
+    node = ns.get_node(db, user.id, node_id, writable=True)
+    if node.type != "file":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "只有文件支持历史版本恢复")
+    version = db.get(NodeVersion, version_id)
+    if not version or version.node_id != node.id or version.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "历史版本不存在")
+    ns.restore_version(db, user, node, version)
+    log_action(
+        db,
+        "node_version_restore",
+        user.id,
+        {"nodeId": node.id, "versionId": version.id, "name": node.name},
+        request,
+    )
+    db.commit()
+    db.refresh(node)
     return {"node": ns.node_payload(node, is_admin=user.role == 1)}
 
 

@@ -53,6 +53,10 @@ _SYNC_TABLES = (
     "login_sessions",
     "blobs",
     "nodes",
+    "node_versions",
+    "dav_tombstones",
+    "folder_collaborators",
+    "node_permissions",
     "audio_prefs",
     "upload_sessions",
     "upload_chunks",
@@ -80,6 +84,10 @@ _SYNC_TABLES = (
     "chat_reports",
     "ai_audits",
     "notices",
+    # 共享运行态表没有外键，放最后；镜像它可让切到次库后租约/锁/验证码仍可读
+    "runtime_state",
+    # 持久化后台任务队列（异步删号等），无外键依赖
+    "background_jobs",
 )
 
 _lock = threading.Lock()
@@ -864,12 +872,20 @@ def _tick() -> None:
 
 
 def _watchdog_loop() -> None:  # pragma: no cover - 线程主循环
+    from . import shared_state
+
+    # 多实例下只有一个实例负责探活/镜像/回迁，避免各实例同时切库或互相覆盖；
+    # 主库健康时租约写在主库 runtime_state 表，leader 宕机后自动过期接管。
+    leader = shared_state.LeaderLease("leader:db-failover", ttl=120)
     while True:
         time.sleep(max(5, settings.DB_PROBE_INTERVAL))
         if settings.DB_PROBE_INTERVAL <= 0:
             # 运行中把间隔改成 0（刷新配置）：线程留着空转，改回正数就自动恢复工作
             continue
         try:
+            leader.ttl = max(30.0, float(settings.DB_PROBE_INTERVAL) * 3.0)
+            if not leader.try_acquire():
+                continue
             _tick()
         except Exception:
             log.exception("数据库看门狗异常")

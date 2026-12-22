@@ -138,6 +138,10 @@ def init_db() -> None:
 
 # 已上线表后续新增的列：{表名: {列名: DDL}}。create_all 不会给老表补列，这里兜底。
 _COLUMN_PATCHES: dict[str, dict[str, str]] = {
+    "background_jobs": {
+        # 0.6.81 队列优先级：老库 create_all 不补列，默认普通优先级 0
+        "priority": "INTEGER NOT NULL DEFAULT 0",
+    },
     "user_settings": {
         "trash_enabled": "BOOLEAN NOT NULL DEFAULT 1",
         # 用户自己的 WebDAV 开关：老库补列后默认开启，不影响现有用户

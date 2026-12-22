@@ -218,6 +218,7 @@ const template = () => H`
           </span>
         </label>
         <button class="link-btn" type="button" data-fresend hidden>重新发送</button>
+        <button class="link-btn" type="button" data-flink hidden>发送重置链接到邮箱</button>
 
         <label class="field" data-f-fnew hidden>
           <span class="field__label">新密码</span>
@@ -463,6 +464,7 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   const forgotEmailField = el("[data-f-femail]");
   const forgotCodeField = el("[data-f-fcode]");
   const forgotResend = el("[data-fresend]");
+  const forgotLinkBtn = el("[data-flink]");
   const forgotNewField = el("[data-f-fnew]");
   const forgotStrength = el("[data-fstrength]");
   const forgotConfirmField = el("[data-f-fconfirm]");
@@ -1231,6 +1233,7 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     const showCode = step === 2 && forgotCodeSent;
     forgotCodeField.hidden = !showCode;
     forgotResend.hidden = !showCode;
+    forgotLinkBtn.hidden = step !== 2;
     const labels = ["下一步", "验证并继续", "重置密码"];
     forgotSubmit.querySelector("span").textContent = labels[step - 1];
   }
@@ -1242,7 +1245,7 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     forgotForm.hidden = false;
     links.hidden = true;
     titleEl.textContent = t("找回密码");
-    subEl.textContent = t("两种方式：用户名 + 绑定邮箱，或邮箱链接（未开通）");
+    subEl.textContent = t("两种方式：邮箱验证码，或邮件重置链接");
     fmsg.textContent = "";
     fmsg.classList.remove("is-ok");
     forgotHelp.hidden = true;
@@ -1257,6 +1260,30 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     paintStrength(forgotStrength, "");
     setForgotStep(1);
     forgotForm.querySelector('[name="faccount"]').focus();
+  }
+
+  function openResetLink(token) {
+    // 邮件里的重置链接：#reset?token=... → 直接进入「设置新密码」步骤
+    form.hidden = true;
+    el("[data-segmented]").hidden = true;
+    el("[data-links]").hidden = true;
+    forgotForm.hidden = false;
+    links.hidden = true;
+    titleEl.textContent = t("重置密码");
+    subEl.textContent = t("通过邮件链接重置密码");
+    fmsg.textContent = "";
+    fmsg.classList.remove("is-ok");
+    forgotHelp.hidden = true;
+    forgotCodeSent = false;
+    stopResend();
+    resetToken = token;
+    ["femail", "fcode", "fnew", "fconfirm"].forEach((name) => {
+      const input = forgotForm.querySelector(`[name="${name}"]`);
+      if (input) input.value = "";
+    });
+    paintStrength(forgotStrength, "");
+    setForgotStep(3);
+    forgotForm.querySelector('[name="fnew"]').focus();
   }
 
   function backToLogin() {
@@ -1278,6 +1305,39 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
 
   el('[data-act="forgot"]').addEventListener("click", openForgot);
   el('[data-act="back-login"]').addEventListener("click", backToLogin);
+  forgotLinkBtn.addEventListener("click", async () => {
+    const email = forgotForm.querySelector('[name="femail"]').value.trim();
+    if (!email) {
+      showError("请输入绑定的邮箱", fmsg);
+      return;
+    }
+    if (forgotLinkBtn.disabled) return;
+    forgotLinkBtn.disabled = true;
+    try {
+      const data = await api.post("/api/auth/forgot/link", {
+        account: forgotAccount,
+        email,
+      });
+      showOk(
+        t("重置链接已发送到 {email}，请查收（15 分钟内有效）", {
+          email: data.maskedEmail || email,
+        }),
+        fmsg
+      );
+      forgotHelpBox("没收到邮件的话注意看一下垃圾箱；链接点开后可以直接设置新密码。");
+    } catch (err) {
+      showError(err instanceof ApiError ? err.message : "发送失败，请稍后再试", fmsg);
+    } finally {
+      forgotLinkBtn.disabled = false;
+    }
+  });
+
+  // 邮件里的 #reset?token=... 链接：直接进入设置新密码
+  const resetHash = location.hash.startsWith("#reset") ? location.hash : "";
+  if (resetHash.includes("?")) {
+    const token = new URLSearchParams(resetHash.split("?")[1] || "").get("token") || "";
+    if (token) openResetLink(token);
+  }
 
   function forgotHelpBox(text) {
     forgotHelp.hidden = false;
@@ -1374,6 +1434,9 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         if (newPassword !== confirmNew) throw new ApiError("两次输入的新密码不一致", 0);
         const data = await api.post("/api/auth/reset", { token: resetToken, password: newPassword });
         backToLogin();
+        if (location.hash.startsWith("#reset")) {
+          history.replaceState(null, "", location.pathname + location.search);
+        }
         showOk(t("@{name} 的密码已重置，请用新密码登录。", { name: data.username }));
         accountInput.value = data.username;
       }

@@ -1022,11 +1022,14 @@ def list_messages(
         # 我已经「清空聊天记录」：引用清空点之前消息的 quoted 原消息不能再把原文带回来
         if member.cleared_id:
             quotes = {qid: q for qid, q in quotes.items() if qid > member.cleared_id}
-        for q in quotes.values():
-            if q.sender_id and q.sender_id not in senders:
-                sender = db.get(User, q.sender_id)
-                if sender:
-                    senders[q.sender_id] = sender
+        # 批量补引用消息的发送者，避免多条引用来自不同发送者时循环里逐条 db.get
+        extra_senders = {
+            q.sender_id
+            for q in quotes.values()
+            if q.sender_id and q.sender_id not in senders
+        }
+        if extra_senders:
+            senders.update(_users(db, extra_senders))
     # 撤回增量：只挂在轮询路径上（after_id），全量历史加载不需要
     since = parse_since(recalled_since)
     updated = (
@@ -1039,6 +1042,98 @@ def list_messages(
         "hasMore": len(rows) == limit and not after_id,
         "updated": updated,
     }
+
+
+def search_messages(
+    db: Session,
+    me: User,
+    conversation_id: int,
+    keyword: str,
+    *,
+    limit: int = HISTORY_LIMIT,
+    before_id: int | None = None,
+) -> dict[str, Any]:
+    """群/单聊历史消息检索：按关键词匹配正文，倒序分页。
+
+    结果遵守成员权限、「删除聊天」隐藏与「清空聊天记录」边界（cleared_id 之前不可见）；
+    多个关键词按空格拆开，全部命中才算匹配（与文件搜索口径一致）。
+    """
+    conv, member = require_member(db, conversation_id, me)
+    text = (keyword or "").strip()
+    if not text:
+        return {"items": [], "hasMore": False, "query": "", "nextBefore": None}
+    limit = max(1, min(HISTORY_MAX, int(limit)))
+    stmt = select(ChatMessage).where(
+        ChatMessage.conversation_id == conv.id,
+        ChatMessage.kind.in_(("text", "system")),
+        ChatMessage.recalled_at.is_(None),
+    )
+    if member.cleared_id:
+        stmt = stmt.where(ChatMessage.id > member.cleared_id)
+    for word in [w for w in re.split(r"\s+", text) if w][:6]:
+        stmt = stmt.where(
+            func.lower(ChatMessage.body).contains(word.lower(), autoescape=True)
+        )
+    if before_id:
+        stmt = stmt.where(ChatMessage.id < int(before_id))
+    rows = list(db.scalars(stmt.order_by(ChatMessage.id.desc()).limit(limit + 1)).all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    rows.reverse()
+    senders = _users(db, [m.sender_id for m in rows if m.sender_id])
+    window = recall_minutes(db) * 60 or None
+    return {
+        "items": [message_payload(db, m, senders, window) for m in rows],
+        "hasMore": has_more,
+        "query": text,
+        "nextBefore": rows[0].id if rows and has_more else None,
+    }
+
+
+def ws_sync(
+    db: Session,
+    me: User,
+    conversation_id: int,
+    after_id: int,
+    recalled_since: str | None = None,
+) -> dict[str, Any]:
+    """WebSocket 增量同步：返回 after_id 之后的新消息 + 撤回/引用更新。
+
+    语义与 list_messages(after=...) 一致，但用 id > floor 的升序查询（after_id=0
+    时不带历史），供 /api/chat/ws 以 1 秒节拍推给当前会话。
+    """
+    conv, member = require_member(db, conversation_id, me)
+    floor = max(int(after_id or 0), int(member.cleared_id or 0), 0)
+    stmt = (
+        select(ChatMessage)
+        .where(ChatMessage.conversation_id == conv.id, ChatMessage.id > floor)
+        .order_by(ChatMessage.id.asc())
+        .limit(100)
+    )
+    rows = list(db.scalars(stmt).all())
+    senders = _users(db, [m.sender_id for m in rows if m.sender_id])
+    reply_ids = {m.reply_to for m in rows if m.reply_to}
+    quotes: dict[int, ChatMessage] = {}
+    if reply_ids:
+        quotes = {
+            q.id: q
+            for q in db.scalars(select(ChatMessage).where(ChatMessage.id.in_(reply_ids))).all()
+        }
+        if member.cleared_id:
+            quotes = {qid: q for qid, q in quotes.items() if qid > member.cleared_id}
+        extra = {q.sender_id for q in quotes.values() if q.sender_id and q.sender_id not in senders}
+        if extra:
+            senders.update(_users(db, extra))
+    window = recall_minutes(db) * 60 or None
+    since = parse_since(recalled_since)
+    updated = (
+        changed_payloads(db, conv, member, max(floor, 1), since, window)
+        if since is not None
+        else []
+    )
+    items = [message_payload(db, m, senders, window, quotes) for m in rows]
+    latest = max([floor, *[m.id for m in rows]]) if rows else floor
+    return {"items": items, "updated": updated, "latestId": latest}
 
 
 def sent_payload(db: Session, msg: ChatMessage) -> dict[str, Any]:

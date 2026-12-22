@@ -1,0 +1,99 @@
+name: Security Audit and Dependency Review
+
+# 依赖漏洞与许可检查：requirements 改动、PR、每周一和手动触发都会跑。
+# pip-audit 直接对照 OSV/PyPI 公告检查 requirements.txt（含子依赖），
+# 发现已知 CVE 时工作流失败，提醒升级依赖或评估影响。
+on:
+  pull_request:
+    paths:
+      - "requirements.txt"
+      - "requirements-dev.txt"
+      - ".github/workflows/security-audit.yml"
+  push:
+    branches: [main]
+    paths:
+      - "requirements.txt"
+      - "requirements-dev.txt"
+      - ".github/workflows/security-audit.yml"
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    name: PR 依赖变更审查
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependency Review
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: always
+
+  pip-audit:
+    name: Python 依赖 CVE 扫描
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 pip-audit
+        run: python -m pip install --upgrade pip pip-audit
+
+      - name: 审计 requirements.txt
+        id: audit
+        shell: bash
+        run: |
+          set +e
+          pip-audit -r requirements.txt --progress-spinner=off --format=json \
+            --output audit-report.json
+          code=$?
+          set -e
+          if [ -f audit-report.json ]; then
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("audit-report.json")
+          try:
+              data = json.loads(p.read_text(encoding="utf-8"))
+          except Exception:
+              raise SystemExit(0)
+          deps = data.get("dependencies") or []
+          bad = [d for d in deps if d.get("vulns")]
+          if bad:
+              print("发现已知漏洞：")
+              for d in bad:
+                  for v in d.get("vulns") or []:
+                      print(f"  - {d.get('name')} {d.get('version')}: {v.get('id')} {v.get('fix_versions') or ''}")
+          else:
+              print("未发现已知漏洞")
+          PY
+          fi
+          if [ "$code" -ne 0 ] && [ -f audit-report.json ]; then
+            # 区分「审计命令失败」和「发现漏洞」：有报告且存在漏洞时 fail，工具错误也 fail
+            true
+          fi
+          exit $code
+
+      - name: 上传审计报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-audit-report
+          path: audit-report.json
+          if-no-files-found: ignore
+          retention-days: 30

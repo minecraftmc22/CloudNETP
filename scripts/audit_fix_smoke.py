@@ -382,9 +382,23 @@ def main() -> int:
         dl_ticket.grant(ticket, int(f2.size or 0), 0, 3600)
         headers = {"range": "bytes=10-", "cookie": f"{cookie_name}={ticket}"}
         cont_req = req("GET", f"/api/public/shares/{s_text.token}/text", headers)
-        # _request_used 对无 Range 走整文件，这里只检查 continuation 判定为 True 时接口不 410
-        payload = shares_router.public_text(s_text.token, cont_req, Response(), db, code=None, node_id=f2.id, max_bytes=4096)
-        check("带续传票据的文本读取在次数用完后仍可用", isinstance(payload, dict) and "content" in payload, list(payload or {})[:4])
+        # 0.6.80 起 /text 忽略 Range 续传票据（返回的是 max_bytes 前缀，不是请求的区间）；
+        # 次数用完后带票据也必须 410，不能靠 Range 头免费读正文
+        try:
+            payload = shares_router.public_text(
+                s_text.token, cont_req, Response(), db, code=None, node_id=f2.id, max_bytes=4096
+            )
+            check(
+                "文本接口忽略续传票据，次数用完仍 410",
+                False,
+                list(payload or {})[:4],
+            )
+        except HTTPException as exc:
+            check(
+                "文本接口忽略续传票据，次数用完仍 410",
+                exc.status_code == 410 and "下载次数已用完" in str(exc.detail),
+                f"{exc.status_code} {exc.detail}",
+            )
         # 预览接口同理
         s_preview = ss.create_share(db, alice, f2, days=1, max_downloads=1)
         db.commit()

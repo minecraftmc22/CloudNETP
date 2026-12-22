@@ -114,6 +114,7 @@ async def _send_too_large(send) -> None:
 _ADMIN_BLOCK_PREFIXES = (
     "/api/ai",
     "/api/chat",
+    "/api/collab",
     "/api/friends",
     "/api/nodes",
     "/api/search",
@@ -246,6 +247,10 @@ async def lifespan(app: FastAPI):
     from . import cleanup_service
 
     cleanup_service.start_scheduler()
+    # 持久化后台任务 worker：异步删号/重清理；多实例靠条件 UPDATE 原子抢任务
+    from . import job_queue
+
+    job_queue.start_worker()
     # 自动更新看门狗：默认关闭；管理员可在后台自定义间隔或每天固定时刻
     from . import update_service
 
@@ -529,6 +534,8 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     from .routers import auth as auth_router  # noqa: E402
     from .routers import ban as ban_router  # noqa: E402
     from .routers import chat as chat_router  # noqa: E402
+    from .routers import chat_ws as chat_ws_router  # noqa: E402
+    from .routers import collab as collab_router  # noqa: E402
     from .routers import dav as dav_router  # noqa: E402
     from .routers import feedback as feedback_router  # noqa: E402
     from .routers import social as social_router  # noqa: E402
@@ -559,6 +566,8 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     app.include_router(feedback_router.router)
     app.include_router(social_router.router)
     app.include_router(chat_router.router)
+    app.include_router(chat_ws_router.router)
+    app.include_router(collab_router.router)
     app.include_router(profile_router.router)
     app.include_router(update_router.router)
     app.include_router(ai_router.router)

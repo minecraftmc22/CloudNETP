@@ -522,3 +522,109 @@ CREATE TABLE IF NOT EXISTS ai_audits (
   UNIQUE KEY uq_ai_audit_target (target_type, target_id),
   KEY idx_ai_audit_type (target_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- 跨实例共享短时运行态（验证码 / challenge / 限流 / 锁 / 租约 / 票据预算）
+-- 无外键；expires_at=0 表示不过期，过期行由各写入路径顺手清理
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS runtime_state (
+  name         VARCHAR(191) NOT NULL,
+  value        MEDIUMTEXT   NOT NULL,
+  num          INT          NOT NULL DEFAULT 0,
+  expires_at   DOUBLE       NOT NULL DEFAULT 0,
+  PRIMARY KEY (name),
+  KEY idx_runtime_state_exp (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- 持久化后台任务（多实例原子认领 + 租约 + 重试 + 指标）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS background_jobs (
+  id            BIGINT       NOT NULL AUTO_INCREMENT,
+  kind          VARCHAR(32)  NOT NULL,
+  payload       MEDIUMTEXT   NOT NULL,
+  status        VARCHAR(12)  NOT NULL DEFAULT 'pending',
+  priority      INT          NOT NULL DEFAULT 0,
+  attempts      INT          NOT NULL DEFAULT 0,
+  max_attempts  INT          NOT NULL DEFAULT 3,
+  run_after     DATETIME     NOT NULL,
+  lease_owner   VARCHAR(80)  NOT NULL DEFAULT '',
+  lease_until   DATETIME     NULL,
+  result        MEDIUMTEXT   NULL,
+  last_error    VARCHAR(500) NOT NULL DEFAULT '',
+  created_at    DATETIME     NOT NULL,
+  updated_at    DATETIME     NOT NULL,
+  finished_at   DATETIME     NULL,
+  PRIMARY KEY (id),
+  KEY idx_job_kind (kind),
+  KEY idx_job_status (status),
+  KEY idx_job_priority (priority),
+  KEY idx_job_claim (status, priority, run_after, id),
+  KEY idx_job_kind_status (kind, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- 文件历史版本（WebDAV 覆盖写等保留旧内容；节点删除时级联）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS node_versions (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  node_id     BIGINT       NOT NULL,
+  user_id     BIGINT       NOT NULL,
+  sha256      VARCHAR(64)  NOT NULL,
+  size        BIGINT       NOT NULL DEFAULT 0,
+  mime        VARCHAR(127) NULL,
+  name        VARCHAR(255) NOT NULL DEFAULT '',
+  created_at  DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_node_version_node (node_id, id),
+  KEY idx_node_version_sha (sha256),
+  KEY idx_node_version_user (user_id),
+  CONSTRAINT fk_node_version_node FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- WebDAV sync-collection 永久删除墓碑
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS dav_tombstones (
+  id          BIGINT        NOT NULL AUTO_INCREMENT,
+  user_id     BIGINT        NOT NULL,
+  path        VARCHAR(1024) NOT NULL DEFAULT '',
+  is_dir      TINYINT(1)    NOT NULL DEFAULT 0,
+  deleted_at  DATETIME      NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_dav_tombstone_user (user_id, deleted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- 协作共享文件夹成员（folder_id 属于 owner，按 read / write 授权）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS folder_collaborators (
+  id          BIGINT     NOT NULL AUTO_INCREMENT,
+  folder_id   BIGINT     NOT NULL,
+  owner_id    BIGINT     NOT NULL,
+  user_id     BIGINT     NOT NULL,
+  permission  VARCHAR(8) NOT NULL DEFAULT 'read',
+  created_at  DATETIME   NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_folder_collab (folder_id, user_id),
+  KEY idx_fc_folder (folder_id),
+  KEY idx_fc_user (user_id, folder_id),
+  CONSTRAINT fk_fc_folder FOREIGN KEY (folder_id) REFERENCES nodes (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- 单文件粒度协作授权
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS node_permissions (
+  id          BIGINT     NOT NULL AUTO_INCREMENT,
+  node_id     BIGINT     NOT NULL,
+  owner_id    BIGINT     NOT NULL,
+  user_id     BIGINT     NOT NULL,
+  permission  VARCHAR(8) NOT NULL DEFAULT 'read',
+  created_at  DATETIME   NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_node_permission (node_id, user_id),
+  KEY idx_node_permission_node (node_id),
+  KEY idx_node_permission_user (user_id, node_id),
+  CONSTRAINT fk_np_node FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

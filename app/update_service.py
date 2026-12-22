@@ -22,6 +22,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import shared_state
 from .config import BASE_DIR, settings
 
 log = logging.getLogger("uvicorn.error").getChild("cloudnetp.update")
@@ -450,9 +451,12 @@ def _auto_once(last_run: float) -> float:
 def _auto_loop() -> None:
     time.sleep(300)  # 启动后先稳 5 分钟，避免开机就折腾
     last_run = 0.0
+    # 多实例只让 leader 执行自动更新/重启，避免各实例轮流 pull、重启打群架
+    leader = shared_state.LeaderLease("leader:auto-update", ttl=600)
     while True:
         try:
-            last_run = _auto_once(last_run)
+            if leader.try_acquire():
+                last_run = _auto_once(last_run)
         except Exception:  # noqa: BLE001 - 后台任务不能把服务带崩
             pass
         time.sleep(60)
@@ -469,6 +473,9 @@ def start_startup_check() -> None:
         try:
             from . import db_failover, settings_store
 
+            leader = shared_state.LeaderLease("leader:startup-update-check", ttl=120)
+            if not leader.try_acquire():
+                return
             db = db_failover.current_sessionmaker()()
             try:
                 enabled = settings_store.get_flag(db, "startup_update_check")

@@ -24,6 +24,7 @@ from .. import cleanup_service as cs
 from .. import dav_auth as da
 from .. import db_failover
 from .. import email_code
+from .. import job_queue
 from .. import lyrics_config
 from .. import lyrics_service
 from .. import mail_config
@@ -1326,11 +1327,48 @@ def blob_gc(payload: AdminGcIn, request: Request, db: DbSession, me: AdminUser) 
 # --------------------------------------------------------------------------- #
 @router.get("/storage")
 def storage_state(db: DbSession, _: AdminUser) -> dict:
-    """存储页一次取齐：物理占用、快传占用、无人引用规模、自动清理配置。"""
+    """存储页一次取齐：物理占用、快传占用、无人引用规模、自动清理配置、后台任务指标。"""
     return {
         "storage": cs.storage_snapshot(db),
         "quick": qs.overview(db),
         "cleanup": cs.config(db),
+        "jobs": job_queue.metrics(db),
+    }
+
+
+@router.get("/jobs")
+def jobs_overview(db: DbSession, _: AdminUser, limit: int = Query(50, ge=1, le=200)) -> dict:
+    """后台任务队列指标与最近任务（异步删号等）。"""
+    return {"metrics": job_queue.metrics(db), "jobs": job_queue.list_jobs(db, limit)}
+
+
+@router.post("/jobs/{job_id}/retry")
+def job_retry(job_id: int, request: Request, db: DbSession, me: AdminUser) -> dict:
+    """把失败/已完成的任务重新放回队列（管理员手动重试）。"""
+    from ..models import BackgroundJob
+
+    check_origin(request)
+    job = db.get(BackgroundJob, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "任务不存在")
+    if job.status not in ("failed", "done"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "只有已结束的任务可以重试")
+    now = utcnow()
+    job.status = "pending"
+    job.attempts = 0
+    job.run_after = now
+    job.lease_owner = ""
+    job.lease_until = None
+    job.last_error = ""
+    job.finished_at = None
+    job.updated_at = now
+    log_action(db, "admin_job_retry", me.id, {"jobId": job.id, "kind": job.kind}, request)
+    db.commit()
+    return {
+        "ok": True,
+        "job": next(
+            (item for item in job_queue.list_jobs(db, 200) if item["id"] == job_id), None
+        ),
     }
 
 
@@ -1345,6 +1383,25 @@ def orphan_gc(
         log_action(db, "admin_orphan_gc", me.id, result, request)
         db.commit()
     return {"result": result, "storage": cs.storage_snapshot(db)}
+
+
+@router.post("/storage/orphans/async")
+def orphan_gc_async(request: Request, db: DbSession, me: AdminUser) -> dict:
+    """把孤儿文件清理写入后台任务队列（高优先级，可由 worker 异步执行）。"""
+    check_origin(request)
+    job = job_queue.enqueue_unique(
+        db,
+        "orphan_gc",
+        {"keep_hours": cs.AUTO_KEEP_HOURS},
+        max_attempts=1,
+        priority=30,
+    )
+    if job is None:
+        active = job_queue.active_job(db, "orphan_gc")
+        return {"queued": False, "jobId": active.id if active else None}
+    log_action(db, "admin_orphan_gc", me.id, {"jobId": job.id, "queued": True}, request)
+    db.commit()
+    return {"queued": True, "jobId": job.id}
 
 
 @router.put("/storage/cleanup")

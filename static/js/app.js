@@ -824,6 +824,10 @@ function route() {
     showAppeal(null, storedBanTicket());
     return;
   }
+  if (location.hash.startsWith("#reset")) {
+    showAuth();
+    return;
+  }
   const { user } = store.get();
   if (!user) return;
   // 从申诉页手动把地址改回应用内路由时，外壳还是隐藏状态，这里恢复回来

@@ -1,84 +1,66 @@
-"""WebAuthn 的 challenge 缓存（进程内存，一次一用）。
+"""WebAuthn 的 challenge 缓存（一次一用）。
 
-为什么放内存：challenge 只活几十秒、且必须「取一次就失效」，落库既没必要也会
-每注册一个通行密钥就写一行垃圾。和 `email_code` 一样按「单实例部署」设计：
-多 worker 下 A 进程发 challenge、B 进程验会失败。
+单实例默认仍走进程内存（由 shared_state 统一管理）；多实例或
+SHARED_STATE_BACKEND=db 时落 runtime_state 表，A 实例发 challenge、B 实例验签
+也能取到同一份；pop 是原子取出并删除，并发重放只有一个请求能拿到值。
 
 注册（reg）与登录断言（auth）用不同命名空间，互相顶不掉。
 """
 
 from __future__ import annotations
 
+import base64
 import secrets
-import threading
-import time
-from dataclasses import dataclass
+
+from . import shared_state
 
 CHALLENGE_TTL = 300
-MAX_ENTRIES = 1000
-
-_lock = threading.Lock()
+_PREFIX = "chal:"
 
 
-@dataclass
-class _Challenge:
-    value: bytes
-    expires_at: float
+def _name(kind: str, user_id: int | None, nonce: str) -> str:
+    who = "key" if user_id is None else str(int(user_id))
+    return f"{_PREFIX}{kind}|{who}|{(nonce or '').strip()}"
 
 
-_items: dict[str, _Challenge] = {}
+def _enc(challenge: bytes) -> str:
+    return base64.b64encode(challenge or b"").decode("ascii")
 
 
-def _purge(now: float) -> None:
-    for key, item in list(_items.items()):
-        if item.expires_at <= now:
-            _items.pop(key, None)
-    if len(_items) > MAX_ENTRIES:
-        ordered = sorted(_items.items(), key=lambda kv: kv[1].expires_at)
-        for key, _ in ordered[: len(_items) - MAX_ENTRIES]:
-            _items.pop(key, None)
+def _dec(raw: object) -> bytes | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return base64.b64decode(str(raw.get("v") or ""), validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 def put(kind: str, user_id: int, challenge: bytes) -> str:
     """存下 challenge，返回给前端的 nonce（放进 options 响应里带回）。"""
     nonce = secrets.token_urlsafe(12)
-    now = time.time()
-    with _lock:
-        _purge(now)
-        _items[f"{kind}|{user_id}|{nonce}"] = _Challenge(challenge, now + CHALLENGE_TTL)
+    shared_state.set_json(_name(kind, user_id, nonce), {"v": _enc(challenge)}, CHALLENGE_TTL)
     return nonce
 
 
 def pop(kind: str, user_id: int, nonce: str) -> bytes | None:
     """取出并销毁。取不到（过期/伪造/已用）返回 None。"""
-    key = f"{kind}|{user_id}|{(nonce or '').strip()}"
-    with _lock:
-        item = _items.pop(key, None)
-    if item is None:
-        return None
-    return item.value if item.expires_at > time.time() else None
+    raw = shared_state.pop_json(_name(kind, user_id, nonce))
+    return _dec(raw)
 
 
 def put_key(kind: str, challenge: bytes) -> str:
     """不绑定用户的 challenge：免密通行密钥登录时，断言前还不知道是谁。"""
     nonce = secrets.token_urlsafe(12)
-    now = time.time()
-    with _lock:
-        _purge(now)
-        _items[f"{kind}|key|{nonce}"] = _Challenge(challenge, now + CHALLENGE_TTL)
+    shared_state.set_json(_name(kind, None, nonce), {"v": _enc(challenge)}, CHALLENGE_TTL)
     return nonce
 
 
 def pop_key(kind: str, nonce: str) -> bytes | None:
-    key = f"{kind}|key|{(nonce or '').strip()}"
-    with _lock:
-        item = _items.pop(key, None)
-    if item is None:
-        return None
-    return item.value if item.expires_at > time.time() else None
+    raw = shared_state.pop_json(_name(kind, None, nonce))
+    return _dec(raw)
 
 
 def reset() -> None:
     """清空（测试用）。"""
-    with _lock:
-        _items.clear()
+    shared_state.clear_prefix(_PREFIX)

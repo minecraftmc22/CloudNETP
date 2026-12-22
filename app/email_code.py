@@ -14,14 +14,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import secrets
-import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
-from . import mail_config, mail_service
+from . import mail_config, mail_service, shared_state
 from .config import settings
 
 CODE_LENGTH = 6
@@ -37,13 +37,15 @@ IP_SEND_LIMIT = 30             # 同一来源 IP 24 小时最多发多少封（�
 
 MAX_ENTRIES = 2000
 
-_lock = threading.Lock()
-_codes: dict[str, "Challenge"] = {}
-_device_log: dict[str, list[float]] = {}
-_ip_log: dict[str, list[float]] = {}
-# 每个「场景 + 目标」最后一次发码时间。和 _codes 分开存：
-# 验证码输错 5 次会被销毁，但冷却不能跟着消失，否则可以无限重发。
-_last_sent: dict[str, float] = {}
+# 状态全部放 shared_state：单实例默认进程内存，多实例落 runtime_state 表。
+# 写操作（发码限流检查+落码、核验计次）用 distributed_lock 串行化，
+# 保证「一次性使用」「第 5 次输错立刻销毁」在跨实例并发下也成立。
+_PREFIX = "email:"
+_CODE_PREFIX = _PREFIX + "code:"
+_LAST_PREFIX = _PREFIX + "last:"
+_DEV_PREFIX = _PREFIX + "dev:"
+_IP_PREFIX = _PREFIX + "ip:"
+_LOCK = _PREFIX + "lock"
 
 log = logging.getLogger("uvicorn.error")
 
@@ -73,31 +75,81 @@ def _key(scene: str, target: str) -> str:
     return f"{scene}|{target.strip().lower()}"
 
 
-def _purge(now: float) -> None:
-    for key, item in list(_codes.items()):
-        if item.expires_at <= now:
-            _codes.pop(key, None)
-    if len(_codes) > MAX_ENTRIES:
-        ordered = sorted(_codes.items(), key=lambda kv: kv[1].expires_at)
-        for key, _ in ordered[: len(_codes) - MAX_ENTRIES]:
-            _codes.pop(key, None)
-    # 发码时间、设备与 IP 计数也要清：客户端可以一直换 device 字符串，
-    # 不裁剪的话这几个字典会随进程存活无限增长。
-    for key, sent in list(_last_sent.items()):
-        if now - sent > DEVICE_WINDOW:
-            _last_sent.pop(key, None)
-    for bucket in (_device_log, _ip_log):
-        for key, stamps in list(bucket.items()):
-            alive = [t for t in stamps if now - t < DEVICE_WINDOW]
-            if alive:
-                bucket[key] = alive
-            else:
-                bucket.pop(key, None)
-        if len(bucket) > MAX_ENTRIES:
-            # 按最近一次发送时间丢掉最旧的键
-            ordered = sorted(bucket.items(), key=lambda kv: kv[1][-1] if kv[1] else 0)
-            for key, _ in ordered[: len(bucket) - MAX_ENTRIES]:
-                bucket.pop(key, None)
+def _slug(key: str) -> str:
+    """存储键名：对场景|目标做哈希，避免超长邮箱把 VARCHAR(191) 主键撑爆。"""
+    return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:40]
+
+
+def _code_name(key: str) -> str:
+    return f"{_CODE_PREFIX}{_slug(key)}"
+
+
+def _last_name(key: str) -> str:
+    return f"{_LAST_PREFIX}{_slug(key)}"
+
+
+def _dev_name(dev: str) -> str:
+    return f"{_DEV_PREFIX}{_slug(dev)}"
+
+
+def _ip_name(ip_key: str) -> str:
+    return f"{_IP_PREFIX}{_slug(ip_key)}"
+
+
+class _ChallengeView:
+    """测试/兼容视图：把旧的 _codes 字典操作映射到共享状态。"""
+
+    def __contains__(self, key: str) -> bool:
+        return shared_state.get_json(_code_name(key)) is not None
+
+    def __getitem__(self, key: str) -> Challenge:
+        data = shared_state.get_json(_code_name(key))
+        if not isinstance(data, dict):
+            raise KeyError(key)
+        return Challenge(**data)
+
+    def __setitem__(self, key: str, item: Challenge) -> None:
+        ttl = max(1.0, float(item.expires_at) - time.time())
+        shared_state.set_json(_code_name(key), asdict(item), ttl)
+
+    def get(self, key: str, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def pop(self, key: str, default=None):
+        data = shared_state.pop_json(_code_name(key))
+        if not isinstance(data, dict):
+            return default
+        return Challenge(**data)
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(_CODE_PREFIX)
+
+    def __len__(self) -> int:
+        return shared_state.count_prefix(_CODE_PREFIX)
+
+
+class _ClearView:
+    """测试/兼容视图：旧的字典只有 clear() 被用到。"""
+
+    def __init__(self, prefix: str) -> None:
+        self._prefix = prefix
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(self._prefix)
+
+    def __len__(self) -> int:
+        return shared_state.count_prefix(self._prefix)
+
+
+_codes = _ChallengeView()
+_device_log = _ClearView(_DEV_PREFIX)
+_ip_log = _ClearView(_IP_PREFIX)
+# 每个「场景 + 目标」最后一次发码时间。和验证码分开存：
+# 验证码输错 5 次会被销毁，但冷却不能跟着消失，否则可以无限重发。
+_last_sent = _ClearView(_LAST_PREFIX)
 
 
 _SCENE_SUBJECT = {
@@ -203,6 +255,32 @@ def _cooldown() -> int:
         return RESEND_COOLDOWN
 
 
+def _read_list(name: str, now: float) -> list[float]:
+    data = shared_state.get_json(name)
+    if not isinstance(data, list):
+        return []
+    out: list[float] = []
+    for raw in data:
+        try:
+            stamp = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if now - stamp < DEVICE_WINDOW:
+            out.append(stamp)
+    return out
+
+
+def _read_last(key: str, now: float) -> float | None:
+    data = shared_state.get_json(_last_name(key))
+    if not isinstance(data, dict):
+        return None
+    try:
+        stamp = float(data.get("t"))
+    except (TypeError, ValueError):
+        return None
+    return stamp if now - stamp < DEVICE_WINDOW else None
+
+
 def issue(scene: str, target: str, device: str, ip: str = "") -> int:
     """签发新验证码，返回本次冷却秒数（用于前端倒计时）。
 
@@ -214,18 +292,17 @@ def issue(scene: str, target: str, device: str, ip: str = "") -> int:
     ip_key = (ip or "")[:45]
     cooldown = _cooldown()
 
-    with _lock:
-        _purge(now)
-
+    # 跨实例短锁只覆盖状态读改写；SMTP/HTTP 发信放到锁外
+    with shared_state.distributed_lock(_LOCK, ttl=15, timeout=5):
         # 规则 0：按「场景 + 目标」限速，和验证码是否还存在无关。
         # 输错 5 次会销毁验证码，但冷却时间必须继续算，否则可以无限重发。
-        last = _last_sent.get(key)
+        last = _read_last(key, now)
         if last is not None and now - last < cooldown:
             wait = int(cooldown - (now - last)) + 1
             raise SendError(f"请等待 {wait} 秒后再发送", wait)
 
         # 规则 2：同一设备发太多了，冷却 1 小时
-        sends = [t for t in _device_log.get(dev, []) if now - t < DEVICE_WINDOW]
+        sends = _read_list(_dev_name(dev), now)
         if len(sends) >= DEVICE_SEND_LIMIT:
             last_send = sends[-1]
             remain = int(DEVICE_COOLDOWN - (now - last_send))
@@ -238,20 +315,25 @@ def issue(scene: str, target: str, device: str, ip: str = "") -> int:
 
         # 规则 2b：同一来源 IP 的总量上限。device 是客户端自己传的，
         # 换个字符串就能绕过设备限制，必须还有一个服务端算出来的维度。
-        ip_sends = [t for t in _ip_log.get(ip_key, []) if now - t < DEVICE_WINDOW] if ip_key else []
+        ip_sends = _read_list(_ip_name(ip_key), now) if ip_key else []
         if ip_key and len(ip_sends) >= IP_SEND_LIMIT:
             raise SendError("当前网络发送验证码太频繁，请明天再试", DEVICE_COOLDOWN)
 
         code = "".join(secrets.choice("0123456789") for _ in range(CODE_LENGTH))
-        _codes[key] = Challenge(
+        item = Challenge(
             code=code, expires_at=now + CODE_TTL_SECONDS, sent_at=now, issued_ip=ip_key
         )
-        _last_sent[key] = now
+        shared_state.set_json(_code_name(key), asdict(item), CODE_TTL_SECONDS)
+        shared_state.set_json(_last_name(key), {"t": now}, DEVICE_WINDOW)
         sends.append(now)
-        _device_log[dev] = sends
+        shared_state.set_json(_dev_name(dev), sends, DEVICE_WINDOW)
         if ip_key:
             ip_sends.append(now)
-            _ip_log[ip_key] = ip_sends
+            shared_state.set_json(_ip_name(ip_key), ip_sends, DEVICE_WINDOW)
+        # 硬上限，防换 device/IP 刷爆状态表
+        shared_state.limit_prefix(_CODE_PREFIX, MAX_ENTRIES)
+        shared_state.limit_prefix(_DEV_PREFIX, MAX_ENTRIES)
+        shared_state.limit_prefix(_IP_PREFIX, MAX_ENTRIES)
 
     # 网络调用放在锁外：SMTP/HTTP 最长 15 秒，不能把别的发码请求堵在门外
     try:
@@ -270,29 +352,35 @@ def _rollback(key: str, dev: str, code: str, sent_at: float, ip_key: str = "") -
     所以只能按「本条码」精确删除，绝不能整表清空，也不能把设备计数整个丢掉
     （那是限流依据）。
     """
-    with _lock:
-        current = _codes.get(key)
-        if current is not None and current.code == code:
-            _codes.pop(key, None)
-        stamps = _device_log.get(dev)
-        if stamps:
+    now = time.time()
+    with shared_state.distributed_lock(_LOCK, ttl=15, timeout=5):
+        current = shared_state.get_json(_code_name(key))
+        if isinstance(current, dict) and current.get("code") == code:
+            shared_state.delete(_code_name(key))
+        sends = _read_list(_dev_name(dev), now)
+        if sends:
             try:
-                stamps.remove(sent_at)
+                sends.remove(sent_at)
             except ValueError:
                 pass
-            if not stamps:
-                _device_log.pop(dev, None)
-        if _last_sent.get(key) == sent_at:
-            _last_sent.pop(key, None)
+            if sends:
+                shared_state.set_json(_dev_name(dev), sends, DEVICE_WINDOW)
+            else:
+                shared_state.delete(_dev_name(dev))
+        last = shared_state.get_json(_last_name(key))
+        if isinstance(last, dict) and last.get("t") == sent_at:
+            shared_state.delete(_last_name(key))
         if ip_key:
-            ip_stamps = _ip_log.get(ip_key)
+            ip_stamps = _read_list(_ip_name(ip_key), now)
             if ip_stamps:
                 try:
                     ip_stamps.remove(sent_at)
                 except ValueError:
                     pass
-                if not ip_stamps:
-                    _ip_log.pop(ip_key, None)
+                if ip_stamps:
+                    shared_state.set_json(_ip_name(ip_key), ip_stamps, DEVICE_WINDOW)
+                else:
+                    shared_state.delete(_ip_name(ip_key))
 
 
 def verify(
@@ -309,31 +397,39 @@ def verify(
     """
     now = time.time()
     key = _key(scene, target)
-    with _lock:
-        item = _codes.get(key)
-        if item is None:
+    with shared_state.distributed_lock(_LOCK, ttl=15, timeout=5):
+        data = shared_state.get_json(_code_name(key))
+        if not isinstance(data, dict):
             return False, "验证码已失效，请重新获取"
+        item = Challenge(**data)
         if requester is not None and item.issued_ip and item.issued_ip != requester:
             return False, "验证码已失效，请重新获取"
         if item.expires_at <= now:
-            _codes.pop(key, None)
+            shared_state.delete(_code_name(key))
             return False, "验证码已过期，请重新获取"
 
         if secrets.compare_digest(
             item.code.encode("utf-8"), (code or "").strip().encode("utf-8")
         ):
-            _codes.pop(key, None)
+            shared_state.delete(_code_name(key))
             return True, ""
 
         item.attempts += 1
         if item.attempts >= MAX_ATTEMPTS:
-            _codes.pop(key, None)
+            shared_state.delete(_code_name(key))
             return False, "尝试次数过多，请重新获取"
+        shared_state.set_json(
+            _code_name(key), asdict(item), max(1.0, item.expires_at - now)
+        )
         left = MAX_ATTEMPTS - item.attempts
         return False, f"验证码不正确，还可尝试 {left} 次"
 
 
 def pending_targets() -> int:
     """调试用：当前待核验的验证码数量。"""
-    with _lock:
-        return len(_codes)
+    return shared_state.count_prefix(_CODE_PREFIX)
+
+
+def reset() -> None:
+    """清空验证码、冷却与设备/IP 计数（测试用）。"""
+    shared_state.clear_prefix(_PREFIX)

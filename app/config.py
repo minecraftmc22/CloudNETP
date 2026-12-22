@@ -112,7 +112,7 @@ def _compose_database_url() -> str:
 class Settings:
     # ---- 应用 ----
     APP_NAME: str = _get("APP_NAME", "CloudNETP")
-    VERSION: str = "0.6.80"
+    VERSION: str = "0.6.81"
     DEBUG: bool = _get_bool("DEBUG", True)
 
     # ---- 监听与对外地址 ----
@@ -181,6 +181,13 @@ class Settings:
     # 跨网络访问 MySQL 时，显式超时避免请求永久阻塞
     DB_CONNECT_TIMEOUT: int = _get_int("DB_CONNECT_TIMEOUT", 10)
     DB_TIMEOUT: int = _get_int("DB_TIMEOUT", 60)
+    # 跨进程共享短时运行态（验证码 / WebAuthn challenge / 限流 / 锁 / 租约等）：
+    # auto = MySQL（共享库）自动落库，SQLite 默认进程内存；memory = 强制内存（单实例）；
+    # db = 强制走 runtime_state 表（多个实例共用同一个 SQLite 文件时也可开启）。
+    SHARED_STATE_BACKEND: str = _get("SHARED_STATE_BACKEND", "auto").strip().lower()
+    # 账号节点/分享/消息总量超过这个规模时，自助注销改为写后台任务异步清理，
+    # 避免在一个 HTTP 事务里删几万行把接口和数据库连接拖死；小于阈值同步删除。
+    ACCOUNT_DELETE_ASYNC_THRESHOLD: int = _get_int("ACCOUNT_DELETE_ASYNC_THRESHOLD", 2000)
     # 启动时是否执行建表（远程库延迟高时可在 .env 里关掉）
     DB_AUTO_CREATE: bool = _get_bool("DB_AUTO_CREATE", True)
     # ---- 数据库容灾 ----

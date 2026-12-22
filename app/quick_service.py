@@ -16,9 +16,8 @@ import hashlib
 import json
 import re
 import secrets
-import threading
 import time
-from collections import Counter, defaultdict, deque
+from collections import Counter
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException, Request, Response, status
@@ -29,10 +28,12 @@ from . import dl_ticket
 from . import node_service as ns
 from . import notice_service
 from . import quota_service
+from . import shared_state
 from . import storage
 from .models import (
     BlockedBlob,
     Node,
+    NodeVersion,
     QuickPickupItem,
     QuickTransfer,
     ShareReport,
@@ -54,12 +55,81 @@ MAX_ITEMS = 100
 BLOCKED_UPLOAD_MSG = "此文件包含法律禁止的内容，无法上传"
 TERMS_REQUIRED_MSG = "请先阅读并同意快传使用规范"
 
-# 取件码是可枚举的短口令，按 IP 限流：10 分钟内最多试 12 次，成功一次就清零
+# 取件码是可枚举的短口令，按 IP 限流：10 分钟内最多试 12 次，成功一次也不清空
 _PICKUP_WINDOW = 10 * 60
 _PICKUP_LIMIT = 12
-_pickup_tries: dict[str, deque[float]] = defaultdict(deque)
-_pickup_inflight: dict[str, int] = {}
-_pickup_lock = threading.Lock()
+_PICKUP_PREFIX = "quick:pickup:"
+_PICKUP_TRIES_PREFIX = _PICKUP_PREFIX + "try:"
+_PICKUP_INFLIGHT_PREFIX = _PICKUP_PREFIX + "inflight:"
+_PICKUP_LOCK_PREFIX = _PICKUP_PREFIX + "lock:"
+
+
+def _ip_slug(ip: str) -> str:
+    return hashlib.sha256((ip or "").encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def _tries_name(ip: str) -> str:
+    return f"{_PICKUP_TRIES_PREFIX}{_ip_slug(ip)}"
+
+
+def _inflight_name(ip: str) -> str:
+    return f"{_PICKUP_INFLIGHT_PREFIX}{_ip_slug(ip)}"
+
+
+def _pickup_lock_name(ip: str) -> str:
+    return f"{_PICKUP_LOCK_PREFIX}{_ip_slug(ip)}"
+
+
+class _PickupTriesView:
+    """测试兼容视图：把旧 _pickup_tries 的 deque 读写映射到共享状态。"""
+
+    def __getitem__(self, ip: str):
+        from collections import deque
+
+        data = shared_state.get_json(_tries_name(ip))
+        if not isinstance(data, list):
+            raise KeyError(ip)
+        return deque(float(x) for x in data if isinstance(x, (int, float)))
+
+    def __setitem__(self, ip: str, stamps) -> None:
+        values = [float(x) for x in stamps]
+        if values:
+            shared_state.set_json(_tries_name(ip), values, _PICKUP_WINDOW)
+        else:
+            shared_state.delete(_tries_name(ip))
+
+    def __contains__(self, ip: str) -> bool:
+        return shared_state.get_json(_tries_name(ip)) is not None
+
+    def pop(self, ip: str, default=None):
+        shared_state.delete(_tries_name(ip))
+        return default
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(_PICKUP_TRIES_PREFIX)
+
+    def __len__(self) -> int:
+        return shared_state.count_prefix(_PICKUP_TRIES_PREFIX)
+
+
+_pickup_tries = _PickupTriesView()
+
+
+class _PickupInflightView:
+    """兼容旧测试/调用：按 IP 查看/清理在途计数。"""
+
+    def pop(self, ip: str, default=None):
+        shared_state.delete(_inflight_name(ip))
+        return default
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(_PICKUP_INFLIGHT_PREFIX)
+
+    def __contains__(self, ip: str) -> bool:
+        return shared_state.get_int(_inflight_name(ip)) > 0
+
+
+_pickup_inflight = _PickupInflightView()
 
 
 # --------------------------------------------------------------------------- #
@@ -617,11 +687,22 @@ def _purge_staging(db: Session, qt: QuickTransfer) -> int:
     shas = db.scalars(
         select(Node.blob_sha256).where(Node.id.in_(ids), Node.blob_sha256.is_not(None))
     ).all()
+    version_shas = [
+        str(sha)
+        for sha in db.scalars(
+            select(NodeVersion.sha256).where(NodeVersion.node_id.in_(ids))
+        ).all()
+        if sha
+    ]
+    if version_shas:
+        db.execute(delete(NodeVersion).where(NodeVersion.node_id.in_(ids)))
     # 先删节点再减 blob 引用：node.blob_sha256 有外键，顺序反了会撞 FK
     db.execute(Node.__table__.delete().where(Node.id.in_(ids)))
     db.flush()
     # 同一份内容可能在子树里出现多次：按出现次数递减，集合去重会少减
     for sha, times in Counter(s for s in shas if s).items():
+        ns.release_blob(db, sha, times)
+    for sha, times in Counter(version_shas).items():
         ns.release_blob(db, sha, times)
     db.flush()
     # 历史数据里可能有普通文件被存进过暂存目录：删掉后把接收方的用量重算一遍，
@@ -1088,44 +1169,55 @@ _PICKUP_PRUNE_AT = 2000
 
 
 def _prune_pickup_tries(now: float) -> None:
-    """试错表按 IP 存：换了 IP 的旧键不清理会跟着进程一直长。"""
-    if len(_pickup_tries) <= _PICKUP_PRUNE_AT:
-        return
-    for key, stamps in list(_pickup_tries.items()):
-        while stamps and now - stamps[0] > _PICKUP_WINDOW:
-            stamps.popleft()
-        if not stamps:
-            _pickup_tries.pop(key, None)
+    """兼容旧调用（共享状态按 TTL 自动过期，保留为空操作）。"""
+    return None
+
+
+def _read_pickup_tries(ip: str, now: float) -> list[float]:
+    data = shared_state.get_json(_tries_name(ip))
+    if not isinstance(data, list):
+        return []
+    out: list[float] = []
+    for raw in data:
+        try:
+            stamp = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if now - stamp <= _PICKUP_WINDOW:
+            out.append(stamp)
+    return out
 
 
 def pickup_guard(ip: str) -> None:
     now = time.time()
-    with _pickup_lock:
-        _prune_pickup_tries(now)
-        q = _pickup_tries[ip]
-        while q and now - q[0] > _PICKUP_WINDOW:
-            q.popleft()
+    with shared_state.distributed_lock(_pickup_lock_name(ip), ttl=10, timeout=5):
+        q = _read_pickup_tries(ip, now)
         # 并发请求在失败记录写入前会同时看到 len(q) 没满；把「正在查询但还没结算」
-        # 的请求也计入占用，保证同时猜码总数不会超过上限
-        inflight = _pickup_inflight.get(ip, 0)
+        # 的请求也计入占用，保证同时猜码总数不会超过上限（多实例落库原子计数）
+        inflight = shared_state.get_int(_inflight_name(ip))
         if len(q) + inflight >= _PICKUP_LIMIT:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "取件码试错次数过多，请 10 分钟后再试")
-        _pickup_inflight[ip] = inflight + 1
+        shared_state.set_int(_inflight_name(ip), inflight + 1, ttl=120)
+        if q:
+            shared_state.set_json(_tries_name(ip), q, _PICKUP_WINDOW)
 
 
 def _pickup_release_locked(ip: str) -> None:
-    left = _pickup_inflight.get(ip, 0) - 1
+    left = shared_state.get_int(_inflight_name(ip)) - 1
     if left > 0:
-        _pickup_inflight[ip] = left
+        shared_state.set_int(_inflight_name(ip), left, ttl=120)
     else:
-        _pickup_inflight.pop(ip, None)
+        shared_state.delete(_inflight_name(ip))
 
 
 def pickup_miss(ip: str) -> None:
     now = time.time()
-    with _pickup_lock:
-        _pickup_tries[ip].append(now)
+    with shared_state.distributed_lock(_pickup_lock_name(ip), ttl=10, timeout=5):
+        q = _read_pickup_tries(ip, now)
+        q.append(now)
+        shared_state.set_json(_tries_name(ip), q, _PICKUP_WINDOW)
         _pickup_release_locked(ip)
+        shared_state.limit_prefix(_PICKUP_TRIES_PREFIX, 5000)
 
 
 def pickup_hit(ip: str) -> None:
@@ -1136,13 +1228,13 @@ def pickup_hit(ip: str) -> None:
     12 次以内，不需要这个豁免；这里只顺手把窗口外的旧记录裁掉。
     """
     now = time.time()
-    with _pickup_lock:
+    with shared_state.distributed_lock(_pickup_lock_name(ip), ttl=10, timeout=5):
         _pickup_release_locked(ip)
-        q = _pickup_tries.get(ip)
-        if q is None:
-            return
-        while q and now - q[0] > _PICKUP_WINDOW:
-            q.popleft()
+        q = _read_pickup_tries(ip, now)
+        if q:
+            shared_state.set_json(_tries_name(ip), q, _PICKUP_WINDOW)
+        else:
+            shared_state.delete(_tries_name(ip))
 
 
 def normalize(code: str | None) -> str:

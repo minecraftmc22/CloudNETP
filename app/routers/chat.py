@@ -417,6 +417,20 @@ def list_messages(
     )
 
 
+@router.get("/conversations/{conversation_id}/messages/search")
+def search_messages(
+    conversation_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    q: str = Query(default="", max_length=100),
+    limit: int = Query(default=cs.HISTORY_LIMIT, ge=1, le=cs.HISTORY_MAX),
+    before: int | None = Query(default=None, ge=0),
+) -> dict:
+    return cs.search_messages(
+        db, user, conversation_id, q, limit=limit, before_id=before
+    )
+
+
 @router.post("/conversations/{conversation_id}/messages", status_code=status.HTTP_201_CREATED)
 def send_message(
     conversation_id: int, payload: ChatSendIn, request: Request, db: DbSession, user: CurrentUser

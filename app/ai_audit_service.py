@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import admin_service, ai_audit_config, ai_service, ban_service, chat_service
-from . import db_failover, node_service, notice_service, storage
+from . import db_failover, node_service, notice_service, shared_state, storage
 from .models import (
     AiAudit,
     BanAppeal,
@@ -832,12 +832,20 @@ def _auto_adopt(db: Session, cfg: dict) -> None:
     for kind in KINDS:
         # 申诉只自动驳回：把可执行的结论直接下推到 SQL，别让「建议解封」占住名额
         verdicts = ("reject",) if kind == "appeal" else ("approve", "reject")
-        for row, review in _pending_with_review(db, kind, 5, threshold, verdicts):
+        rows = _pending_with_review(db, kind, 5, threshold, verdicts)
+        appeal_users: dict[int, User] = {}
+        if kind == "appeal" and rows:
+            uids = {row.user_id for row, _ in rows}
+            appeal_users = {
+                u.id: u
+                for u in db.scalars(select(User).where(User.id.in_(uids))).all()
+            }
+        for row, review in rows:
             if not _auto_apply_allowed(kind, review.verdict):
                 continue  # 双保险：SQL 已按可执行的结论过滤过
             try:
                 if kind == "appeal":
-                    target = db.get(User, row.user_id)
+                    target = appeal_users.get(row.user_id)
                     if target and (target.role == 1 or target.is_super):
                         continue  # 管理员申诉永远人工
                 apply(
@@ -899,10 +907,14 @@ def _auto_cycle(db: Session, cfg: dict) -> None:
 
 def _loop() -> None:
     global _last_run
+    # 周期任务做多实例租约：每 5 秒续租并检查配置，只有 leader 真正调用模型/处置
+    leader = shared_state.LeaderLease("leader:ai-audit-auto", ttl=30)
     while True:
         # 5 秒一轮：支持「秒」级间隔；配置读取很轻，不需要更密的轮询
         time.sleep(5)
         try:
+            if not leader.try_acquire():
+                continue
             with db_failover.current_sessionmaker()() as db:
                 cfg = ai_audit_config.resolved(db)
                 if not (cfg.get("enabled") and cfg.get("autoEnabled")):

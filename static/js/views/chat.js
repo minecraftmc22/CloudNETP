@@ -100,6 +100,11 @@ export function renderChat(root, { sub = "" } = {}) {
     busy: false,
     loadingOlder: false,
     polling: false,
+    // WebSocket 实时通道：连接成功时不再发 HTTP 消息轮询，断开自动重连并回退轮询
+    ws: null,
+    wsConnected: false,
+    wsRetry: 0,
+    wsTimer: 0,
     hasMore: false,
     lastId: 0,
     // 每次打开/切换会话自增：异步回包（加载/轮询/发送/已读）必须核对它，
@@ -463,6 +468,77 @@ export function renderChat(root, { sub = "" } = {}) {
       </div>`;
   }
 
+  async function openChatSearch() {
+    if (!state.current) return;
+    const convId = state.current.id;
+    await Dialog.custom({
+      title: t("搜索聊天记录"),
+      confirmText: t("关闭"),
+      cancelText: "",
+      showCancel: false,
+      html: H`<div class="field">
+          <span class="textbox">
+            <svg class="icon icon--s"><use href="#i-search"/></svg>
+            <input data-cs-q type="search" maxlength="100"
+                   placeholder="${t("输入关键词，空格分隔多个词")}" autocomplete="off">
+          </span>
+        </div>
+        <div data-cs-results style="margin-top:10px;max-height:52vh;overflow:auto"></div>`,
+      onMount(el) {
+        const input = el.querySelector("[data-cs-q]");
+        const box = el.querySelector("[data-cs-results]");
+        let seq = 0;
+        let timer = 0;
+        async function run() {
+          const q = input.value.trim();
+          if (!q) {
+            box.innerHTML = "";
+            return;
+          }
+          const mine = ++seq;
+          box.innerHTML = H`<div class="muted" style="padding:8px">${t("搜索中…")}</div>`;
+          try {
+            const data = await api.get(
+              `/api/chat/conversations/${convId}/messages/search?q=${encodeURIComponent(q)}&limit=30`
+            );
+            if (mine !== seq) return;
+            const items = data.items || [];
+            if (!items.length) {
+              box.innerHTML = H`<div class="muted" style="padding:8px">${t("没有找到匹配的消息")}</div>`;
+              return;
+            }
+            box.innerHTML = items
+              .map((m) => {
+                const who = m.sender?.displayName || m.sender?.username || t("系统");
+                return H`<div style="padding:8px 4px;border-bottom:1px solid var(--line)">
+                  <div class="muted" style="font-size:12px;margin-bottom:2px">${escapeHtml(who)} · ${formatTime(m.createdAt)}</div>
+                  <div style="white-space:pre-wrap;word-break:break-word">${escapeHtml(m.body || "")}</div>
+                </div>`;
+              })
+              .join("");
+          } catch (err) {
+            if (mine === seq) {
+              box.innerHTML = H`<div class="muted" style="padding:8px">${escapeHtml(
+                err?.message || t("搜索失败")
+              )}</div>`;
+            }
+          }
+        }
+        input.addEventListener("input", () => {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(run, 250);
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            run();
+          }
+        });
+        input.focus();
+      },
+    });
+  }
+
   function paintThreadHead() {
     const head = mainEl.querySelector("[data-thread-head]");
     if (!head || !state.current) return;
@@ -494,6 +570,8 @@ export function renderChat(root, { sub = "" } = {}) {
           <span class="chat-thread__sub" data-thread-sub></span>
         </span>
         <span class="grow"></span>
+        <button class="icon-btn" type="button" data-act="chat-search" title="${t("搜索聊天记录")}" aria-label="${t("搜索聊天记录")}">
+          <svg class="icon"><use href="#i-search"/></svg></button>
         ${
           conv.kind === "group"
             ? H`<button class="icon-btn" type="button" data-act="group-info" title="${t("群聊信息")}">
@@ -703,6 +781,8 @@ export function renderChat(root, { sub = "" } = {}) {
       state.hasMore = Boolean(data.hasMore);
       state.lastId = (data.items || []).reduce((max, m) => Math.max(max, m.id), 0);
       paintFeed();
+      // 已加载完当前页：告诉 WebSocket 从最新 lastId 之后开始推（WS 未连上时等 onopen 再订）
+      wsSubscribe();
       await markRead(conv.id, state.lastId, epoch);
     } catch (err) {
       if (state.current?.id === conv.id && state.convEpoch === epoch) {
@@ -732,52 +812,135 @@ export function renderChat(root, { sub = "" } = {}) {
     }
   }
 
+  async function applyIncoming(data, convId, epoch, { fromWs = false } = {}) {
+    // 请求在途时可能已切到别的会话：旧响应不能写进新会话的消息流
+    if (!root.isConnected || state.current?.id !== convId || state.convEpoch !== epoch) {
+      return;
+    }
+    const rawItems = data.items || [];
+    const items = rawItems.filter((m) => !state.localDeleted.has(Number(m.id)));
+    applyRecallUpdates(data.updated || []);
+    if (!fromWs) {
+      // 推进增量时间点；留 30s 重叠容忍两端时钟差，重复补发靠 recallSynced 去重
+      state.recallSync = new Date(Date.now() - 30_000).toISOString();
+    }
+    // lastId 按原始列表推进：被本地删除的消息也要越过，否则每轮都重复拉同一段
+    state.lastId = Math.max(state.lastId, ...rawItems.map((m) => m.id), Number(data.latestId || 0));
+    if (!items.length) return;
+    // 轮询与发送可能交错：发送回包/轮询回包都包含同一条新消息时按 id 去重，
+    // 否则 state.messages 与 DOM 会重复插入同一条
+    const known = new Set(state.messages.map((m) => Number(m.id)));
+    const fresh = items.filter((m) => !known.has(Number(m.id)));
+    if (!fresh.length) {
+      await markRead(convId, state.lastId, epoch);
+      return;
+    }
+    const list = mainEl.querySelector("[data-feed-list]");
+    if (!list) return;
+    const feed = mainEl.querySelector("[data-feed]");
+    const atBottom = feed ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120 : true;
+    list.insertAdjacentHTML("beforeend", fresh.map(msgHtml).join(""));
+    state.messages.push(...fresh);
+    if (atBottom) scrollToEnd();
+    await markRead(convId, state.lastId, epoch);
+  }
+
   async function pollMessages() {
-    if (!state.current || document.hidden || state.busy || state.polling) return;
+    if (!state.current || document.hidden || state.busy || state.polling || state.wsConnected) return;
     state.polling = true;
     const convId = state.current.id;
     const epoch = state.convEpoch;
     const afterId = state.lastId;
     const recallSync = state.recallSync;
-    const startedAt = new Date();
     try {
       const data = await api.get(
         `/api/chat/conversations/${convId}/messages?after=${afterId}` +
           `&recalledSince=${encodeURIComponent(recallSync)}`
       );
-      // 请求在途时可能已切到别的会话：旧响应不能写进新会话的消息流
-      if (!root.isConnected || state.current?.id !== convId || state.convEpoch !== epoch) {
-        return;
-      }
-      const rawItems = data.items || [];
-      const items = rawItems.filter((m) => !state.localDeleted.has(Number(m.id)));
-      applyRecallUpdates(data.updated || []);
-      // 推进增量时间点；留 30s 重叠容忍两端时钟差，重复补发靠 recallSynced 去重
-      state.recallSync = new Date(startedAt.getTime() - 30_000).toISOString();
-      // lastId 按原始列表推进：被本地删除的消息也要越过，否则每轮都重复拉同一段
-      state.lastId = Math.max(state.lastId, ...rawItems.map((m) => m.id));
-      if (!items.length) return;
-      // 轮询与发送可能交错：发送回包/轮询回包都包含同一条新消息时按 id 去重，
-      // 否则 state.messages 与 DOM 会重复插入同一条
-      const known = new Set(state.messages.map((m) => Number(m.id)));
-      const fresh = items.filter((m) => !known.has(Number(m.id)));
-      if (!fresh.length) {
-        await markRead(convId, state.lastId, epoch);
-        return;
-      }
-      const list = mainEl.querySelector("[data-feed-list]");
-      if (!list) return;
-      const feed = mainEl.querySelector("[data-feed]");
-      const atBottom = feed ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120 : true;
-      list.insertAdjacentHTML("beforeend", fresh.map(msgHtml).join(""));
-      state.messages.push(...fresh);
-      if (atBottom) scrollToEnd();
-      await markRead(convId, state.lastId, epoch);
+      await applyIncoming(data, convId, epoch);
     } catch {
       /* 轮询失败静默，下一轮再试（recallSync 不推进，失败窗口下轮补上） */
     } finally {
       state.polling = false;
     }
+  }
+
+  function wsSubscribe() {
+    const ws = state.ws;
+    if (!ws || ws.readyState !== 1 || !state.current) return;
+    ws.send(
+      JSON.stringify({
+        type: "subscribe",
+        conversationId: state.current.id,
+        afterId: state.lastId || 0,
+        recalledSince: state.recallSync,
+      })
+    );
+  }
+
+  function closeChatWs() {
+    window.clearTimeout(state.wsTimer);
+    state.wsTimer = 0;
+    state.wsConnected = false;
+    const ws = state.ws;
+    state.ws = null;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  function connectChatWs() {
+    if (!root.isConnected) return;
+    if (state.ws && (state.ws.readyState === 0 || state.ws.readyState === 1)) return;
+    if (typeof WebSocket !== "function") return;
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    let ws;
+    try {
+      ws = new WebSocket(`${proto}//${location.host}/api/chat/ws`);
+    } catch {
+      return;
+    }
+    state.ws = ws;
+    ws.onopen = () => {
+      if (state.ws !== ws) return;
+      state.wsConnected = true;
+      state.wsRetry = 0;
+      wsSubscribe();
+    };
+    ws.onmessage = (event) => {
+      if (state.ws !== ws) return;
+      let data;
+      try {
+        data = JSON.parse(event.data || "{}");
+      } catch {
+        return;
+      }
+      if (data.type === "messages" && state.current && Number(data.conversationId) === Number(state.current.id)) {
+        void applyIncoming(data, state.current.id, state.convEpoch, { fromWs: true });
+      }
+    };
+    ws.onclose = () => {
+      if (state.ws === ws) {
+        state.ws = null;
+        state.wsConnected = false;
+      }
+      if (!root.isConnected) return;
+      const delay = Math.min(10000, 1000 * Math.pow(2, Math.min(state.wsRetry, 4)));
+      state.wsRetry += 1;
+      window.clearTimeout(state.wsTimer);
+      state.wsTimer = window.setTimeout(connectChatWs, delay);
+    };
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    };
   }
 
   /** 轮询补发的「刚被撤回」消息（含引用了它们的消息）：原位替换 state 与 DOM */
@@ -2602,6 +2765,10 @@ export function renderChat(root, { sub = "" } = {}) {
       void showGroupInfo();
       return;
     }
+    if (act === "chat-search") {
+      void openChatSearch();
+      return;
+    }
   });
 
   mainEl.addEventListener("change", (event) => {
@@ -2720,10 +2887,13 @@ export function renderChat(root, { sub = "" } = {}) {
     const invite = /^join\/([A-Za-z0-9]{6,24})$/.exec(sub || "");
     if (invite) await handleInviteRoute(invite[1]);
     else if (sub) await openConversation(sub, { fromRoute: true });
+    // WebSocket 实时通道（失败自动重连；断线期间由下面的 3 秒 HTTP 轮询兜底）
+    connectChatWs();
     state.timer = window.setInterval(() => {
       if (!root.isConnected) {
         window.clearInterval(state.timer);
         window.clearInterval(state.listTimer);
+        closeChatWs();
         return;
       }
       void pollMessages();

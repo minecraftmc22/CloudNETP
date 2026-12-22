@@ -224,13 +224,14 @@ def part_b() -> None:
         "STORAGE_DIR": str(storage_dir),
         "PORT": str(PORT),
         "RELOAD": "false",
+        "PYTHONUNBUFFERED": "1",
         "DB_PROBE_INTERVAL": "15",
         "DB_MIRROR_INTERVAL": "300",
     })
     log_path = tmp / "server.log"
     log_file = open(log_path, "w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
-        [str(VENV_PY), "main.py"],
+        [str(VENV_PY), "run.py"],
         cwd=str(ROOT),
         env=env,
         stdout=log_file,
@@ -320,7 +321,14 @@ def part_b() -> None:
         fb = tmp / "storage" / "db" / "fallback.db"
         check("fallback.db 已生成", fb.is_file(), str(fb))
 
-        log = log_path.read_text(encoding="utf-8", errors="replace")
+        # 子进程日志是行缓冲/块缓冲混合，接口已可用时日志可能还在管道缓冲里；
+        # 最多等 3 秒让它落盘，避免把「日志还没刷出来」误判成「没写日志」
+        log = ""
+        for _ in range(15):
+            log = log_path.read_text(encoding="utf-8", errors="replace")
+            if "数据库降级" in log or "数据库模式 fallback" in log:
+                break
+            time.sleep(0.2)
         check("启动日志声明降级", "数据库降级" in log or "数据库模式 fallback" in log)
         check("首次镜像因主库不可用而跳过", "首次镜像失败" in log or "数据库降级" in log)
     finally:

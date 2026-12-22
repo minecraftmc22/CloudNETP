@@ -8,16 +8,17 @@
 
 from __future__ import annotations
 
+import difflib
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from .models import AppealAttachment, Blob, Node, QuickTransfer, User, utcnow
-from .storage import blob_exists, defer_delete_blob, delete_blob
+from .models import AppealAttachment, Blob, DavTombstone, Node, NodeVersion, QuickTransfer, User, utcnow
+from .storage import blob_exists, blob_path, defer_delete_blob, delete_blob
 from .fuzzy import matches as fuzzy_match
 from .fuzzy import normalize as fuzzy_normalize
 from .fuzzy import rank as fuzzy_rank
@@ -339,6 +340,26 @@ def breadcrumb(db: Session, user_id: int, parent_id: int | None) -> list[dict]:
     return [{"id": None, "name": "我的文件"}, *trail]
 
 
+def _children_filters(user_id: int, parent_id: int | None):
+    return (
+        Node.user_id == user_id,
+        Node.parent_id.is_(None) if parent_id is None else Node.parent_id == parent_id,
+        Node.deleted_at.is_(None),
+        # 快传文件不属于「我的文件」，只在快传里出现
+        Node.quick_owned.is_(False),
+    )
+
+
+def count_children(db: Session, user_id: int, parent_id: int | None) -> int:
+    """某目录下的可见子项总数（分页接口用，不加载行）。"""
+    return int(
+        db.scalar(
+            select(func.count()).select_from(Node).where(*_children_filters(user_id, parent_id))
+        )
+        or 0
+    )
+
+
 def list_children(
     db: Session,
     user_id: int,
@@ -347,6 +368,8 @@ def list_children(
     order: str = "asc",
     *,
     is_admin: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict]:
     sort_column = {
         "name": Node.name,
@@ -356,18 +379,17 @@ def list_children(
     }.get(sort, Node.name)
     ordering = sort_column.desc() if order == "desc" else sort_column.asc()
 
-    rows = db.scalars(
+    stmt = (
         select(Node)
-        .where(
-            Node.user_id == user_id,
-            Node.parent_id.is_(None) if parent_id is None else Node.parent_id == parent_id,
-            Node.deleted_at.is_(None),
-            # 快传文件不属于「我的文件」，只在快传里出现
-            Node.quick_owned.is_(False),
-        )
+        .where(*_children_filters(user_id, parent_id))
         # 文件夹永远排在文件前面（'folder' > 'file'，倒序即文件夹在前）
-        .order_by(Node.type.desc(), ordering)
-    ).all()
+        .order_by(Node.type.desc(), ordering, Node.id.asc())
+    )
+    if offset:
+        stmt = stmt.offset(max(0, int(offset)))
+    if limit is not None:
+        stmt = stmt.limit(max(1, int(limit)))
+    rows = db.scalars(stmt).all()
 
     counts = child_counts(db, user_id, [n.id for n in rows if n.type == "folder"])
     return [node_payload(n, counts.get(n.id), is_admin=is_admin) for n in rows]
@@ -806,14 +828,248 @@ def purge_node(db: Session, user: User, node: Node) -> int:
     只删根行会把子节点变成父级指向空气的孤儿（列表看不到、配额照算、blob 不释放）。
     """
     ids = subtree_ids(db, user.id, node.id, include_deleted=True)
+    record_dav_tombstones(db, user.id, node, ids)
     blobs = db.scalars(
         select(Node.blob_sha256).where(Node.id.in_(ids), Node.blob_sha256.is_not(None))
     ).all()
+    version_shas = [
+        str(sha)
+        for sha in db.scalars(
+            select(NodeVersion.sha256).where(NodeVersion.node_id.in_(ids))
+        ).all()
+        if sha
+    ]
+    if version_shas:
+        db.execute(delete(NodeVersion).where(NodeVersion.node_id.in_(ids)))
     db.execute(Node.__table__.delete().where(Node.id.in_(ids)))
     # 同一份内容在子树里出现多次就要减多次，去重减会让 ref_count 越滚越高（blob 永远删不掉）
     for sha, times in Counter(sha for sha in blobs if sha).items():
         release_blob(db, sha, times)
+    for sha, times in Counter(version_shas).items():
+        release_blob(db, sha, times)
     return len(ids)
+
+
+def record_dav_tombstones(
+    db: Session, user_id: int, root: Node, ids: list[int], limit: int = 5000
+) -> int:
+    """彻底删除前把子树里每个节点的相对路径写入 dav_tombstones。
+
+    sync-collection 只靠 Node.updated_at 无法感知行已经物理删除；墓碑让增量同步
+    仍能返回 404 通知客户端删除。只记录仍存在于库里的行，最多 limit 条。
+    """
+    if not ids:
+        return 0
+    rows = db.execute(
+        select(Node.id, Node.parent_id, Node.name, Node.type).where(
+            Node.id.in_(ids), Node.user_id == user_id
+        )
+    ).all()
+    if not rows:
+        return 0
+    by_id = {int(r[0]): (r[1], str(r[2]), str(r[3])) for r in rows}
+    base: list[str] = []
+    seen: set[int] = set()
+    cur = root.parent_id
+    while cur is not None and cur not in seen and len(base) <= MAX_DEPTH:
+        seen.add(int(cur))
+        anc = db.execute(
+            select(Node.parent_id, Node.name).where(Node.id == cur, Node.user_id == user_id)
+        ).first()
+        if anc is None:
+            break
+        base.append(str(anc[1]))
+        cur = anc[0]
+    base.reverse()
+
+    memo: dict[int, list[str]] = {}
+
+    def path_of(nid: int) -> list[str]:
+        if nid in memo:
+            return memo[nid]
+        item = by_id.get(nid)
+        if item is None:
+            return []
+        parent_id, name, _kind = item
+        if parent_id is not None and int(parent_id) in by_id:
+            segs = [*path_of(int(parent_id)), name]
+        elif parent_id is not None:
+            segs = [*base, name] if base else [name]
+        else:
+            segs = [name]
+        memo[nid] = segs
+        return segs
+
+    now = utcnow()
+    added = 0
+    for nid in ids[: max(1, int(limit))]:
+        item = by_id.get(int(nid))
+        if item is None:
+            continue
+        segs = path_of(int(nid))
+        if not segs or len(segs) > MAX_DEPTH + 1:
+            continue
+        db.add(
+            DavTombstone(
+                user_id=user_id,
+                path="/".join(segs)[:1024],
+                is_dir=item[2] == "folder",
+                deleted_at=now,
+            )
+        )
+        added += 1
+    # 只保留最近 90 天，避免墓碑表无限增长
+    db.execute(
+        delete(DavTombstone).where(
+            DavTombstone.user_id == user_id,
+            DavTombstone.deleted_at < now - timedelta(days=90),
+        )
+    )
+    return added
+
+
+VERSION_LIMIT = 20
+
+
+def add_version(
+    db: Session,
+    user_id: int,
+    node: Node,
+    sha256: str,
+    size: int,
+    mime: str | None,
+    name: str,
+) -> NodeVersion | None:
+    """给文件节点补一条历史版本（旧内容已由节点引用计数持有，这里不重复 retain）。
+
+    超过 VERSION_LIMIT 时淘汰最旧版本，并释放它们持有的 blob 引用。
+    """
+    if not sha256:
+        return None
+    version = NodeVersion(
+        node_id=node.id,
+        user_id=int(user_id),
+        sha256=sha256,
+        size=int(size or 0),
+        mime=mime,
+        name=(name or node.name or "")[:255],
+        created_at=utcnow(),
+    )
+    db.add(version)
+    db.flush()
+    stale = db.scalars(
+        select(NodeVersion)
+        .where(NodeVersion.node_id == node.id)
+        .order_by(NodeVersion.id.desc())
+        .offset(VERSION_LIMIT)
+    ).all()
+    if stale:
+        stale_ids = [v.id for v in stale]
+        stale_shas = [v.sha256 for v in stale]
+        db.execute(delete(NodeVersion).where(NodeVersion.id.in_(stale_ids)))
+        db.flush()
+        for sha, times in Counter(stale_shas).items():
+            if sha:
+                release_blob(db, sha, times)
+    return version
+
+
+DIFF_MAX_BYTES = 300_000
+
+
+def version_diff(
+    db: Session,
+    node: Node,
+    from_ref: str | None = "current",
+    to_ref: str | None = "current",
+) -> dict:
+    """两个版本（或历史版本与当前内容）的文本 unified diff，供协作审阅。
+
+    ``from_ref`` / ``to_ref`` 接受 ``current`` 或 ``node_versions.id``；
+    超过 DIFF_MAX_BYTES 或包含 NUL 字节的二进制直接拒绝/标记 truncated。
+    """
+    if node.type != "file":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "只有文件支持版本 diff")
+
+    def load(ref: str | None) -> tuple[list[str], str, str, bool]:
+        raw_ref = (ref or "current").strip().lower()
+        if raw_ref in ("", "current", "now"):
+            sha = node.blob_sha256 or ""
+            label = "current"
+        else:
+            try:
+                vid = int(raw_ref)
+            except (TypeError, ValueError):
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "历史版本不存在") from None
+            ver = db.get(NodeVersion, vid)
+            if ver is None or ver.node_id != node.id or ver.user_id != node.user_id:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "历史版本不存在")
+            sha = ver.sha256
+            label = f"v{ver.id}"
+        if not sha:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "版本内容缺失")
+        path = blob_path(sha)
+        if not path.is_file():
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "版本内容缺失")
+        with path.open("rb") as fh:
+            raw = fh.read(DIFF_MAX_BYTES + 1)
+        truncated = len(raw) > DIFF_MAX_BYTES
+        raw = raw[:DIFF_MAX_BYTES]
+        if b"\x00" in raw[:4096]:
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "二进制文件不支持文本 diff")
+        text = raw.decode("utf-8", errors="replace")
+        return text.splitlines(), label, sha, truncated
+
+    a_lines, a_label, a_sha, a_trunc = load(from_ref)
+    b_lines, b_label, b_sha, b_trunc = load(to_ref)
+    diff_lines = list(
+        difflib.unified_diff(
+            a_lines, b_lines, fromfile=a_label, tofile=b_label, lineterm=""
+        )
+    )
+    max_lines = 5000
+    truncated = a_trunc or b_trunc or len(diff_lines) > max_lines
+    shown = diff_lines[:max_lines]
+    added = sum(1 for line in shown if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in shown if line.startswith("-") and not line.startswith("---"))
+    return {
+        "from": a_label,
+        "to": b_label,
+        "fromSha256": a_sha,
+        "toSha256": b_sha,
+        "unified": "\n".join(shown),
+        "added": added,
+        "removed": removed,
+        "truncated": truncated,
+        "changed": a_sha != b_sha,
+    }
+
+
+def restore_version(db: Session, user: User, node: Node, version: NodeVersion) -> Node:
+    """把节点内容恢复为某个历史版本（当前内容先保留成新版本，不清空历史）。"""
+    if node.type != "file" or version.node_id != node.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "历史版本不存在")
+    if node.blob_sha256 == version.sha256:
+        node.size = int(version.size or node.size or 0)
+        node.mime = version.mime or node.mime
+        node.updated_at = utcnow()
+        return node
+    if node.blob_sha256:
+        add_version(
+            db,
+            user.id,
+            node,
+            node.blob_sha256,
+            int(node.size or 0),
+            node.mime,
+            node.name,
+        )
+    retain_blob(db, version.sha256, int(version.size or 0))
+    node.blob_sha256 = version.sha256
+    node.size = int(version.size or 0)
+    node.mime = version.mime
+    node.updated_at = utcnow()
+    return node
 
 
 def release_blob(db: Session, sha256: str, count: int = 1) -> None:
@@ -841,6 +1097,15 @@ def release_blob(db: Session, sha256: str, count: int = 1) -> None:
     if (
         db.scalar(
             select(AppealAttachment.id).where(AppealAttachment.sha256 == sha256).limit(1)
+        )
+        is not None
+    ):
+        blob.ref_count = 1
+        return
+    # 历史版本同样引用这个 blob
+    if (
+        db.scalar(
+            select(NodeVersion.id).where(NodeVersion.sha256 == sha256).limit(1)
         )
         is not None
     ):
@@ -947,20 +1212,32 @@ def purge_expired(db: Session, days: int) -> int:
     rows = db.scalars(
         select(Node).where(Node.deleted_at.is_not(None), Node.deleted_at < cutoff).limit(500)
     ).all()
+    parent_ids = {n.parent_id for n in rows if n.parent_id}
+    user_ids = {n.user_id for n in rows if n.user_id}
+    parents = (
+        {p.id: p for p in db.scalars(select(Node).where(Node.id.in_(parent_ids))).all()}
+        if parent_ids
+        else {}
+    )
+    users = (
+        {u.id: u for u in db.scalars(select(User).where(User.id.in_(user_ids))).all()}
+        if user_ids
+        else {}
+    )
     removed = 0
     touched: set[int] = set()
     for node in rows:
         # 父节点也在回收站里的交给父的 purge 递归带走，否则同一个文件被数两遍
-        parent = db.get(Node, node.parent_id) if node.parent_id else None
+        parent = parents.get(node.parent_id) if node.parent_id else None
         if parent is not None and parent.deleted_at:
             continue
-        user = db.get(User, node.user_id)
+        user = users.get(node.user_id)
         if not user:
             continue
         removed += purge_node(db, user, node)
         touched.add(user.id)
     for user_id in touched:
-        owner = db.get(User, user_id)
+        owner = users.get(user_id)
         if owner is not None:
             recalc_usage(db, owner)
     return removed

@@ -11,3 +11,5 @@ mutagen>=1.47.0
 webauthn>=2.7,<3
 # 网易云扫码登录：服务端把登录地址画成二维码（纯 Python，SVG 输出不依赖图片库）
 qrcode>=8.0
+# WebSocket 聊天推送（uvicorn 用它处理 /api/chat/ws 升级）
+websockets>=13

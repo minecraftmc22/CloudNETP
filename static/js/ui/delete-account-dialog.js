@@ -130,8 +130,12 @@ export async function openDeleteAccountDialog() {
         return false;
       }
       try {
-        await api.post("/api/me/delete", { password, emailCode: code });
-        Toast.success(t("账号已注销，正在退出…"));
+        const data = await api.post("/api/me/delete", { password, emailCode: code });
+        if (data && data.queued) {
+          Toast.success(t("注销已提交，账号已锁定并退出；后台会继续清理数据"));
+        } else {
+          Toast.success(t("账号已注销，正在退出…"));
+        }
         return true;
       } catch (err) {
         Toast.error(err?.message || t("注销失败，请稍后再试"));

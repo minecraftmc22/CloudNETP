@@ -26,8 +26,8 @@ import hashlib
 import hmac
 import re
 import time
-from collections import OrderedDict
 
+from . import shared_state
 from .config import settings
 
 
@@ -42,8 +42,9 @@ REALM = "CloudNETP WebDAV"
 NONCE_TTL = 12 * 3600  # nonce 有效期：Windows 会一直复用同一个，太短会频繁重来
 OPAQUE = "cloudnetp-dav"
 
-_MAX_NC = 4096  # 记多少个 (user, cnonce) 的计数器，防重放
-_nc_seen: OrderedDict[tuple[str, str], int] = OrderedDict()
+_MAX_NC = 4096  # 最多保留多少个 (user, cnonce) 的计数器，防状态无限长
+_NC_PREFIX = "dav:nc:"
+_nc_writes = 0
 
 _PAIR = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|([^,\s]+))')
 
@@ -104,22 +105,36 @@ def parse(header: str) -> dict[str, str] | None:
     return out or None
 
 
+def _nc_name(username: str, cnonce: str) -> str:
+    slug = hashlib.sha256(f"{username.lower()}|{cnonce}".encode("utf-8", "replace")).hexdigest()[:32]
+    return f"{_NC_PREFIX}{slug}"
+
+
 def _nc_ok(username: str, cnonce: str, nc: str) -> bool:
-    """qop=auth 时客户端每次请求都应递增 nc，同一个 nc 复用视为重放。"""
+    """qop=auth 时客户端每次请求都应递增 nc，同一个 nc 复用视为重放。
+
+    计数器放共享状态并按用户+cnonce 加短锁：多实例下同一请求重放到另一实例
+    也会被拒。
+    """
+    global _nc_writes
     if not nc or not re.fullmatch(r"[0-9a-fA-F]+", nc):
         return False
     try:
         value = int(nc, 16)
     except (TypeError, ValueError):
         return False
-    key = (username.lower(), cnonce or "")
-    last = _nc_seen.get(key)
-    if last is not None and value <= last:
-        return False
-    _nc_seen[key] = value
-    _nc_seen.move_to_end(key)
-    while len(_nc_seen) > _MAX_NC:
-        _nc_seen.popitem(last=False)
+    name = _nc_name(username, cnonce or "")
+    with shared_state.distributed_lock(f"dav:nc:lock:{name[-24:]}", ttl=10, timeout=5):
+        last = shared_state.get_int(name, -1)
+        if last >= 0 and value <= last:
+            return False
+        shared_state.set_int(name, value, NONCE_TTL)
+    _nc_writes += 1
+    if _nc_writes % 128 == 0:
+        try:
+            shared_state.limit_prefix(_NC_PREFIX, _MAX_NC)
+        except Exception:
+            pass
     return True
 
 

@@ -13,9 +13,7 @@ import hashlib
 import json
 import re
 import secrets
-import threading
 import time
-from collections import defaultdict, deque
 from datetime import timedelta
 
 from fastapi import HTTPException, Request, Response, status
@@ -24,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from . import dl_ticket
 from . import node_service as ns
+from . import shared_state
 from . import storage
 from .models import BlockedBlob, Node, Share, User, utcnow
 from .profile_service import author_payload
@@ -39,17 +38,56 @@ CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 _UNLOCK_WINDOW = 10 * 60
 _UNLOCK_LIMIT = 8
-_unlock_failures: dict[str, deque[float]] = defaultdict(deque)
+_UNLOCK_PREFIX = "share:unlock:"
 
 # 举报限流：同一 IP 对同一分享 10 分钟 1 次，全站每小时 30 次
 _REPORT_WINDOW = 10 * 60
 _REPORT_LIMIT = 1
 _REPORT_GLOBAL_WINDOW = 3600
 _REPORT_GLOBAL_LIMIT = 30
-_report_failures: dict[str, deque[float]] = defaultdict(deque)
-_report_global: deque[float] = deque()
-_report_lock = threading.Lock()
-_unlock_lock = threading.Lock()
+_REPORT_PREFIX = "share:report:"
+_REPORT_GLOBAL_KEY = _REPORT_PREFIX + "global"
+
+
+class _StateMapView:
+    """测试兼容视图：旧代码直接 dict.pop / dict.clear 清理限流桶。"""
+
+    def __init__(self, prefix: str) -> None:
+        self._prefix = prefix
+
+    def _name(self, key: str) -> str:
+        return f"{self._prefix}{key}"
+
+    def pop(self, key: str, default=None):
+        shared_state.delete(self._name(key))
+        return default
+
+    def clear(self) -> None:
+        shared_state.clear_prefix(self._prefix)
+
+    def __contains__(self, key: str) -> bool:
+        return shared_state.get_json(self._name(key)) is not None
+
+    def __len__(self) -> int:
+        return shared_state.count_prefix(self._prefix)
+
+
+_unlock_failures = _StateMapView(_UNLOCK_PREFIX)
+_report_failures = _StateMapView(_REPORT_PREFIX)
+
+
+class _ReportGlobalView:
+    """兼容旧测试/调用：_report_global.clear() 清空全站举报计数。"""
+
+    def clear(self) -> None:
+        shared_state.delete(_REPORT_GLOBAL_KEY)
+
+    def __len__(self) -> int:
+        data = shared_state.get_json(_REPORT_GLOBAL_KEY)
+        return len(data) if isinstance(data, list) else 0
+
+
+_report_global = _ReportGlobalView()
 
 
 # --------------------------------------------------------------------------- #
@@ -472,32 +510,44 @@ _GUARD_PRUNE_AT = 2000
 
 
 def _prune_guard(bucket, now: float, window: float) -> None:
-    """限流表按 IP 存，换 IP 的旧键不清会跟着进程一直长。只在表变大时才扫。"""
-    if len(bucket) <= _GUARD_PRUNE_AT:
-        return
-    for key, stamps in list(bucket.items()):
-        while stamps and now - stamps[0] > window:
-            stamps.popleft()
-        if not stamps:
-            bucket.pop(key, None)
+    """兼容旧调用（共享状态按 TTL 自动过期，保留为空操作）。"""
+    return None
+
+
+def _window_stamps(name: str, window: float, now: float) -> list[float]:
+    data = shared_state.get_json(name)
+    if not isinstance(data, list):
+        return []
+    out: list[float] = []
+    for raw in data:
+        try:
+            stamp = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if now - stamp <= window:
+            out.append(stamp)
+    return out
 
 
 def report_guard(ip: str, token: str) -> None:
-    """检查并原子记录一次举报：并发请求不会都在写入失败记录前同时通过。"""
+    """检查并原子记录一次举报：多实例并发同样不会同时通过。"""
     now = time.time()
-    key = f"{ip}|{token}"
-    with _report_lock:
-        _prune_guard(_report_failures, now, _REPORT_WINDOW)
-        q = _report_failures[key]
-        while q and now - q[0] > _REPORT_WINDOW:
-            q.popleft()
-        g = _report_global
-        while g and now - g[0] > _REPORT_GLOBAL_WINDOW:
-            g.popleft()
+    per_key = f"{ip}|{token}"
+    name = f"{_REPORT_PREFIX}{per_key}"
+    with shared_state.distributed_lock(
+        "share:report:lock:" + hashlib.sha256(per_key.encode()).hexdigest()[:20],
+        ttl=10,
+        timeout=5,
+    ):
+        q = _window_stamps(name, _REPORT_WINDOW, now)
+        g = _window_stamps(_REPORT_GLOBAL_KEY, _REPORT_GLOBAL_WINDOW, now)
         if len(q) >= _REPORT_LIMIT or len(g) >= _REPORT_GLOBAL_LIMIT:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "举报太频繁，请稍后再试")
         q.append(now)
         g.append(now)
+        shared_state.set_json(name, q, _REPORT_WINDOW)
+        shared_state.set_json(_REPORT_GLOBAL_KEY, g, _REPORT_GLOBAL_WINDOW)
+        shared_state.limit_prefix(_REPORT_PREFIX, 5000)
 
 
 def report_hit(ip: str, token: str) -> None:
@@ -660,12 +710,18 @@ def count_content_access(
     return True
 
 
+def _unlock_name(key: str) -> str:
+    return f"{_UNLOCK_PREFIX}{key}"
+
+
+def _unlock_lock_name(key: str) -> str:
+    slug = hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:24]
+    return f"share:unlock:lock:{slug}"
+
+
 def _guard(key: str) -> None:
     now = time.time()
-    _prune_guard(_unlock_failures, now, _UNLOCK_WINDOW)
-    q = _unlock_failures[key]
-    while q and now - q[0] > _UNLOCK_WINDOW:
-        q.popleft()
+    q = _window_stamps(_unlock_name(key), _UNLOCK_WINDOW, now)
     if len(q) >= _UNLOCK_LIMIT:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "提取码错误次数过多，请 10 分钟后再试")
 
@@ -674,23 +730,23 @@ def check_access(request: Request, share: Share, code: str | None = None) -> boo
     """校验访问权：免密直接过；有提取码则认 Cookie 或本次传入的 code。
 
     返回 True 表示本次是「用 code 换来的新授权」，调用方应调用 set_access_cookie 落 Cookie。
-    尝试次数在验密码前就于锁内预占：并发猜码不能都在失败记录写入前同时通过。
+    尝试次数在验密码前就于锁内预占：并发猜码不能都在失败记录写入前同时通过；
+    多实例下预占记录写 runtime_state，跨实例同样原子。
     """
     if _has_access(request, share):
         return False
     key = f"{client_ip(request)}|{share.id}"
+    name = _unlock_name(key)
     now = time.time()
-    with _unlock_lock:
-        _prune_guard(_unlock_failures, now, _UNLOCK_WINDOW)
-        q = _unlock_failures[key]
-        while q and now - q[0] > _UNLOCK_WINDOW:
-            q.popleft()
+    with shared_state.distributed_lock(_unlock_lock_name(key), ttl=10, timeout=5):
+        q = _window_stamps(name, _UNLOCK_WINDOW, now)
         if len(q) >= _UNLOCK_LIMIT:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "提取码错误次数过多，请 10 分钟后再试")
         q.append(now)
+        shared_state.set_json(name, q, _UNLOCK_WINDOW)
     if code and share.extract_code and verify_password(normalize_code(code), share.extract_code):
-        with _unlock_lock:
-            _unlock_failures.pop(key, None)
+        with shared_state.distributed_lock(_unlock_lock_name(key), ttl=10, timeout=5):
+            shared_state.delete(name)
         return True
     if not code:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "需要提取码")
