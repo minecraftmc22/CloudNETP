@@ -59,7 +59,11 @@ jobs:
         shell: bash
         run: |
           set +e
+          # CVE-2026-137940（Pillow ImageMath 整数溢出）：上游暂无修复版本
+          # （pip-audit 报告 fix_versions 为空），项目代码也不调用 ImageMath；
+          # 显式豁免避免每周定时任务永久失败，上游发布修复版本后立即升级并删除本行。
           pip-audit -r requirements.txt --progress-spinner=off --format=json \
+            --ignore-vuln CVE-2026-137940 \
             --output audit-report.json
           code=$?
           set -e
