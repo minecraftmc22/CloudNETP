@@ -112,12 +112,13 @@ UI 脚本需要本机 Chrome 和 `playwright`（`python -m pip install playwrigh
 
 ## 版本与更新日志
 
-正式改动需要同步四个地方：
+正式改动需要同步五个地方：
 
 1. `app/config.py` 的 `VERSION`；
 2. `static/sw.js` 的 `VERSION`；
 3. `static/index.html` 的 `<meta name="version">`；
-4. `static/js/views/about.js` 的 `CHANGELOG` 顶部条目。
+4. `static/js/views/about.js` 的 `CHANGELOG` 顶部条目；
+5. `CHANGELOG.md` 的对应版本条目（与 4 保持同一份内容）。
 
 然后运行：
 

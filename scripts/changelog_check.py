@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 ABOUT = ROOT / "static" / "js" / "views" / "about.js"
+CHANGELOG_MD = ROOT / "CHANGELOG.md"
+MD_HEADING = re.compile(r"^## v?([0-9][0-9A-Za-z._-]*)\b", re.M)
 
 # 一条记录：version / title / items（items 取到第一个 ] 为止，条目标题里不会再出现 ]）
 ENTRY = re.compile(
@@ -68,6 +70,27 @@ def main() -> int:
                 problems.append(f"v{version} 没有标题")
             if len(QUOTED.findall(item.group("items"))) < 1:
                 problems.append(f"v{version} 一条说明都没写")
+
+        # CHANGELOG.md 是仓库根目录的完整更新日志，版本列表必须与关于页一致
+        if not CHANGELOG_MD.is_file():
+            problems.append("仓库根目录缺少 CHANGELOG.md")
+        else:
+            md_versions = MD_HEADING.findall(CHANGELOG_MD.read_text(encoding="utf-8"))
+            if not md_versions:
+                problems.append("CHANGELOG.md 里没读到任何版本标题（## v版本号）")
+            else:
+                if md_versions[0] != current:
+                    problems.append(
+                        f"CHANGELOG.md 最新版本是 v{md_versions[0]}，但当前版本是 v{current}"
+                    )
+                if current not in md_versions:
+                    problems.append(f"CHANGELOG.md 里没有当前版本 v{current}")
+                missing = [v for v in versions if v not in md_versions]
+                extra = [v for v in md_versions if v not in versions]
+                if missing:
+                    problems.append(f"CHANGELOG.md 缺少版本：{', '.join(missing[:8])}")
+                if extra:
+                    problems.append(f"CHANGELOG.md 多出 about.js 没有的版本：{', '.join(extra[:8])}")
 
     if problems:
         print("更新记录检查未通过：")
