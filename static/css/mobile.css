@@ -1077,7 +1077,7 @@
 
 @media (max-width: 640px) {
   /* 用户行：头像 + 昵称占一行，配额进度、状态依次往下 */
-  .admin-row:not(.admin-row--head):not(.admin-row--report) {
+  .admin-row:not(.admin-row--head):not(.admin-row--report):not(.admin-row--admin) {
     grid-template-columns: minmax(0, 1fr) 34px;
     grid-template-areas:
       "user  more"
@@ -1087,25 +1087,25 @@
     gap: 8px 10px;
     padding: 12px 12px 12px 14px;
   }
-  .admin-row:not(.admin-row--head):not(.admin-row--report) > .admin-user {
+  .admin-row:not(.admin-row--head):not(.admin-row--report):not(.admin-row--admin) > .admin-user {
     grid-area: user;
   }
-  .admin-row:not(.admin-row--head):not(.admin-row--report) > .admin-space {
+  .admin-row:not(.admin-row--head):not(.admin-row--report):not(.admin-row--admin) > .admin-space {
     grid-area: space;
     display: block;
   }
   /* 第 5 格是状态徽章（「正常」/「已封禁」） */
-  .admin-row:not(.admin-row--head):not(.admin-row--report) > :nth-child(5) {
+  .admin-row:not(.admin-row--head):not(.admin-row--report):not(.admin-row--admin) > :nth-child(5) {
     grid-area: stat;
     display: block;
   }
-  .admin-row:not(.admin-row--head):not(.admin-row--report) > .admin-actions {
+  .admin-row:not(.admin-row--head):not(.admin-row--report):not(.admin-row--admin) > .admin-actions {
     grid-area: more;
     align-self: start;
   }
   /* 文件数 / 最近登录在手机上让位，点进详情看 */
-  .admin-row:not(.admin-row--head):not(.admin-row--report) > :nth-child(3),
-  .admin-row:not(.admin-row--head):not(.admin-row--report) > :nth-child(4) {
+  .admin-row:not(.admin-row--head):not(.admin-row--report):not(.admin-row--admin) > :nth-child(3),
+  .admin-row:not(.admin-row--head):not(.admin-row--report):not(.admin-row--admin) > :nth-child(4) {
     display: none;
   }
   .admin-row > .admin-space__num {

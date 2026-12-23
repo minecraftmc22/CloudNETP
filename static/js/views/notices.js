@@ -86,7 +86,7 @@ export function renderNotices(root, { user } = {}) {
   function paintPending() {
     // 后台口径下审核队列恒显示（0 也显示，方便知道「暂时没活」）；
     // 网盘口径只有好友申请，而且真有时才占位，不打扰普通用户
-    const rows = (adminScope ? PENDING : PENDING.filter((i) => i.key === "friendRequests")).filter(
+    const rows = (adminScope ? PENDING.filter((i) => i.key !== "friendRequests") : PENDING.filter((i) => i.key === "friendRequests")).filter(
       (item) => adminScope || Number(state.pending[item.key] || 0) > 0
     );
     if (!rows.length) {

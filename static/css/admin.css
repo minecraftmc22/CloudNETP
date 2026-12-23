@@ -1654,9 +1654,9 @@
   display: none !important;
 }
 
-/* 后台看板娘常驻右下角：给内容区留出让位，避免挡住保存/操作按钮 */
+/* 后台看板娘位于右侧时，由脚本按实际位置写入安全留白；拖到左侧或被隐藏时不挤占主内容 */
 :root[data-admin-mode="1"] .admin-layout {
-  padding-right: calc(min(232px, 21.2vw) + 18px);
+  padding-right: var(--admin-mascot-gutter, 0px);
 }
 @media (max-width: 720px) {
   :root[data-admin-mode="1"] .admin-layout {

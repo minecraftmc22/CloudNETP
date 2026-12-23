@@ -234,6 +234,17 @@ def main() -> int:
             page.click("[data-perm-save]")
             page.wait_for_timeout(800)
             check("权限保存成功提示", True)
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(500)
+            row_btns = page.locator(".admin-row--admin").first.locator("button")
+            all_inside = True
+            for i in range(row_btns.count()):
+                box = row_btns.nth(i).bounding_box()
+                if not box or box["x"] < 0 or box["x"] + box["width"] > 391:
+                    all_inside = False
+            check("窄屏管理员操作按钮不越界", all_inside)
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.wait_for_timeout(400)
 
             print("\n[4] 普通管理员登录后的导航/卡片隔离")
             page.locator("#user-chip").click()

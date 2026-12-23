@@ -614,6 +614,8 @@ function enterAdminApp(ctx) {
   }
   setupMascot(adminUser);
   route();
+  syncAdminMascotGutter();
+  window.setTimeout(syncAdminMascotGutter, 500);
   stopPetals();
   startPetals();
   updateThemeIcon();
@@ -828,6 +830,7 @@ function enterApp(user) {
   }
   delete document.documentElement.dataset.adminMode;
   delete document.documentElement.dataset.adminEdition;
+  document.documentElement.style.removeProperty("--admin-mascot-gutter");
   hideBanNotice();
   store.set({ user, admin: null, navCollapsed: !!user.settings?.navCollapsed });
   // 账号里存的语言优先于本机设置（换设备也能跟上）
@@ -1153,6 +1156,7 @@ function route() {
   document.title = `${t(TITLES[name])} · ${siteTitle()}`;
   // 网盘 ↔ 管理后台页签切换时，铃铛角标要换成对应口径（user / admin）
   syncNoticeScope();
+  syncAdminMascotGutter();
   document.querySelectorAll(".nav-item").forEach((item) => {
     // 「个人主页」还带 id 子段：看别人的主页时不该亮成自己的
     const on =
@@ -1353,6 +1357,8 @@ function setupEmailTip() {
 let mascotTimer = 0;
 let bubbleTimer = 0;
 let mascotLive = null;
+let mascotGutterHooked = false;
+let mascotGutterObserver = null;
 
 function saySomething() {
   const bubble = el("mascot-bubble");
@@ -1361,6 +1367,27 @@ function saySomething() {
   bubble.classList.add("is-on");
   window.clearTimeout(bubbleTimer);
   bubbleTimer = window.setTimeout(() => bubble.classList.remove("is-on"), 5200);
+}
+
+/** 后台看板娘在右侧时按实际占位写入内容区安全留白；拖到左侧/隐藏时取消留白 */
+function syncAdminMascotGutter() {
+  const root = document.documentElement;
+  if (!isAdminContext() || window.innerWidth <= 720) {
+    root.style.removeProperty("--admin-mascot-gutter");
+    return;
+  }
+  const mascot = el("mascot");
+  if (!mascot || mascot.classList.contains("is-hidden")) {
+    root.style.setProperty("--admin-mascot-gutter", "0px");
+    return;
+  }
+  const rect = mascot.getBoundingClientRect();
+  if (!rect.width || !rect.height) {
+    root.style.setProperty("--admin-mascot-gutter", "0px");
+    return;
+  }
+  const gutter = rect.left >= window.innerWidth / 2 ? window.innerWidth - rect.left + 12 : 0;
+  root.style.setProperty("--admin-mascot-gutter", `${Math.max(0, Math.round(gutter))}px`);
 }
 
 function setupMascot(user) {
@@ -1383,6 +1410,14 @@ function setupMascot(user) {
     onChat: () => toggleMascotChat(),
     onClose: () => hideMascot(),
   });
+  if (!mascotGutterHooked) {
+    mascotGutterHooked = true;
+    window.addEventListener("pointerup", () => syncAdminMascotGutter(), { passive: true });
+    if ("ResizeObserver" in window) {
+      mascotGutterObserver = new ResizeObserver(() => syncAdminMascotGutter());
+      mascotGutterObserver.observe(mascot);
+    }
+  }
   // 先问一次 AI 总开关：关掉时把「对话」按钮收起来（拉不到就按开启处理）
   primeChatConfig();
 
@@ -1396,6 +1431,7 @@ function setupMascot(user) {
 /** 看板娘操作条上的「关闭」：收起并记进用户设置，下次登录也不再冒出来 */
 function hideMascot() {
   el("mascot")?.classList.add("is-hidden");
+  syncAdminMascotGutter();
   const user = store.get().user;
   if (user) {
     patchSettingsLocal({ showMascot: false });
@@ -1471,6 +1507,7 @@ window.addEventListener("hashchange", () => {
   route();
 });
 window.addEventListener("resize", () => {
+  syncAdminMascotGutter();
   const seg = document.querySelector(".segmented__thumb");
   if (seg) {
     const btn = seg.parentElement.querySelector(".segmented__btn.is-active");
