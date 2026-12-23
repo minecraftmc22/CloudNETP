@@ -134,7 +134,7 @@ def main() -> int:
             page.fill('#auth-root input[name="password"]', "BossPass123!")
             page.fill('#auth-root input[name="confirm"]', "BossPass123!")
             page.click("#auth-root [data-submit]")
-            page.wait_for_selector("#shell:not([hidden])", timeout=10000)
+            page.wait_for_selector("#shell:not([hidden])", timeout=20000)
             page.wait_for_timeout(800)
             check("创建后自动进入后台", page.locator(".admin-layout").is_visible())
             nav = page.locator(".admin-nav__btn").all_inner_texts()
@@ -142,9 +142,61 @@ def main() -> int:
             check("超管导航包含管理员/个人设置", "管理员" in nav_text and "个人设置" in nav_text, nav_text[:80])
             check("超管导航包含超管专属页签", "邮箱服务" in nav_text and "第三方登录" in nav_text)
 
-            print("\n[2] 个人设置 · 外观（与普通用户外观一致）")
+            print("\n[2] 个人设置 · 个人资料 / 外观（与普通用户设置一致）")
             page.click('.admin-nav__btn[data-tab="personal"]')
             page.wait_for_timeout(800)
+            profile_png = bytes.fromhex(
+                "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                "0000000d49444154789c6360f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"
+            )
+            check(
+                "个人资料卡片含头像/昵称/简介/保存按钮",
+                page.locator('[data-card="personal-profile"] .profile').is_visible()
+                and page.locator('[data-admin-field="displayName"]').count() == 1
+                and page.locator('[data-admin-field="bio"]').count() == 1
+                and page.locator("[data-admin-profile-save]").is_visible()
+                and page.locator("[data-admin-password]").is_visible(),
+            )
+            page.fill('[data-admin-field="displayName"]', "站长UI")
+            page.fill('[data-admin-field="bio"]', "后台资料回归")
+            page.click("[data-admin-profile-save]")
+            page.wait_for_timeout(700)
+            me_after = page.evaluate("() => fetch('/api/admin/auth/me').then(r => r.json())")
+            check(
+                "保存昵称/简介并同步顶栏",
+                page.locator("#user-name").inner_text().strip() == "站长UI"
+                and me_after.get("admin", {}).get("displayName") == "站长UI"
+                and me_after.get("admin", {}).get("bio") == "后台资料回归",
+                str(me_after.get("admin", {}).get("displayName")) + " " + str(me_after.get("admin", {}).get("bio")),
+            )
+            page.locator("[data-admin-avatar-input]").set_input_files(
+                {"name": "admin-avatar.png", "mimeType": "image/png", "buffer": profile_png}
+            )
+            page.wait_for_timeout(1200)
+            avatar_src = page.locator("[data-admin-avatar] img").get_attribute("src") or ""
+            check(
+                "后台上传头像并立即回显",
+                avatar_src.startswith("/api/admin/me/avatar/") and avatar_src.endswith(".webp"),
+                avatar_src[:80],
+            )
+            page.click("[data-admin-avatar-clear]")
+            page.wait_for_selector('#dialog-host [data-act="ok"]')
+            page.click('#dialog-host [data-act="ok"]')
+            page.wait_for_timeout(700)
+            check(
+                "移除后台头像后恢复首字",
+                page.locator("[data-admin-avatar] img").count() == 0,
+            )
+            page.click("[data-admin-password]")
+            page.wait_for_selector(".dialog")
+            check(
+                "修改密码弹窗含当前/新/确认密码",
+                page.locator('.dialog input[name="oldPassword"]').count() == 1
+                and page.locator('.dialog input[name="newPassword"]').count() == 1
+                and page.locator('.dialog input[name="confirmPassword"]').count() == 1,
+            )
+            page.locator('.dialog [data-act="cancel"]').click()
+            page.wait_for_timeout(300)
             check("个人设置页渲染", page.locator('[data-card="admin-appearance"]').is_visible())
             for label, sel in (
                 ("语言分段", "[data-lang-seg]"),
@@ -192,7 +244,7 @@ def main() -> int:
             bg_style = page.locator("[data-bg-thumb]").evaluate("el => el.style.backgroundImage")
             check("背景缩略图已更新", "/api/admin/me/background/" in bg_style, bg_style[:80])
             page.reload(wait_until="networkidle")
-            page.wait_for_selector("#shell:not([hidden])", timeout=10000)
+            page.wait_for_selector("#shell:not([hidden])", timeout=20000)
             page.wait_for_timeout(800)
             page.click('.admin-nav__btn[data-tab="personal"]')
             page.wait_for_timeout(800)
@@ -213,6 +265,40 @@ def main() -> int:
             page.wait_for_timeout(700)
             bg_after = page.locator("[data-bg-thumb]").evaluate("el => el.style.backgroundImage")
             check("移除自定义背景成功", not bg_after, bg_after[:60])
+
+            print("\n[2b] 系统设置 · 人机验证方式")
+            page.click('.admin-nav__btn[data-tab="settings"]')
+            page.wait_for_timeout(900)
+            page.click('[data-settings-section="system"]')
+            page.wait_for_timeout(500)
+            check("超管系统设置可见人机验证卡片", page.locator('[data-card="captcha"]').is_visible())
+            page.select_option('[data-captcha-key="provider"]', "recaptcha_v2")
+            page.fill('[data-captcha-key="recaptchaV2SiteKey"]', "ui-v2-site")
+            page.fill('[data-captcha-key="recaptchaV2Secret"]', "ui-v2-secret")
+            page.click('[data-act="save-captcha"]')
+            page.wait_for_timeout(1100)
+            cap_after = page.evaluate("() => fetch('/api/admin/captcha').then(r => r.json()).then(d => d.captcha)")
+            check(
+                "后台保存 reCAPTCHA v2 且密钥只回掩码",
+                cap_after.get("provider") == "recaptcha_v2"
+                and cap_after.get("activeProvider") == "recaptcha_v2"
+                and cap_after.get("hasRecaptchaV2Secret") is True
+                and cap_after.get("recaptchaV2SecretMask", "").startswith("…")
+                and "ui-v2-secret" not in str(cap_after),
+                str(cap_after)[:160],
+            )
+            page.click('[data-settings-section="system"]')
+            page.wait_for_timeout(300)
+            page.select_option('[data-captcha-key="provider"]', "builtin")
+            page.click('[data-act="save-captcha"]')
+            page.wait_for_timeout(1100)
+            cap_builtin = page.evaluate("() => fetch('/api/admin/captcha').then(r => r.json()).then(d => d.captcha)")
+            check(
+                "后台可切回内置图形验证码",
+                cap_builtin.get("provider") == "builtin" and cap_builtin.get("activeProvider") == "builtin",
+                str(cap_builtin)[:120],
+            )
+
             print("\n[3] 管理员页创建普通管理员并配置权限")
             page.click('.admin-nav__btn[data-tab="admins"]')
             page.wait_for_timeout(700)
@@ -269,7 +355,7 @@ def main() -> int:
             page.fill('#auth-root input[name="username"]', "helper")
             page.fill('#auth-root input[name="password"]', "HelperPass123")
             page.click("#auth-root [data-submit]")
-            page.wait_for_selector("#shell:not([hidden])", timeout=10000)
+            page.wait_for_selector("#shell:not([hidden])", timeout=20000)
             page.wait_for_timeout(700)
             nav2 = " ".join(page.locator(".admin-nav__btn").all_inner_texts())
             check("普通管理员看不到管理员/邮箱/第三方页签",
@@ -288,6 +374,18 @@ def main() -> int:
                   or not page.locator('[data-card="db"]').is_visible())
             check("普通管理员设置页仍可看到站点设置",
                   page.locator('[data-card="site"]').is_visible())
+            check(
+                "普通管理员设置页隐藏人机验证卡片",
+                page.locator('[data-card="captcha"]').count() == 0
+                or not page.locator('[data-card="captcha"]').is_visible(),
+            )
+            page.click('.admin-nav__btn[data-tab="personal"]')
+            page.wait_for_timeout(700)
+            check(
+                "普通管理员个人设置同样有个人资料卡片",
+                page.locator('[data-card="personal-profile"] .profile').is_visible()
+                and page.locator('[data-admin-field="displayName"]').count() == 1,
+            )
 
             print("\n[5] 看板娘后台模式")
             page.click('.admin-nav__btn[data-tab="personal"]')

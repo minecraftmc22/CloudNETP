@@ -510,6 +510,25 @@
   height: 100%;
   object-fit: contain;
 }
+/* 外部人机验证（reCAPTCHA / Turnstile）：组件换成单列，不再套图形码两栏栅格 */
+.captcha.is-external {
+  display: block;
+}
+.captcha-external {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 40px;
+}
+.captcha-external__widget {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.captcha-external__note {
+  font-size: calc(11.5px * var(--font-scale));
+  line-height: 1.45;
+  color: var(--text-3);
+}
 
 /* ---- 辅助链接 ---- */
 .auth-links {

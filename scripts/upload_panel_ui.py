@@ -112,11 +112,12 @@ def main() -> int:
     snapshot_db(db_copy)
 
     con = sqlite3.connect(str(db_copy))
+    # 0.7.0 起普通用户不再有后台角色；本脚本只测上传面板，取任一普通账号即可。
     admin = con.execute(
-        "select id, username, token_version from users where role = 1 order by id limit 1"
+        "select id, username, token_version from users order by id limit 1"
     ).fetchone()
     if not admin:
-        raise SystemExit("库里没有管理员，先手动建一个再来跑这个脚本")
+        raise SystemExit("库里没有用户，先手动建一个再来跑这个脚本")
     con.execute("update users set password_hash=? where id=?", (hash_password(PASSWORD), admin[0]))
     con.commit()
     con.close()

@@ -150,6 +150,16 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.8.0",
+    title: "后台个人资料与可选人机验证（reCAPTCHA v2/v3 / Cloudflare Turnstile）",
+    items: [
+      "管理后台「个人设置 → 个人资料」与普通用户设置·个人资料保持一致：支持头像上传/移除、昵称与简介修改、登录密码修改，顶栏与管理员列表即时同步；admin_accounts 新增 bio 列，后台头像改由管理员会话读取",
+      "管理后台「系统设置 → 人机验证」仅超级管理员可配置：可选内置图形验证码、Google reCAPTCHA v2（复选框）、Google reCAPTCHA v3（分数阈值与 action 校验）、Cloudflare Turnstile；站点密钥公开给前端，Secret 加密落库且接口只回掩码",
+      "登录、注册、修改密码与两步验证接入统一人机验证：内置模式保持原图形码交互；外部服务商动态加载组件并提交 captchaToken，服务端按场景核验 reCAPTCHA v2/v3 与 Turnstile；外部配置缺项时拒绝保存并自动回退内置图形码",
+      "测试：新增 human_verify_smoke（46 项）与 human_verify_ui（16 项，覆盖三种外部组件前端流），admin_account_split_ui 扩展至 68 项；修正 audit_fix_080_ui 在 WebSocket 聊天下强制走 HTTP 轮询兜底；human_verify_smoke 加入 admin/all 回归",
+    ],
+  },
+  {
     version: "0.7.4",
     title: "加固超级管理员至少保留一名启用的保护",
     items: [

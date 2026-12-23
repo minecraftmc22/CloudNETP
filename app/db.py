@@ -141,6 +141,10 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
     "audit_logs": {
         "admin_id": "BIGINT NULL",
     },
+    "admin_accounts": {
+        # 管理员个人资料简介：老库补列后为 NULL，读取处按空串处理
+        "bio": "VARCHAR(200) NULL",
+    },
     "background_jobs": {
         # 0.6.81 队列优先级：老库 create_all 不补列，默认普通优先级 0
         "priority": "INTEGER NOT NULL DEFAULT 0",

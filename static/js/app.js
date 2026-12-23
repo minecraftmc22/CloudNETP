@@ -555,7 +555,7 @@ function enterAdminApp(ctx) {
     username: admin.username,
     displayName: admin.displayName || admin.username,
     avatarUrl: admin.avatarUrl || null,
-    bio: "",
+    bio: admin.bio || "",
     // 仅用于外壳显示角色文案；后台权限仍以服务端 permissions 为准
     role: admin.isSuper ? 1 : 0,
     isSuper: Boolean(admin.isSuper),

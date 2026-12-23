@@ -211,7 +211,9 @@ def admin_payload(db: Session, admin: AdminAccount) -> dict:
         "id": admin.id,
         "username": admin.username,
         "displayName": admin.display_name or admin.username,
-        "avatarUrl": f"/api/admin/avatar/{admin.avatar}" if admin.avatar else None,
+        "bio": admin.bio or "",
+        # 头像只能经管理员会话读取；/api/admin/me/* 路径只要求已登录管理员
+        "avatarUrl": f"/api/admin/me/avatar/{admin.avatar}" if admin.avatar else None,
         "isSuper": bool(admin.is_super),
         "role": 1 if admin.is_super else 0,
         "disabled": bool(admin.disabled),

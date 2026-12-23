@@ -10,6 +10,7 @@ import { passwordProblem } from "../password.js";
 import { store } from "../store.js";
 import { Dialog } from "./dialog.js";
 import { sendCode } from "./email-code.js";
+import { bindCaptcha } from "./captcha.js";
 import { Toast } from "./toast.js";
 
 function field(label, inner) {
@@ -78,7 +79,7 @@ function emailHint() {
 export async function openPasswordDialog({ mode = "change" } = {}) {
   const init = mode === "init";
   const withEmail = !init && emailFactorOn();
-  let captchaId = "";
+  let capCtrl = null;
 
   const html = H`
     <div class="password-dialog">
@@ -106,23 +107,17 @@ export async function openPasswordDialog({ mode = "change" } = {}) {
     confirmText: t(init ? "设置密码" : "保存"),
     cancelText: t("稍后"),
     onMount(el) {
-      const refresh = async () => {
-        if (init) return;
-        try {
-          const data = await api.get("/api/auth/captcha");
-          captchaId = data.captchaId;
-          const img = el.querySelector("[data-pd-captcha-img]");
-          if (img) img.src = data.image;
-        } catch {
-          /* 提交时后端会报错，别把弹窗卡住 */
+      if (!init) {
+        const box = el.querySelector(".captcha");
+        if (box) {
+          capCtrl = bindCaptcha({
+            container: box,
+            action: "password",
+            onError: (message) => Toast.error(message),
+          });
+          void capCtrl.refresh();
         }
-      };
-      refresh();
-      el.querySelector("[data-pd-captcha-refresh]")?.addEventListener("click", () => {
-        const input = el.querySelector("[data-pd-captcha]");
-        if (input) input.value = "";
-        void refresh();
-      });
+      }
       el.querySelector("[data-pd-send]")?.addEventListener("click", async (event) => {
         const button = event.currentTarget;
         try {
@@ -140,7 +135,6 @@ export async function openPasswordDialog({ mode = "change" } = {}) {
       const newPassword = el.querySelector("[data-pd-new]")?.value || "";
       const confirm = el.querySelector("[data-pd-confirm]")?.value || "";
       const code = el.querySelector("[data-pd-code]")?.value.trim() || "";
-      const captcha = el.querySelector("[data-pd-captcha]")?.value.trim() || "";
 
       if (!init && !oldPassword) {
         Toast.error(t("请输入当前密码"));
@@ -159,9 +153,14 @@ export async function openPasswordDialog({ mode = "change" } = {}) {
         Toast.error(t("请填写邮箱验证码"));
         return false;
       }
-      if (!init && !captcha) {
-        Toast.error(t("请输入图形验证码"));
-        return false;
+      let capPayload = { captchaId: "", captcha: "", captchaToken: "" };
+      if (!init) {
+        capPayload = await capCtrl.getPayload("password");
+        const missing = capCtrl.missingMessage(capPayload);
+        if (missing) {
+          Toast.error(missing);
+          return false;
+        }
       }
 
       try {
@@ -174,24 +173,16 @@ export async function openPasswordDialog({ mode = "change" } = {}) {
             old_password: oldPassword,
             new_password: newPassword,
             emailCode: code,
-            captchaId,
-            captcha,
+            captchaId: capPayload.captchaId,
+            captcha: capPayload.captcha,
+            captchaToken: capPayload.captchaToken,
           });
           Toast.success(t("密码已更新，其它设备需要重新登录"));
         }
         return true;
       } catch (err) {
         Toast.error(err?.message || t(init ? "设置失败" : "修改失败"));
-        const input = el.querySelector("[data-pd-captcha]");
-        if (input) input.value = "";
-        const img = el.querySelector("[data-pd-captcha-img]");
-        if (img) {
-          const data = await api.get("/api/auth/captcha").catch(() => null);
-          if (data) {
-            captchaId = data.captchaId;
-            img.src = data.image;
-          }
-        }
+        await capCtrl?.reset();
         return false;
       }
     },

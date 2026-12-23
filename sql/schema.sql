@@ -637,6 +637,7 @@ CREATE TABLE IF NOT EXISTS admin_accounts (
   username             VARCHAR(32)  NOT NULL,
   password_hash        VARCHAR(255) NOT NULL,
   display_name         VARCHAR(32)  NULL,
+  bio                  VARCHAR(200) NULL,
   avatar               VARCHAR(64)  NULL,
   is_super             TINYINT(1)   NOT NULL DEFAULT 0,
   disabled             TINYINT(1)   NOT NULL DEFAULT 0,

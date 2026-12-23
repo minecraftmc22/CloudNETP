@@ -203,7 +203,7 @@
 .admin-body[data-tab="settings"][data-settings-group="feature"]
   > .settings-card:not([data-card="limits"]):not([data-card="chat"]):not([data-card="appeal"]):not([data-card="quick"]),
 .admin-body[data-tab="settings"][data-settings-group="system"]
-  > .settings-card:not([data-card="update"]):not([data-card="db"]):not([data-card="netease"]):not([data-card="lyrics"]):not([data-card="ai"]):not([data-card="maintenance"]):not([data-card="security"]) {
+  > .settings-card:not([data-card="update"]):not([data-card="db"]):not([data-card="netease"]):not([data-card="lyrics"]):not([data-card="ai"]):not([data-card="maintenance"]):not([data-card="security"]):not([data-card="captcha"]) {
   display: none;
 }
 
@@ -1650,6 +1650,7 @@
 .admin-body[data-super="0"] [data-card="lyrics"],
 .admin-body[data-super="0"] [data-card="ai"],
 .admin-body[data-super="0"] [data-card="security"],
+.admin-body[data-super="0"] [data-card="captcha"],
 .admin-body[data-super="0"] [data-card="update"] {
   display: none !important;
 }

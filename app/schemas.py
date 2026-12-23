@@ -24,6 +24,8 @@ class RegisterIn(CamelModel):
     email_code: str = Field(default="", max_length=16)
     captcha_id: str = Field(default="", max_length=64)
     captcha: str = Field(default="", max_length=16)
+    # 外部人机验证（reCAPTCHA / Turnstile）的一次性 token；内置图形码留空
+    captcha_token: str = Field(default="", max_length=4096)
     # 必须显式同意《用户协议》与《隐私政策》：前端勾选后传 true，接口层也挡一次
     agree: bool = Field(default=False)
 
@@ -34,6 +36,8 @@ class LoginIn(CamelModel):
     password: str = Field(min_length=1, max_length=128)
     captcha_id: str = Field(default="", max_length=64)
     captcha: str = Field(default="", max_length=16)
+    # 外部人机验证（reCAPTCHA / Turnstile）的一次性 token；内置图形码留空
+    captcha_token: str = Field(default="", max_length=4096)
 
 
 class EmailCodeIn(CamelModel):
@@ -102,6 +106,8 @@ class PasswordIn(CamelModel):
     email_code: str = Field(default="", max_length=16)
     captcha_id: str = Field(default="", max_length=64)
     captcha: str = Field(default="", max_length=16)
+    # 外部人机验证（reCAPTCHA / Turnstile）的一次性 token；内置图形码留空
+    captcha_token: str = Field(default="", max_length=4096)
 
 
 class PasswordInitIn(CamelModel):
@@ -118,6 +124,8 @@ class TwoFactorIn(CamelModel):
     email_code: str = Field(default="", max_length=16)
     captcha_id: str = Field(default="", max_length=64)
     captcha: str = Field(default="", max_length=16)
+    # 外部人机验证（reCAPTCHA / Turnstile）的一次性 token；内置图形码留空
+    captcha_token: str = Field(default="", max_length=4096)
 
 
 class TwoFactorTicketIn(CamelModel):

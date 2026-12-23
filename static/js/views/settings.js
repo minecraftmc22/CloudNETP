@@ -14,6 +14,7 @@ import { avatarMarkup } from "../ui/avatar.js";
 import { prepareAvatarFile } from "../ui/avatar-upload.js";
 import { copyText } from "../ui/clipboard.js";
 import { sendCode } from "../ui/email-code.js";
+import { bindCaptcha } from "../ui/captcha.js";
 import {
   createCredential,
   describeError as describeWebauthnError,
@@ -1052,32 +1053,28 @@ export function renderSettings(root, { tab } = {}) {
   const meta = store.get().meta || {};
   let security = null;
   let twofaWant = false;
-  let pwdCaptchaId = "";
-  let twofaCaptchaId = "";
 
   const pwdPanel = q("[data-password-panel]");
   const twofaPanel = q("[data-twofa-panel]");
   const passkeyPanel = q("[data-passkey-panel]");
+  const pwdCaptcha = bindCaptcha({
+    container: q("[data-password-panel] .captcha"),
+    action: "password",
+    onError: (message) => Toast.error(message),
+  });
+  const twofaCaptcha = bindCaptcha({
+    container: q("[data-twofa-captcha-row] .captcha"),
+    action: "twofactor",
+    onError: (message) => Toast.error(message),
+  });
 
   const emailFactorOn = () =>
     Boolean(security?.emailFactorAvailable ?? currentUser().emailVerified);
   const passkeyList = () => security?.passkeys || [];
 
   async function fetchCaptcha(which) {
-    try {
-      const data = await api.get("/api/auth/captcha");
-      if (which === "pwd") {
-        pwdCaptchaId = data.captchaId;
-        const img = q("[data-pwd-captcha-img]");
-        if (img) img.src = data.image;
-      } else {
-        twofaCaptchaId = data.captchaId;
-        const img = q("[data-twofa-captcha-img]");
-        if (img) img.src = data.image;
-      }
-    } catch {
-      /* 拿不到图就让后端在提交时报错，别把面板卡住 */
-    }
+    if (which === "pwd") await pwdCaptcha.refresh();
+    else await twofaCaptcha.refresh();
   }
 
   function updateEmailDesc(next) {
@@ -1139,8 +1136,6 @@ export function renderSettings(root, { tab } = {}) {
   q('[data-act="pwd-cancel"]')?.addEventListener("click", () => {
     if (pwdPanel) pwdPanel.hidden = true;
   });
-  q("[data-pwd-captcha-refresh]")?.addEventListener("click", () => fetchCaptcha("pwd"));
-
   q('[data-act="pwd-send"]')?.addEventListener("click", async (event) => {
     const btn = event.currentTarget;
     try {
@@ -1158,7 +1153,6 @@ export function renderSettings(root, { tab } = {}) {
     const newPassword = q("[data-pwd-new]").value;
     const confirm = q("[data-pwd-confirm]").value;
     const code = q("[data-pwd-code]").value.trim();
-    const captcha = q("[data-pwd-captcha]").value.trim();
 
     if (!oldPassword) {
       Toast.error("请输入当前密码");
@@ -1177,8 +1171,10 @@ export function renderSettings(root, { tab } = {}) {
       Toast.error("请填写邮箱验证码");
       return;
     }
-    if (!captcha) {
-      Toast.error("请输入图形验证码");
+    const capPayload = await pwdCaptcha.getPayload("password");
+    const missing = pwdCaptcha.missingMessage(capPayload);
+    if (missing) {
+      Toast.error(missing);
       return;
     }
 
@@ -1188,16 +1184,16 @@ export function renderSettings(root, { tab } = {}) {
         old_password: oldPassword,
         new_password: newPassword,
         emailCode: code,
-        captchaId: pwdCaptchaId,
-        captcha,
+        captchaId: capPayload.captchaId,
+        captcha: capPayload.captcha,
+        captchaToken: capPayload.captchaToken,
       });
       Toast.success("密码已更新，其它设备需要重新登录");
       pwdPanel.hidden = true;
     } catch (err) {
       Toast.error(err?.message || "修改失败");
-      // 图形码一次一用：失败后立刻换一张并清空输入
-      q("[data-pwd-captcha]").value = "";
-      fetchCaptcha("pwd");
+      // 人机验证凭据一次一用：失败后重置/换新
+      await pwdCaptcha.reset();
     } finally {
       btn.disabled = false;
     }
@@ -1261,8 +1257,6 @@ export function renderSettings(root, { tab } = {}) {
     if (twofaPanel) twofaPanel.hidden = true;
     paintTwofa();
   });
-  q("[data-twofa-captcha-refresh]")?.addEventListener("click", () => fetchCaptcha("twofa"));
-
   q('[data-act="twofa-send"]')?.addEventListener("click", async (event) => {
     const btn = event.currentTarget;
     try {
@@ -1278,7 +1272,6 @@ export function renderSettings(root, { tab } = {}) {
     const btn = event.currentTarget;
     const password = q("[data-twofa-password]").value;
     const code = q("[data-twofa-code]").value.trim();
-    const captcha = q("[data-twofa-captcha]").value.trim();
     if (!password) {
       Toast.error("请输入账户密码");
       return;
@@ -1287,9 +1280,14 @@ export function renderSettings(root, { tab } = {}) {
       Toast.error("请填写邮箱验证码");
       return;
     }
-    if (!emailFactorOn() && !captcha) {
-      Toast.error("请输入图形验证码");
-      return;
+    let capPayload = { captchaId: "", captcha: "", captchaToken: "" };
+    if (!emailFactorOn()) {
+      capPayload = await twofaCaptcha.getPayload("twofactor");
+      const missing = twofaCaptcha.missingMessage(capPayload);
+      if (missing) {
+        Toast.error(missing);
+        return;
+      }
     }
     btn.disabled = true;
     try {
@@ -1297,8 +1295,9 @@ export function renderSettings(root, { tab } = {}) {
         enabled: twofaWant,
         password,
         emailCode: code,
-        captchaId: twofaCaptchaId,
-        captcha,
+        captchaId: capPayload.captchaId,
+        captcha: capPayload.captcha,
+        captchaToken: capPayload.captchaToken,
       });
       applyUser(res.user);
       if (security) security.twoFactorEnabled = Boolean(res.twoFactorEnabled);
@@ -1307,10 +1306,7 @@ export function renderSettings(root, { tab } = {}) {
       Toast.success(res.twoFactorEnabled ? "两步验证已开启" : "两步验证已关闭");
     } catch (err) {
       Toast.error(err?.message || "操作失败");
-      if (!emailFactorOn()) {
-        q("[data-twofa-captcha]").value = "";
-        fetchCaptcha("twofa");
-      }
+      if (!emailFactorOn()) await twofaCaptcha.reset();
     } finally {
       btn.disabled = false;
     }

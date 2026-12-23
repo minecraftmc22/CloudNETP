@@ -7,6 +7,7 @@ import { api, escapeHtml, formatBytes, formatTime, percent } from "../api.js";
 import { H, setLang, t } from "../i18n.js";
 import { store } from "../store.js";
 import { avatarMarkup } from "../ui/avatar.js";
+import { prepareAvatarFile } from "../ui/avatar-upload.js";
 import { openAdminProfileDialog } from "../ui/admin-profile-dialog.js";
 import { renderAdminAppearance } from "../ui/admin-appearance.js";
 import { absTime } from "../ui/ban.js";
@@ -15,6 +16,7 @@ import { openMenu } from "../ui/menu.js";
 import { copyText } from "../ui/share.js";
 import { refreshNoticeBadge } from "../ui/notice.js";
 import { Toast } from "../ui/toast.js";
+import { passwordProblem } from "../password.js";
 import { checkForUpdates, updateResultHtml, applyResultHtml } from "../ui/update.js";
 import { ACCENT_PRESETS, applyAppearance, FONT_SCALES, THEMES, WALLPAPERS } from "../theme.js";
 
@@ -590,6 +592,101 @@ function securityCardMarkup(info) {
           : H`<p class="admin-hint">${t(
               "当前是单端口部署，后台域名只在分离部署（ADMIN_PORT）时生效；单端口仍使用 #/admin。"
             )}</p>`
+      }
+    </section>`;
+}
+
+function captchaCardMarkup(info) {
+  const cfg = info || {};
+  const provider = cfg.provider || "builtin";
+  const providers = [
+    ["builtin", "内置图形验证码", "服务端生成点阵图形验证码，不依赖外部网络"],
+    ["recaptcha_v2", "Google reCAPTCHA v2（复选框）", "访客勾选「我不是机器人」完成验证"],
+    ["recaptcha_v3", "Google reCAPTCHA v3（分数）", "无感验证，按评分阈值判定是否通过"],
+    ["turnstile", "Cloudflare Turnstile", "Cloudflare 提供的无感 / 交互式人机验证"],
+  ];
+  const field = (key, label, value, placeholder = "") => H`
+    <label class="field">
+      <span class="field__label">${t(label)}</span>
+      <span class="textbox"><input data-captcha-key="${key}" maxlength="300" autocomplete="off"
+        spellcheck="false" value="${escapeHtml(value || "")}" placeholder="${escapeHtml(placeholder)}"></span>
+    </label>`;
+  const secretField = (key, has, mask) => H`
+    <label class="field">
+      <span class="field__label">${t("密钥（Secret）")}</span>
+      <span class="textbox"><input data-captcha-key="${key}" type="password" maxlength="300" autocomplete="new-password"
+        placeholder="${has ? escapeHtml(t("已保存 {mask} · 留空不改", { mask: mask || "…" })) : escapeHtml(t("填写服务商后台的 Secret"))}"></span>
+    </label>`;
+  return H`
+    <section class="settings-card" data-card="captcha">
+      <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-shield"/></svg>${t("人机验证")}</div>
+      <p class="admin-hint">${t("登录、注册、修改密码与两步验证共用这里选择的人机验证方式。站点密钥公开给前端；密钥加密保存在服务端，接口只回掩码，留空表示不修改。")}</p>
+      ${
+        !info
+          ? H`<div class="admin-hint">${t("人机验证配置读取失败，刷新页面重试")}</div>`
+          : H`
+            <div class="admin-form-grid">
+              <label class="field field--wide">
+                <span class="field__label">${t("验证方式")}</span>
+                <span class="selectbox">
+                  <select data-captcha-key="provider">
+                    ${providers
+                      .map(
+                        ([id, label]) =>
+                          `<option value="${id}" ${provider === id ? "selected" : ""}>${t(label)}</option>`
+                      )
+                      .join("")}
+                  </select>
+                </span>
+              </label>
+            </div>
+            ${providers
+              .map(([id, label, desc]) => {
+                if (id === "builtin") {
+                  return H`<div data-captcha-panel="builtin" hidden>
+                    <p class="admin-hint">${t(desc)}</p>
+                  </div>`;
+                }
+                if (id === "recaptcha_v2") {
+                  return H`<div data-captcha-panel="recaptcha_v2" hidden>
+                    <p class="admin-hint">${t(desc)}</p>
+                    <div class="admin-form-grid">
+                      ${field("recaptchaV2SiteKey", "站点密钥（Site Key）", cfg.recaptchaV2SiteKey)}
+                      ${secretField("recaptchaV2Secret", cfg.hasRecaptchaV2Secret, cfg.recaptchaV2SecretMask)}
+                    </div>
+                    <p class="admin-hint">${t("reCAPTCHA v2 与 v3 的密钥类型不同，请分别填写对应版本的密钥。")}</p>
+                  </div>`;
+                }
+                if (id === "recaptcha_v3") {
+                  return H`<div data-captcha-panel="recaptcha_v3" hidden>
+                    <p class="admin-hint">${t(desc)}</p>
+                    <div class="admin-form-grid">
+                      ${field("recaptchaV3SiteKey", "站点密钥（Site Key）", cfg.recaptchaV3SiteKey)}
+                      ${secretField("recaptchaV3Secret", cfg.hasRecaptchaV3Secret, cfg.recaptchaV3SecretMask)}
+                      <label class="field">
+                        <span class="field__label">${t("通过分数阈值")}</span>
+                        <span class="textbox"><input data-captcha-key="recaptchaV3Score" data-kind="number" type="number"
+                          min="0.1" max="1" step="0.05" value="${escapeHtml(cfg.recaptchaV3Score ?? 0.5)}"></span>
+                      </label>
+                    </div>
+                    <p class="admin-hint">${t("分数范围 0.1–1.0，默认 0.5；低于阈值的请求会被判定为人机验证未通过。")}</p>
+                  </div>`;
+                }
+                return H`<div data-captcha-panel="turnstile" hidden>
+                  <p class="admin-hint">${t(desc)}</p>
+                  <div class="admin-form-grid">
+                    ${field("turnstileSiteKey", "站点密钥（Site Key）", cfg.turnstileSiteKey)}
+                    ${secretField("turnstileSecret", cfg.hasTurnstileSecret, cfg.turnstileSecretMask)}
+                  </div>
+                </div>`;
+              })
+              .join("")}
+            <div class="admin-card__foot">
+              <button class="btn btn--accent" type="button" data-act="save-captcha">${t("保存人机验证设置")}</button>
+              <span class="admin-count" data-captcha-status>${
+                provider !== "builtin" && !cfg.ready ? t("配置不完整，当前仍使用内置图形验证码") : ""
+              }</span>
+            </div>`
       }
     </section>`;
 }
@@ -2763,10 +2860,11 @@ export function renderAdmin(root, { tab } = {}) {
     let aiCfg = null;
     let quickInfo = null;
     let secInfo = null;
+    let captchaInfo = null;
     // 网易云状态可能要去网易云核对 Cookie（慢/不可达），先占位、拿到再涂，别拖住整页
     const ngAccount = { loading: true };
     try {
-      const [data, dbData, lyrData, aiData, quickData, secData] = await Promise.all([
+      const [data, dbData, lyrData, aiData, quickData, secData, captchaData] = await Promise.all([
         api.get("/api/admin/settings"),
         // 数据库卡片单独取：这一项失败不该让整个设置页白屏
         isSuperAdmin() ? api.get("/api/admin/db").catch(() => null) : Promise.resolve(null),
@@ -2774,6 +2872,7 @@ export function renderAdmin(root, { tab } = {}) {
         isSuperAdmin() ? api.get("/api/admin/ai").catch(() => null) : Promise.resolve(null),
         api.get("/api/admin/quick").catch(() => null),
         isSuperAdmin() ? api.get("/api/admin/security").catch(() => null) : Promise.resolve(null),
+        isSuperAdmin() ? api.get("/api/admin/captcha").catch(() => null) : Promise.resolve(null),
       ]);
       settings = data.settings;
       dbInfo = dbData?.db || null;
@@ -2781,6 +2880,7 @@ export function renderAdmin(root, { tab } = {}) {
       aiCfg = aiData?.config || null;
       quickInfo = quickData?.quick || null;
       secInfo = secData?.entry || null;
+      captchaInfo = captchaData?.captcha || null;
     } catch (err) {
       if (state.tab === "settings") panel.innerHTML = errorBlock(err.message);
       return;
@@ -3325,7 +3425,8 @@ export function renderAdmin(root, { tab } = {}) {
         </div>
       </section>
 
-      ${securityCardMarkup(secInfo)}`;
+      ${securityCardMarkup(secInfo)}
+      ${isSuperAdmin() ? captchaCardMarkup(captchaInfo) : ""}`;
     panel.dataset.super = isSuperAdmin() ? "1" : "0";
     syncSubTabStuck();
 
@@ -3424,6 +3525,53 @@ export function renderAdmin(root, { tab } = {}) {
           paintNeteaseCard(null);
         }
       });
+
+    (function bindCaptchaCard() {
+      const card = panel.querySelector('[data-card="captcha"]');
+      if (!card) return;
+      const sel = card.querySelector('[data-captcha-key="provider"]');
+      const status = card.querySelector("[data-captcha-status]");
+      const paint = () => {
+        if (!sel) return;
+        card.querySelectorAll("[data-captcha-panel]").forEach((pane) => {
+          pane.hidden = pane.dataset.captchaPanel !== sel.value;
+        });
+      };
+      sel?.addEventListener("change", paint);
+      paint();
+      card.querySelector('[data-act="save-captcha"]')?.addEventListener("click", async (event) => {
+        const btn = event.currentTarget;
+        const provider = sel?.value || "builtin";
+        const payload = { provider };
+        const pane = card.querySelector(`[data-captcha-panel="${provider}"]`);
+        if (pane) {
+          pane.querySelectorAll("[data-captcha-key]").forEach((input) => {
+            const key = input.dataset.captchaKey;
+            if (!key || key === "provider") return;
+            if (input.dataset.kind === "number") {
+              payload[key] = Number(input.value);
+              return;
+            }
+            const value = input.value.trim();
+            // Secret 留空表示沿用已保存的密钥；站点密钥空串表示清空该服务商配置
+            if (key.endsWith("Secret") && (!value || value === "__keep__")) return;
+            payload[key] = value;
+          });
+        }
+        btn.disabled = true;
+        if (status) status.textContent = t("正在保存…");
+        try {
+          await api.put("/api/admin/captcha", payload);
+          Toast.success(t("人机验证设置已保存"));
+          await showSettings();
+        } catch (err) {
+          if (status) status.textContent = err?.message || t("保存失败");
+          Toast.error(err?.message || t("保存失败"));
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    })();
 
     panel.querySelectorAll("[data-save]").forEach((btn) => {
       btn.addEventListener("click", () => saveCard(btn));
@@ -5522,17 +5670,57 @@ export function renderAdmin(root, { tab } = {}) {
       return;
     }
     if (state.tab !== "personal") return;
-    setSub(t("当前管理员专属的外观与看板娘偏好，不影响其他管理员"));
+    setSub(t("当前管理员专属的个人资料、外观与看板娘偏好，不影响其他管理员"));
     const admin = currentAdmin();
     panel.innerHTML = H`
       <div class="settings admin-personal-settings">
         <section class="settings-card" data-card="personal-profile">
-          <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-user"/></svg>${t("我的后台账号")}</div>
+          <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-user"/></svg>${t("个人资料")}</div>
           <div class="settings-card__body">
-            <div class="admin-facts">
-              <div><span>${t("管理员用户名")}</span><b>${escapeHtml(admin.username || "")}</b></div>
-              <div><span>${t("角色")}</span><b>${isSuperAdmin() ? t("超级管理员") : t("管理员")}</b></div>
-              <div><span>${t("说明")}</span><b>${t("个人设置仅限外观与看板娘，不包含站点设置")}</b></div>
+            <div class="profile">
+              <button class="profile__avatar" type="button" data-admin-avatar-pick title="${t("更换头像")}">
+                <span class="profile__avatar-inner" data-admin-avatar>${avatarMarkup(admin)}</span>
+                <span class="profile__avatar-mask">
+                  <svg class="icon icon--s"><use href="#i-image"/></svg>
+                  <span>${t("更换")}</span>
+                </span>
+                <span class="profile__spinner" data-admin-avatar-busy hidden><span class="spinner"></span></span>
+              </button>
+              <div class="profile__fields">
+                <label class="field">
+                  <span class="field__label">${t("昵称")}</span>
+                  <span class="textbox">
+                    <input type="text" data-admin-field="displayName" maxlength="32" autocomplete="nickname"
+                           value="${escapeHtml(admin.displayName || admin.username || "")}">
+                  </span>
+                </label>
+                <label class="field">
+                  <span class="field__label">${t("简介")}</span>
+                  <span class="textbox">
+                    <input type="text" data-admin-field="bio" maxlength="200" autocomplete="off"
+                           placeholder="${t("一句话介绍自己（最多 200 字）")}"
+                           value="${escapeHtml(admin.bio || "")}">
+                  </span>
+                </label>
+                <div class="profile__foot">
+                  <span class="muted">${t("登录名 <b>{name}</b> 不可修改 · 角色：{role}", {
+                    name: escapeHtml(admin.username || "—"),
+                    role: isSuperAdmin() ? t("超级管理员") : t("管理员"),
+                  })}</span>
+                  <span style="flex:1"></span>
+                  <button class="btn btn--subtle" type="button" data-admin-avatar-clear
+                          ${admin.avatarUrl ? "" : "hidden"}>${t("移除头像")}</button>
+                  <button class="btn btn--accent" type="button" data-admin-profile-save>${t("保存资料")}</button>
+                </div>
+              </div>
+              <input type="file" accept="image/*" hidden data-admin-avatar-input>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row__main">
+                <div class="setting-row__label">${t("登录密码")}</div>
+                <div class="setting-row__desc">${t("修改后其它设备上的后台登录状态会立即失效")}</div>
+              </div>
+              <button class="btn" type="button" data-admin-password>${t("修改密码")}</button>
             </div>
           </div>
         </section>
@@ -5600,6 +5788,154 @@ export function renderAdmin(root, { tab } = {}) {
       appearanceController.abort();
       appearanceCleanup?.();
     };
+
+    /* --- 个人资料：头像 / 昵称 / 简介 / 修改密码 --- */
+    function applyAdminProfile(next) {
+      if (!next) return;
+      const ctx = store.get().admin || {};
+      const prevUser = store.get().user || {};
+      const userNext = {
+        ...prevUser,
+        username: next.username || prevUser.username,
+        displayName: next.displayName || next.username || prevUser.displayName,
+        bio: next.bio || "",
+        avatarUrl: next.avatarUrl || null,
+      };
+      store.set({
+        admin: { ...ctx, admin: { ...(ctx.admin || {}), ...next } },
+        user: userNext,
+      });
+      const avatarBox = panel.querySelector("[data-admin-avatar]");
+      if (avatarBox) avatarBox.innerHTML = avatarMarkup(userNext);
+      const clearBtn = panel.querySelector("[data-admin-avatar-clear]");
+      if (clearBtn) clearBtn.hidden = !next.avatarUrl;
+      const nameInput = panel.querySelector('[data-admin-field="displayName"]');
+      if (nameInput) nameInput.value = next.displayName || next.username || "";
+      const bioInput = panel.querySelector('[data-admin-field="bio"]');
+      if (bioInput) bioInput.value = next.bio || "";
+      const topAvatar = document.getElementById("user-avatar");
+      if (topAvatar) topAvatar.innerHTML = avatarMarkup(userNext);
+      const topName = document.getElementById("user-name");
+      if (topName) topName.textContent = userNext.displayName || userNext.username || "";
+    }
+
+    const profileAvatarInput = panel.querySelector("[data-admin-avatar-input]");
+    const profileAvatarBusy = panel.querySelector("[data-admin-avatar-busy]");
+    const profileClearBtn = panel.querySelector("[data-admin-avatar-clear]");
+    profileClearBtn?.addEventListener("click", async () => {
+      const ok = await Dialog.confirm({
+        title: t("移除头像"),
+        message: t("移除后会显示昵称首字，随时可以重新上传。"),
+        confirmText: t("移除"),
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.del("/api/admin/me/avatar");
+        applyAdminProfile(res.admin);
+        Toast.success(t("头像已移除"));
+      } catch (err) {
+        Toast.error(err?.message || t("移除失败"));
+      }
+    });
+    panel.querySelector("[data-admin-avatar-pick]")?.addEventListener("click", () => profileAvatarInput?.click());
+    profileAvatarInput?.addEventListener("change", async () => {
+      const file = profileAvatarInput.files?.[0];
+      profileAvatarInput.value = "";
+      if (!file) return;
+      if (profileAvatarBusy) profileAvatarBusy.hidden = false;
+      try {
+        const blob = await prepareAvatarFile(file);
+        const res = await api.raw("/api/admin/me/avatar", blob, "PUT");
+        applyAdminProfile(res.admin);
+        Toast.success(t("头像已更新"));
+      } catch (err) {
+        Toast.error(err?.message || t("头像上传失败"));
+      } finally {
+        if (profileAvatarBusy) profileAvatarBusy.hidden = true;
+      }
+    });
+    panel.querySelector("[data-admin-profile-save]")?.addEventListener("click", async (event) => {
+      const btn = event.currentTarget;
+      const nameEl = panel.querySelector('[data-admin-field="displayName"]');
+      const bioEl = panel.querySelector('[data-admin-field="bio"]');
+      const name = nameEl?.value.trim() || "";
+      if (!name) {
+        Toast.error(t("昵称不能为空"));
+        nameEl?.focus();
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await api.patch("/api/admin/me/profile", {
+          displayName: name,
+          bio: bioEl?.value.trim() || "",
+        });
+        applyAdminProfile(res.admin);
+        Toast.success(t("资料已保存"));
+      } catch (err) {
+        Toast.error(err?.message || t("保存失败"));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    panel.querySelector('[data-admin-field="displayName"]')?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") panel.querySelector("[data-admin-profile-save]")?.click();
+    });
+    panel.querySelector("[data-admin-password]")?.addEventListener("click", async () => {
+      const html = H`
+        <div class="password-dialog">
+          <label class="field">
+            <span class="field__label">${t("当前密码")}</span>
+            <span class="textbox"><input type="password" name="oldPassword" autocomplete="current-password" maxlength="128"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("新密码")}</span>
+            <span class="textbox"><input type="password" name="newPassword" autocomplete="new-password" maxlength="128"
+              placeholder="${t("至少 8 位，含数字和小写字母")}"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("确认新密码")}</span>
+            <span class="textbox"><input type="password" name="confirmPassword" autocomplete="new-password" maxlength="128"
+              placeholder="${t("再输入一次")}"></span>
+          </label>
+        </div>`;
+      await Dialog.custom({
+        title: t("修改密码"),
+        html,
+        confirmText: t("保存"),
+        cancelText: t("取消"),
+        onMount(el) {
+          el.querySelector('input[name="oldPassword"]')?.focus();
+        },
+        async onSubmit(el) {
+          const oldPassword = el.querySelector('input[name="oldPassword"]')?.value || "";
+          const newPassword = el.querySelector('input[name="newPassword"]')?.value || "";
+          const confirmPassword = el.querySelector('input[name="confirmPassword"]')?.value || "";
+          if (!oldPassword) {
+            Toast.error(t("请输入当前密码"));
+            return false;
+          }
+          const problem = passwordProblem(newPassword);
+          if (problem) {
+            Toast.error(problem);
+            return false;
+          }
+          if (newPassword !== confirmPassword) {
+            Toast.error(t("两次输入的新密码不一致"));
+            return false;
+          }
+          try {
+            await api.put("/api/admin/auth/password", { oldPassword, newPassword });
+            Toast.success(t("密码已更新，其它设备需要重新登录"));
+            return true;
+          } catch (err) {
+            Toast.error(err?.message || t("保存失败"));
+            return false;
+          }
+        },
+      });
+    });
 
     panel.querySelector("[data-pf-save-ai]")?.addEventListener("click", async (event) => {
       const btn = event.currentTarget;

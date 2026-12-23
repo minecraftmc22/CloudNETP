@@ -11,7 +11,7 @@ import time
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,7 @@ from .. import dav_auth as da
 from .. import db_failover
 from .. import email_code
 from .. import job_queue
+from .. import human_verify as hv
 from .. import lyrics_config
 from .. import lyrics_service
 from .. import mail_config
@@ -551,6 +552,34 @@ def update_security(
     )
     db.commit()
     return {"entry": admin_entry.snapshot(db, can_edit=True)}
+
+
+# --------------------------------------------------------------------------- #
+# 人机验证（内置图形码 / reCAPTCHA v2/v3 / Cloudflare Turnstile）
+# --------------------------------------------------------------------------- #
+@router.get("/captcha")
+def get_captcha_settings(db: DbSession, _: SuperUser) -> dict:
+    return {"captcha": hv.admin_snapshot(db)}
+
+
+@router.put("/captcha")
+def save_captcha_settings(
+    request: Request, db: DbSession, me: SuperUser, payload: dict = Body(default={})
+) -> dict:
+    check_origin(request)
+    try:
+        snapshot = hv.save(db, payload)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    admin_auth.log_admin_action(
+        db,
+        "admin_captcha_save",
+        me.id,
+        {"provider": snapshot.get("provider"), "activeProvider": snapshot.get("activeProvider")},
+        request,
+    )
+    db.commit()
+    return {"captcha": snapshot}
 
 
 # --------------------------------------------------------------------------- #

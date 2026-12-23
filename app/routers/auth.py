@@ -23,6 +23,7 @@ from .. import admin_service
 from .. import ban_service
 from .. import captcha as cap
 from .. import email_code
+from .. import human_verify as hv
 from .. import job_queue
 from .. import shared_state
 from .. import mail_config
@@ -342,8 +343,18 @@ def meta(db: Session = Depends(get_db)) -> dict:
 
 
 @router.get("/auth/captcha")
-def get_captcha(request: Request) -> dict:
-    """签发一张图形验证码。码只存在服务端，前端拿到的是渲染好的 SVG。"""
+def get_captcha(request: Request, db: Session = Depends(get_db)) -> dict:
+    """签发一张图形验证码，或返回当前外部人机验证服务商的公开配置。"""
+    public = hv.public_config(db)
+    if public.get("provider") != "builtin":
+        # 外部服务商（reCAPTCHA / Turnstile）由前端加载脚本并生成 token，不在服务端建图
+        return {
+            "provider": public["provider"],
+            "siteKey": public.get("siteKey", ""),
+            "captchaId": "",
+            "image": "",
+            "expiresIn": 0,
+        }
     try:
         cid, svg = cap.issue(client_ip(request))
     except cap.TooManyRequests:
@@ -352,6 +363,7 @@ def get_captcha(request: Request) -> dict:
         ) from None
     encoded = base64.b64encode(svg.encode("utf-8")).decode("ascii")
     return {
+        "provider": "builtin",
         "captchaId": cid,
         "image": f"data:image/svg+xml;base64,{encoded}",
         "expiresIn": cap.CODE_TTL_SECONDS,
@@ -396,7 +408,7 @@ def register(
     if problem:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
 
-    passed, reason = cap.verify(payload.captcha_id, payload.captcha)
+    passed, reason = hv.verify_request(db, request, payload, "register")
     if not passed:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
 
@@ -479,7 +491,7 @@ def login(
     failures = _recent_failures(key)
     need_captcha = failures >= CAPTCHA_AFTER_FAILURES
     if need_captcha:
-        passed, reason = cap.verify(payload.captcha_id, payload.captcha)
+        passed, reason = hv.verify_request(db, request, payload, "login")
         if not passed:
             # 验证码错不算密码失败，但照样要换一张新的
             return _auth_error(reason, True, failures)
@@ -1035,7 +1047,7 @@ def update_two_factor(
         via = "email"
     else:
         # 没有邮箱因子：用图形验证码兜底（证明是活人在操作，不是纯脚本）
-        passed, reason = cap.verify(payload.captcha_id, payload.captcha)
+        passed, reason = hv.verify_request(db, request, payload, "twofactor")
         if not passed:
             return JSONResponse(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1975,7 +1987,7 @@ def change_password(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "新密码不能与原密码相同")
 
     # 人机验证码先过：一次性但能立刻换图，失败了不用等发码冷却
-    passed, reason = cap.verify(payload.captcha_id, payload.captcha)
+    passed, reason = hv.verify_request(db, request, payload, "password")
     if not passed:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,

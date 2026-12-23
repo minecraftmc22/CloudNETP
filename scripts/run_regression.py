@@ -79,6 +79,8 @@ GROUPS: dict[str, list[str]] = {
     "admin": [
         "admin_split_smoke",
         "admin_migration_smoke",
+        "human_verify_smoke",
+        "human_verify_ui",
         "admin_account_split_ui",
     ],
 }
@@ -95,6 +97,7 @@ ALL_ORDER = [
     "features_081_smoke",
     "admin_split_smoke",
     "admin_migration_smoke",
+    "human_verify_smoke",
     "security_smoke",
     "quick_smoke",
     "quick2_smoke",

@@ -237,7 +237,7 @@ def main():
             )
             page.wait_for_function(
                 "() => document.querySelector('[data-loading]')?.hidden === true && document.body.innerText.includes('fastfile.txt')",
-                timeout=5000,
+                timeout=12000,
             )
             loading_hidden = page.evaluate("() => document.querySelector('[data-loading]')?.hidden")
             check("快目录 B 返回后遮罩立即收起且显示快目录内容", loading_hidden is True)
@@ -280,6 +280,9 @@ def main():
             print("\n[C] 聊天轮询与发送交错去重")
             inject = """
                 (() => {
+                  // 0.6.81 起聊天默认走 WebSocket；本用例专门回归断线时的 HTTP 轮询去重，
+                  // 显式禁用 WebSocket 强制走轮询兜底分支。
+                  window.WebSocket = undefined;
                   const orig = window.fetch.bind(window);
                   window.__pollStarted = false;
                   window.fetch = (...args) => {

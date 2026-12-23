@@ -133,11 +133,15 @@ def main() -> int:
             con.execute(stmt)
         except sqlite3.OperationalError:
             pass
+    # 0.7.0 起普通用户不再有后台角色：取「已迁移到 admin_accounts 且保留普通身份的站长」。
+    # 页面里 #/admin 的快捷设置卡片靠普通云盘会话的站长 fallback 进入后台。
     admin = con.execute(
-        "select id, username, token_version from users where role = 1 order by id limit 1"
+        "select u.id, u.username, u.token_version from admin_accounts a"
+        " join users u on u.id = a.legacy_user_id"
+        " where a.is_super = 1 and a.disabled = 0 order by a.id limit 1"
     ).fetchone()
     if not admin:
-        raise SystemExit("库里没有管理员")
+        raise SystemExit("库里没有已关联普通账号的站长（admin_accounts）")
     con.execute("update users set password_hash=? where id=?", (hash_password(PASSWORD), admin[0]))
     try:
         con.execute("update user_settings set quick_terms_at=datetime('now') where user_id=?", (admin[0],))

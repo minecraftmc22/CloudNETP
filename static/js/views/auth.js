@@ -11,6 +11,7 @@ import { H, LANGS, getLang, setLang, t } from "../i18n.js";
 import { PASSWORD_MAX, passwordProblem, strengthOf } from "../password.js";
 import { renderAnnounce } from "../ui/announce.js";
 import { sendCode } from "../ui/email-code.js";
+import { bindCaptcha } from "../ui/captcha.js";
 import {
   describeError as describeWebauthnError,
   getAssertion,
@@ -513,34 +514,30 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   // 首次渲染不播切换动画；只有用户真的在登录 / 注册之间来回点时才有方向
   let shownMode = null;
   let regStep = 1;
-  let captchaId = "";
   let usernameTimer = 0;
   let usernameOk = false;
+  const captchaCtrl = bindCaptcha({
+    container: el("[data-f-captcha] .captcha"),
+    action: "login",
+    onError: (message) => showError(message),
+  });
 
-  /* ---------- 验证码 ---------- */
+  /* ---------- 人机验证（内置图形码 / reCAPTCHA / Turnstile） ---------- */
   async function refreshCaptcha() {
-    captchaImg.removeAttribute("src");
-    try {
-      const data = await api.get("/api/auth/captcha");
-      captchaId = data.captchaId;
-      captchaImg.src = data.image;
-    } catch (err) {
-      captchaId = "";
-      showError(err instanceof ApiError ? err.message : "验证码加载失败");
-    }
+    captchaImg?.removeAttribute("src");
+    await captchaCtrl.refresh();
   }
 
   function showCaptcha(needRefresh = true) {
     if (captchaField.hidden) {
       captchaField.hidden = false;
-      if (needRefresh) refreshCaptcha();
+      if (needRefresh) void refreshCaptcha();
     }
   }
 
   function hideCaptcha() {
     captchaField.hidden = true;
-    captchaId = "";
-    form.querySelector('[name="captcha"]').value = "";
+    captchaCtrl.clear();
   }
 
   /* ---------- 注册分步：先账号，再密码 ---------- */
@@ -571,8 +568,6 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
 
   // 只在本地挡明显错的格式，真正的校验仍然在服务端
   const looksLikeEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-
-  el("[data-captcha-refresh]").addEventListener("click", refreshCaptcha);
 
   /* ---------- 分段切换 ---------- */
   function layoutThumb() {
@@ -1056,7 +1051,6 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
     const confirm = form.querySelector('[name="confirm"]').value;
     const email = form.querySelector('[name="email"]').value.trim();
     const emailCode = emailCodeInput?.value.trim() || "";
-    const captcha = form.querySelector('[name="captcha"]').value.trim();
 
     if (mode === "login") {
       if (!account) return showError("请输入用户名或邮箱");
@@ -1090,7 +1084,6 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         confirmInput?.focus();
         return showError("两次输入的密码不一致");
       }
-      if (!captcha) return showError("请输入图形验证码");
     }
 
     // 登录与注册都要先同意协议；未勾选时把勾选行抖一下，比只飘一行字更容易看见
@@ -1102,6 +1095,15 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
       }
       agreeInput?.focus();
       return showError("请先阅读并同意《用户协议》和《隐私政策》");
+    }
+
+    // 人机验证在真正提交前再取一次 payload：reCAPTCHA v3 需要现取 token，
+    // 内置图形码则从输入框读当前值。登录页只有服务端要求时才显示验证码框。
+    let capPayload = { captchaId: "", captcha: "", captchaToken: "" };
+    if (!captchaField.hidden) {
+      capPayload = await captchaCtrl.getPayload(mode === "register" ? "register" : "login");
+      const missing = captchaCtrl.missingMessage(capPayload);
+      if (missing) return showError(missing);
     }
 
     submit.dataset.busy = "1";
@@ -1122,8 +1124,9 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         const data = await api.post("/api/auth/login", {
           username: account,
           password,
-          captchaId,
-          captcha,
+          captchaId: capPayload.captchaId,
+          captcha: capPayload.captcha,
+          captchaToken: capPayload.captchaToken,
         });
         restore();
         // 两步验证：会话还没建立，先拿票据走第二步
@@ -1139,8 +1142,9 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
           password,
           email: email || null,
           emailCode,
-          captchaId,
-          captcha,
+          captchaId: capPayload.captchaId,
+          captcha: capPayload.captcha,
+          captchaToken: capPayload.captchaToken,
           // 服务端也会校验：前端只是提前拦一次，接口不允许绕过
           agree: true,
         });
@@ -1169,11 +1173,9 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
         apiErr?.payload?.needCaptcha ||
         captchaVisible
       ) {
-        showCaptcha();
-        // 一张码只能试一次：失败后立刻换新图并清空输入，
-        // 否则用户会拿着已经作废的旧图重试，白白多错一次
-        form.querySelector('[name="captcha"]').value = "";
-        refreshCaptcha();
+        // 一张码只能试一次：失败后立刻换新或重置组件，避免拿作废凭据重试
+        if (captchaField.hidden) showCaptcha();
+        else void captchaCtrl.reset();
       } else if (mode === "login" || regStep === 1) {
         hideCaptcha();
       }

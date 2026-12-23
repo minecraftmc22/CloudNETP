@@ -310,6 +310,121 @@ def change_password(
 
 
 # --------------------------------------------------------------------------- #
+# 后台个人资料：头像 / 昵称 / 简介（与普通用户设置·个人资料同构）
+# --------------------------------------------------------------------------- #
+def _clean_admin_display_name(raw: str) -> str | None:
+    """昵称只做长度与控制字符校验；空串表示清空（回落到用户名）。"""
+    name = " ".join(str(raw or "").split())
+    if not name:
+        return None
+    if len(name) > ps.DISPLAY_NAME_MAX:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"昵称最多 {ps.DISPLAY_NAME_MAX} 个字符"
+        )
+    if any(ord(ch) < 32 for ch in name):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "昵称不能包含控制字符")
+    return name
+
+
+@router.patch("/me/profile")
+def update_my_profile(
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+    payload: dict = Body(default={}),
+) -> dict:
+    check_origin(request)
+    if not isinstance(payload, dict):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "资料格式不正确")
+    changed: list[str] = []
+    if "displayName" in payload or "display_name" in payload:
+        raw = payload.get("displayName") if "displayName" in payload else payload.get("display_name")
+        admin.display_name = _clean_admin_display_name(str(raw or ""))
+        changed.append("displayName")
+    if "bio" in payload:
+        bio = str(payload.get("bio") or "").strip()
+        if len(bio) > ps.BIO_MAX:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"简介最多 {ps.BIO_MAX} 个字符")
+        admin.bio = bio or None
+        changed.append("bio")
+    if changed:
+        admin.updated_at = utcnow()
+        admin_auth.log_admin_action(
+            db, "admin_profile_update", admin.id, {"fields": changed}, request
+        )
+        db.commit()
+        db.refresh(admin)
+    return {"admin": admin_auth.admin_payload(db, admin)}
+
+
+@router.put("/me/avatar")
+async def upload_my_avatar(
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+) -> dict:
+    """管理员头像：原始字节上传，服务端裁方图 + 缩到 256px。"""
+    check_origin(request)
+    declared = request.headers.get("content-length")
+    if declared and declared.isascii() and declared.isdigit() and int(declared) > ps.AVATAR_MAX_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "头像不能超过 4 MB")
+    raw = await read_body_limited(request, ps.AVATAR_MAX_BYTES)
+    if not raw:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有收到图片数据")
+    try:
+        name = ps.save_avatar(admin.id, raw)
+    except ValueError as exc:
+        if str(exc) == "too-large":
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "头像不能超过 4 MB"
+            ) from None
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "图片读取失败，请换一张试试") from None
+    except Exception:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "无法识别这张图片，请用 png / jpg / webp"
+        ) from None
+    old = admin.avatar
+    admin.avatar = name
+    admin.updated_at = utcnow()
+    admin_auth.log_admin_action(db, "admin_avatar_update", admin.id, None, request)
+    db.commit()
+    db.refresh(admin)
+    ps.drop_avatar(old)
+    return {"admin": admin_auth.admin_payload(db, admin)}
+
+
+@router.delete("/me/avatar")
+def remove_my_avatar(
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+) -> dict:
+    check_origin(request)
+    old = admin.avatar
+    if old:
+        admin.avatar = None
+        admin.updated_at = utcnow()
+        admin_auth.log_admin_action(db, "admin_avatar_remove", admin.id, None, request)
+        db.commit()
+        db.refresh(admin)
+        ps.drop_avatar(old)
+    return {"admin": admin_auth.admin_payload(db, admin)}
+
+
+@router.get("/me/avatar/{name}")
+def get_admin_avatar(name: str, admin: CurrentAdmin):
+    """管理员之间互相可见头像（管理员列表 / 顶部栏）；文件名带 12 位随机段。"""
+    path = ps.avatar_path(name)
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "头像不存在")
+    return FileResponse(
+        path,
+        media_type=ps.avatar_media_type(name),
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
+# --------------------------------------------------------------------------- #
 # 个人设置：只允许外观与看板娘，独立 admin_settings
 # --------------------------------------------------------------------------- #
 _SETTING_ALIASES = {
