@@ -2268,6 +2268,11 @@ export function renderAdmin(root, { tab } = {}) {
                 ${escapeHtml(item.displayName || item.username)}
                 <span class="muted">@${escapeHtml(item.username)} #${item.userId}</span>
                 ${item.isSuper ? H`<span class="admin-badge is-super">${t("超级管理员")}</span>` : item.role === 1 ? H`<span class="admin-badge is-ok">${t("管理员")}</span>` : ""}
+                ${
+                  item.aiAudit
+                    ? H`<span class="admin-badge is-ai">${t("AI 审核")} · ${t((AI_VERDICT[item.aiAudit.verdict] || AI_VERDICT.uncertain).label)}</span>`
+                    : ""
+                }
               </span>
               <span class="appeal-item__time">${escapeHtml(absTime(item.createdAt))}</span>
             </div>
@@ -2296,9 +2301,13 @@ export function renderAdmin(root, { tab } = {}) {
                 ? H`<div class="appeal-item__actions">
                     <button class="btn btn--accent btn--sm" type="button" data-approve>${t("通过并解封")}</button>
                     <button class="btn btn--subtle btn--sm" type="button" data-reject>${t("驳回")}</button>
+                    ${item.aiAudit ? H`<button class="btn btn--subtle btn--sm" type="button" data-ai-view>${t("查看 AI 回答/思考")}</button>` : ""}
+                    <button class="btn btn--subtle btn--sm" type="button" data-reaudit>${t("重审")}</button>
                     <button class="btn btn--subtle btn--sm" type="button" data-logs>${t("查看该用户日志")}</button>
                   </div>`
                 : H`<div class="appeal-item__actions">
+                    ${item.aiAudit ? H`<button class="btn btn--subtle btn--sm" type="button" data-ai-view>${t("查看 AI 回答/思考")}</button>` : ""}
+                    <button class="btn btn--subtle btn--sm" type="button" data-reaudit>${t("重审")}</button>
                     <button class="btn btn--subtle btn--sm" type="button" data-logs>${t("查看该用户日志")}</button>
                   </div>`
             }
@@ -2322,6 +2331,8 @@ export function renderAdmin(root, { tab } = {}) {
         });
         card.querySelector("[data-approve]")?.addEventListener("click", () => review(item, true));
         card.querySelector("[data-reject]")?.addEventListener("click", () => review(item, false));
+        card.querySelector("[data-ai-view]")?.addEventListener("click", () => showAiAnswer(item));
+        card.querySelector("[data-reaudit]")?.addEventListener("click", () => reaudit(item));
       });
 
       pagerEl.innerHTML = pagerHtml(state.appeals.page, data.total, PAGE_SIZE);
@@ -2333,6 +2344,51 @@ export function renderAdmin(root, { tab } = {}) {
           loadAppeals();
         });
       });
+    }
+
+    function showAiAnswer(item) {
+      const ai = item.aiAudit;
+      if (!ai) return;
+      const meta = AI_VERDICT[ai.verdict] || AI_VERDICT.uncertain;
+      const banText =
+        ai.banDays === 0
+          ? t("永久封禁")
+          : ai.banDays != null
+            ? t("{n} 天", { n: ai.banDays })
+            : t("保持现有封禁时间");
+      Dialog.alert({
+        title: t("AI 审核结果"),
+        message: H`
+          <div class="ai-answer">
+            <p><b>${t("结论")}：</b>${t(meta.label)} · ${Number(ai.confidence || 0)}%</p>
+            <p><b>${t("判断依据")}：</b>${escapeHtml(ai.reason || "")}</p>
+            <p><b>${t("给用户的回复")}：</b>${escapeHtml(ai.userReply || "")}</p>
+            <p><b>${t("建议封禁")}：</b>${banText}</p>
+            <p><b>${t("模型")}：</b>${escapeHtml(ai.model || "")}</p>
+            <details>
+              <summary>${t("查看 AI 思考/原始输出")}</summary>
+              <pre style="white-space:pre-wrap">${escapeHtml(ai.raw || ai.reason || "")}</pre>
+            </details>
+          </div>`,
+        confirmText: t("关闭"),
+      });
+    }
+
+    async function reaudit(item) {
+      const ok = await Dialog.confirm({
+        title: t("重新 AI 审核"),
+        message: t("会用当前申诉材料重新调用 AI 审核并覆盖之前的 AI 结论；不会自动处置，仍需你决定是否通过或驳回。"),
+        confirmText: t("重审"),
+        cancelText: t("取消"),
+      });
+      if (!ok) return;
+      try {
+        await api.post(`/api/admin/appeals/${item.id}/ai-reaudit`, {});
+        Toast.success(t("已重新 AI 审核"));
+        loadAppeals();
+      } catch (err) {
+        Toast.error(err.message || t("重审失败"));
+      }
     }
 
     async function review(item, approve) {

@@ -467,7 +467,7 @@ def settings_payload(db: Session) -> dict:
         "appealAttachVideoMb": num("appeal_attach_video_mb") or 100,
         "appealAttachFileMb": num("appeal_attach_file_mb") or 50,
         # 站点默认外观：对没自己选过壁纸 / 主题色 / 主题风格的用户生效
-        "defaultWallpaper": values.get("default_wallpaper", "sakura") or "sakura",
+        "defaultWallpaper": values.get("default_wallpaper", "black") or "black",
         "defaultAccentColor": values.get("default_accent_color", "#c084fc") or "#c084fc",
         "defaultThemeStyle": values.get("default_theme_style", "classic") or "classic",
         # 站点默认字号缩放百分比（85–130，100 = 标准）

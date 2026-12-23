@@ -116,12 +116,13 @@
   flex: none;
 }
 
-/* 系统设置页：卡片在超宽屏会被拉成一条长带 —— 左边标签、右边按钮隔着上千米，
-   数值孤零零飘在行尾。按阅读宽度收一下（用户设置页 .settings 也是 760px 这个路子）。
-   只认「系统设置」这一页，用户/日志那些表格该铺满照样铺满。 */
+/* 系统设置页：卡片铺满内容区，不按阅读宽度收窄（用户要求后台系统/个人设置卡片全宽）。 */
 .admin-body[data-tab="settings"] > .settings-card {
   width: 100%;
-  max-width: 1000px;
+  max-width: none;
+}
+.admin-body[data-tab="personal"] .settings {
+  max-width: none;
 }
 
 /* 系统设置二级标签页：站点 / 功能 / 系统。
@@ -137,7 +138,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  max-width: 1000px;
+  max-width: none;
   padding: 2px 0 10px;
   background-color: transparent;
   border-bottom: 1px solid transparent;
@@ -1655,9 +1656,10 @@
   display: none !important;
 }
 
-/* 后台看板娘位于右侧时，由脚本按实际位置写入安全留白；拖到左侧或被隐藏时不挤占主内容 */
+/* 后台卡片铺满内容区（去掉 1000px 阅读宽度上限）；看板娘右侧留一个固定留白，
+   拖动 / 隐藏看板娘都不改变卡片宽度，按钮也不会被右下角看板娘挡住。 */
 :root[data-admin-mode="1"] .admin-layout {
-  padding-right: var(--admin-mascot-gutter, 0px);
+  padding-right: 236px;
 }
 @media (max-width: 720px) {
   :root[data-admin-mode="1"] .admin-layout {

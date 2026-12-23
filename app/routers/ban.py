@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from .. import appeal_attach_service as attach_svc
 from .. import admin_auth, ban_service
+from .. import ai_audit_service
 from .. import notice_service
 from .. import session_service
 from .. import settings_store
@@ -34,7 +35,7 @@ from .. import share_service, storage
 from ..config import settings
 from ..db import get_db
 from ..deps import require_admin
-from ..models import AdminAccount, AppealAttachment, BanAppeal, User, utcnow
+from ..models import AdminAccount, AiAudit, AppealAttachment, BanAppeal, User, utcnow
 from ..schemas import AdminAppealReviewIn, AppealAttachIn, BanAppealIn
 from ..security import check_origin, decode_token, verify_ban_ticket
 from ..user_service import iso, log_action
@@ -358,6 +359,15 @@ def list_appeals(
     ).all()
 
     attachments = attach_svc.by_appeals(db, [row.id for row, _user in rows])
+    appeal_ids = [row.id for row, _user in rows]
+    ai_map: dict[int, AiAudit] = {}
+    if appeal_ids:
+        for review in db.scalars(
+            select(AiAudit).where(
+                AiAudit.target_type == "appeal", AiAudit.target_id.in_(appeal_ids)
+            )
+        ).all():
+            ai_map[review.target_id] = review
     items = []
     for row, user in rows:
         items.append(
@@ -378,6 +388,7 @@ def list_appeals(
                 "isSuper": bool(user.is_super),
                 "banned": bool(user.banned),
                 "currentBan": ban_service.info(user) if user.banned else None,
+                "aiAudit": ai_audit_service.ai_dict(ai_map[row.id]) if row.id in ai_map else None,
             }
         )
     return {"items": items, "total": total, "page": page, "pageSize": page_size}
@@ -425,3 +436,18 @@ def review_appeal(
         ),
         "banned": bool(target.banned),
     }
+
+
+@router.post("/admin/appeals/{appeal_id}/ai-reaudit")
+def ai_reaudit_appeal(
+    appeal_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    me: AdminAccount = Depends(require_admin),
+) -> dict:
+    """管理员在申诉列表里对某一条重新调用 AI 审核（不自动处置）。"""
+    check_origin(request)
+    try:
+        return ai_audit_service.rerun_appeal(db, appeal_id, admin_id=me.id)
+    except ai_audit_service.AiAuditError as exc:
+        raise HTTPException(exc.status, exc.message) from None

@@ -369,6 +369,26 @@ def _audit_row(db: Session, kind: str, target_id: int) -> AiAudit | None:
     )
 
 
+def ai_dict(review: AiAudit) -> dict[str, Any]:
+    """把 ai_audits 一行序列化成前端（AI 审核页 / 申诉列表）统一结构。
+
+    除结论与判断依据外，把模型原始输出 raw 也带出去——它是目前能提供的最接近
+    「思考过程」的落库材料（调用侧是非流式，没有独立 reasoning 通道）。
+    """
+    return {
+        "verdict": review.verdict,
+        "reason": review.reason or "",
+        "userReply": review.user_reply or "",
+        "banDays": review.ban_days,
+        "confidence": review.confidence,
+        "model": review.model,
+        "applied": bool(review.applied),
+        "appliedAt": iso(review.applied_at),
+        "updatedAt": iso(review.updated_at),
+        "raw": (review.raw or "")[:20000],
+    }
+
+
 def run(
     db: Session,
     kind: str,
@@ -448,6 +468,35 @@ def run(
         "banDays": ban_days,
         "model": cfg["model"],
     }
+
+
+def rerun_appeal(
+    db: Session, appeal_id: int, *, admin_id: int | None = None
+) -> dict[str, Any]:
+    """对一条申诉重新调用 AI 审核（管理员手动重审）。
+
+    已处理 / 自动驳回的申诉在 build_subject 里只接受 pending，这里先重置为
+    pending 再跑；重审本身不处置，只刷新 AI 结论，处置仍由管理员决定。
+    """
+    row = db.get(BanAppeal, int(appeal_id))
+    if row is None:
+        raise AiAuditError("申诉不存在", 404)
+    if row.status != "pending":
+        row.status = "pending"
+        row.reply = None
+        row.handled_by = None
+        row.handled_at = None
+        db.flush()
+    result = run(db, "appeal", row.id, admin_id=admin_id)
+    _log_admin(
+        db,
+        "admin_appeal_reaudit",
+        admin_id,
+        {"appealId": row.id, "verdict": result["verdict"]},
+    )
+    db.commit()
+    review = _audit_row(db, "appeal", row.id)
+    return {"ok": True, "appealId": row.id, "aiAudit": ai_dict(review) if review else result}
 
 
 def _apply_report(db: Session, target_id: int, approve: bool, admin) -> None:
@@ -701,18 +750,7 @@ def queue(db: Session, *, kind: str = "all", limit: int = 30, me: User | None = 
     for name, rows in rows_by_kind.items():
         for row in rows:
             review = review_map.get((name, row.id))
-            ai = None
-            if review:
-                ai = {
-                    "verdict": review.verdict,
-                    "reason": review.reason,
-                    "userReply": review.user_reply or "",
-                    "banDays": review.ban_days,
-                    "confidence": review.confidence,
-                    "model": review.model,
-                    "applied": bool(review.applied),
-                    "updatedAt": iso(review.updated_at),
-                }
+            ai = ai_dict(review) if review else None
             if name == "report":
                 title = row.first_name or f"举报 #{row.id}"
                 summary = row.reason or "（未填写理由）"

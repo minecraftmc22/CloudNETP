@@ -81,7 +81,8 @@ DEFAULTS: dict[str, str] = {
     "appeal_attach_file_mb": "50",
     # 站点默认外观（管理员在后台「设置 → 默认外观」里改）：
     # 只对没自己选过壁纸 / 主题色的用户生效；壁纸限六档预设，主题色是 #rrggbb
-    "default_wallpaper": "sakura",
+    # 出厂默认深色纯底（black 跟随主题模式：暗→黑、亮→白），不再默认渐变壁纸。
+    "default_wallpaper": "black",
     "default_accent_color": "#c084fc",
     # 主题风格（classic 经典 / material Material You / emil Emil 精致风）
     "default_theme_style": "classic",

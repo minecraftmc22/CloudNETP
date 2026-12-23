@@ -1207,3 +1207,17 @@
     width: calc(50% - 4px);
   }
 }
+/* 手机端云奈对话：浮层居中，别用桌面右下角那个「看板娘右侧」偏移 */
+@media (max-width: 720px) {
+  .mchat:not(.is-embedded) {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+    bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+    transform-origin: bottom center;
+  }
+  .mchat.is-open:not(.is-embedded) {
+    transform: none;
+  }
+}

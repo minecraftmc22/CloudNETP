@@ -422,12 +422,29 @@ export function watchSystemTheme() {
   else MEDIA.addListener(handler); // 兼容旧内核
 }
 
+function startThemeTransition(update) {
+  const reduce = typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (document.startViewTransition && !reduce) {
+    document.startViewTransition(update);
+    return;
+  }
+  update();
+}
+
 export function patchSettingsLocal(patch) {
   const { user } = store.get();
   if (!user) return null;
+  const prevTheme = (user.settings || {}).themeMode ?? 2;
   const next = { ...user, settings: { ...(user.settings || {}), ...patch } };
   store.set({ user: next });
-  applyAppearance(next.settings);
+  const update = () => applyAppearance(next.settings);
+  // 亮/暗切换用 View Transition 做整页交叉淡入淡出；其它设置即时生效
+  if (patch.themeMode !== undefined && patch.themeMode !== prevTheme) {
+    startThemeTransition(update);
+  } else {
+    update();
+  }
   return next.settings;
 }
 

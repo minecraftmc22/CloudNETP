@@ -150,6 +150,18 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.8.1",
+    title: "云奈全屏对话 / 深色默认外观 / 后台卡片铺满 / 申诉 AI 重审",
+    items: [
+      "云奈对话：手机端浮层居中；桌面端全屏改为左栏历史会话 + 主区居中欢迎语与输入框（参照 DeepSeek），不再让身后看板娘透出抢注意力",
+      "全局默认外观改为深色纯底（black，暗→黑 / 亮→白）、主题色不再默认渐变，按钮保持粉紫；亮/暗切换加入 View Transition 整页过渡",
+      "管理后台系统设置与个人设置卡片铺满内容区（去掉阅读宽度上限）；看板娘右侧改用固定留白，拖动或隐藏看板娘不再改变卡片宽度",
+      "申诉审核：列表带出该申诉的 AI 审核结论，并在被封用户旁显示「AI 审核」徽标；新增「查看 AI 回答/思考」与「重审」按钮；新增 POST /api/admin/appeals/{id}/ai-reaudit，重审前把已处理申诉重置回待审核",
+      "AI 审核结果序列化统一为 ai_dict 并在接口暴露原始输出 raw（最接近思考过程的落库材料），AI 审核页与申诉列表共用同一结构；新增审计动作「重新 AI 审核申诉」",
+      "测试：ai_audit_smoke 增加管理员重审 3 项断言；admin / static / features / quick 分组全绿",
+    ],
+  },
+  {
     version: "0.8.0",
     title: "后台个人资料与可选人机验证（reCAPTCHA v2/v3 / Cloudflare Turnstile）",
     items: [

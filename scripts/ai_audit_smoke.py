@@ -323,6 +323,23 @@ def main() -> int:
         again = db.query(Notice).filter(Notice.title == notice_title).count()
         check("同一结论重跑不重复通知", again == after, f"{after} -> {again}")
 
+        print("\n[C4] 管理员重审已处理申诉")
+        reply("reject", 91, "重审后仍驳回", user_reply="重审结论：维持封禁", ban_days=3)
+        reaudit = ai_audit_service.rerun_appeal(db, appeal3.id, admin_id=admin.id)
+        db.expire_all()
+        re_row = db.get(BanAppeal, appeal3.id)
+        check(
+            "重审返回新 AI 结论",
+            reaudit.get("ok") is True and reaudit["aiAudit"]["verdict"] == "reject",
+            str(reaudit)[:160],
+        )
+        check("重审把已处理申诉重置回待审核", re_row.status == "pending", re_row.status)
+        check(
+            "重审结果带出原始输出（思考材料）",
+            bool(reaudit.get("aiAudit", {}).get("raw")),
+            str((reaudit.get("aiAudit", {}) or {}).get("raw", ""))[:60],
+        )
+
         print("\n[D] uncertain 不允许采纳")
         extra = ShareReport(
             share_id=0,

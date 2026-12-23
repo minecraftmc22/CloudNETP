@@ -234,6 +234,13 @@ function ensurePanel() {
       fsBtn.title = t(on ? "退出全屏" : "全屏");
       fsBtn.setAttribute("aria-label", t(on ? "退出全屏" : "全屏"));
     }
+    // 桌面全屏：历史对话变成左侧栏（像 DeepSeek），进入时拉一次会话列表
+    if (on) {
+      if (state.historyEl) state.historyEl.hidden = false;
+      void renderHistory(true);
+    } else if (state.historyEl) {
+      state.historyEl.hidden = true;
+    }
   };
   fsBtn?.addEventListener("click", () => {
     const next = !panel.classList.contains("is-fullscreen");
@@ -846,7 +853,9 @@ function toggleHistory(force) {
 
 function switchHistoryTab(tab) {
   state.historyTab = tab;
-  if (!state.historyEl || state.historyEl.hidden) toggleHistory(true);
+  if (!state.historyEl) return;
+  const fullscreen = Boolean(state.panel?.classList.contains("is-fullscreen"));
+  if (!fullscreen && state.historyEl.hidden) toggleHistory(true);
   state.historyEl.querySelectorAll("[data-htab]").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.htab === tab);
   });
@@ -869,8 +878,19 @@ function fmtWhen(iso) {
   return date.toLocaleDateString();
 }
 
-async function renderHistory() {
-  switchHistoryTab(state.historyTab || "chats");
+async function renderHistory(sidebar = false) {
+  if (sidebar) {
+    state.historyTab = "chats";
+    if (state.historyEl) state.historyEl.hidden = false;
+    state.historyEl.querySelectorAll("[data-htab]").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.htab === "chats");
+    });
+    state.historyListEl.hidden = false;
+    const mem = state.historyListEl.parentElement.querySelector("[data-mchat-mem]");
+    if (mem) mem.hidden = true;
+  } else {
+    switchHistoryTab(state.historyTab || "chats");
+  }
   state.historyListEl.innerHTML = `<div class="mchat__history-empty">${t("正在加载")}</div>`;
   try {
     const data = await api.get(aiPath("/sessions"));

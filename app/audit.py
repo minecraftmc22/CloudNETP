@@ -119,6 +119,7 @@ ACTIONS: dict[str, dict[str, str]] = {
     "admin_user_super": {"label": "变更超管身份", "tone": "warn", "group": "管理"},
     "admin_appeal_approve": {"label": "申诉通过·解封", "tone": "success", "group": "管理"},
     "admin_appeal_reject": {"label": "申诉驳回", "tone": "info", "group": "管理"},
+    "admin_appeal_reaudit": {"label": "重新 AI 审核申诉", "tone": "info", "group": "管理"},
     "admin_ai_default_save": {"label": "修改默认 AI 接口", "tone": "warn", "group": "管理"},
     "admin_ai_default_clear": {"label": "清除默认 AI 接口", "tone": "warn", "group": "管理"},
     "admin_security_entry": {"label": "修改后台安全入口", "tone": "danger", "group": "管理"},
