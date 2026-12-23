@@ -3126,6 +3126,7 @@ export default {
   "管理员账号已被禁用，请联系超级管理员": "Admin account is disabled; contact a super admin",
   "请输入旧版站长用户名和密码": "Enter the legacy owner username and password",
   "不能禁用当前登录的管理员账号": "You cannot disable the currently signed-in admin account",
+  "不能删除当前登录的管理员账号": "You cannot delete the currently signed-in admin account",
   "至少需要保留一名启用的超级管理员": "Keep at least one enabled super admin",
   "不能取消最后一个超级管理员": "Cannot remove the last super admin",
   "超级管理员拥有全部权限，无需单独配置": "Super admins have all permissions and do not need per-item configuration",

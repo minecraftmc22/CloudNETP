@@ -225,6 +225,19 @@ def main() -> int:
             rows = page.locator(".admin-row--admin")
             check("新管理员出现在列表", rows.count() == 2, str(rows.count()))
             helper_row = page.locator(".admin-row--admin", has_text="helper")
+            boss_row = page.locator('.admin-row--admin[data-admin-id="1"]')
+            check(
+                "最后一名启用超管的取消超管/禁用/删除按钮已禁用",
+                boss_row.locator("[data-admin-super]").is_disabled()
+                and boss_row.locator("[data-admin-toggle-disabled]").is_disabled()
+                and boss_row.locator("[data-admin-delete]").is_disabled(),
+            )
+            check(
+                "普通管理员的设为超管/禁用/删除仍可用",
+                not helper_row.locator("[data-admin-super]").is_disabled()
+                and not helper_row.locator("[data-admin-toggle-disabled]").is_disabled()
+                and not helper_row.locator("[data-admin-delete]").is_disabled(),
+            )
             helper_row.locator("[data-admin-perms]").click()
             page.wait_for_timeout(500)
             check("权限编辑器显示超管专属只读项",

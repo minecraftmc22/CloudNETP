@@ -102,7 +102,7 @@ uvicorn.run(m.app, host="127.0.0.1", port=int(os.environ["PORT"]), log_level="wa
 
 
 def main() -> int:
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     from app import admin_ai, admin_auth
     from app.db import SessionLocal, engine, ensure_schema
     from app.models import AdminAccount, AdminNotice, AdminSettings, AuditLog, User, utcnow
@@ -297,6 +297,37 @@ def main() -> int:
         check("不能取消最后一个启用超管", code == 400, f"{code} {body}")
         code, body = a.call("PATCH", "/api/admin/admins/1", {"disabled": True})
         check("不能禁用当前登录/最后一个超管", code == 400, f"{code} {body}")
+        code, body = a.call(
+            "PATCH", "/api/admin/admins/1", {"isSuper": False, "disabled": True}
+        )
+        check(
+            "同一个请求降级并禁用最后一个超管仍被拒",
+            code == 400 and body.get("detail") in ("不能取消最后一个超级管理员", "不能禁用当前登录的管理员账号"),
+            f"{code} {body}",
+        )
+        code, body = a.call("DELETE", "/api/admin/admins/1")
+        check("不能删除当前登录的管理员账号", code == 400 and "当前登录" in str(body), f"{code} {body}")
+        code, body = a.call("PATCH", f"/api/admin/admins/{normal_id}", {"isSuper": True})
+        check("设置第二名启用超管", code == 200 and body["admin"]["isSuper"] is True, f"{code} {body}")
+        code, body = n.call("PATCH", "/api/admin/admins/1", {"isSuper": False})
+        check("另一名超管可降级站长，仍保留一名启用超管", code == 200, f"{code} {body}")
+        code, body = n.call("PATCH", f"/api/admin/admins/{normal_id}", {"isSuper": False})
+        check("仅剩自己一名超管时不能取消", code == 400 and "最后一个" in str(body), f"{code} {body}")
+        code, body = n.call("PATCH", f"/api/admin/admins/{normal_id}", {"disabled": True})
+        check("不能禁用当前登录的管理员账号", code == 400 and "当前登录" in str(body), f"{code} {body}")
+        code, body = n.call("DELETE", f"/api/admin/admins/{normal_id}")
+        check("不能删除当前登录的最后一名超管", code == 400 and "当前登录" in str(body), f"{code} {body}")
+        code, body = n.call("PATCH", "/api/admin/admins/1", {"isSuper": True})
+        check("恢复站长超管身份", code == 200 and body["admin"]["isSuper"] is True, f"{code} {body}")
+        code, body = a.call("PATCH", f"/api/admin/admins/{normal_id}", {"isSuper": False})
+        check("恢复普通管理员身份", code == 200 and body["admin"]["isSuper"] is False, f"{code} {body}")
+        with SessionLocal() as db:
+            enabled_supers = db.scalar(
+                select(func.count()).select_from(AdminAccount).where(
+                    AdminAccount.is_super.is_(True), AdminAccount.disabled.is_(False)
+                )
+            )
+            check("超管保护后库内仍有至少一名启用超管", int(enabled_supers or 0) == 1, str(enabled_supers))
         code, body = a.call("PATCH", f"/api/admin/admins/{normal_id}", {"disabled": True})
         check("禁用普通管理员成功", code == 200, f"{code} {body}")
         code, body = n.call("GET", "/api/admin/auth/me")

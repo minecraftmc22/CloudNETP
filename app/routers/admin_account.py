@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
@@ -94,6 +95,16 @@ def _is_super_count(db: Session, *, exclude_id: int | None = None) -> int:
     if exclude_id is not None:
         stmt = stmt.where(AdminAccount.id != exclude_id)
     return int(db.scalar(stmt) or 0)
+
+
+@contextmanager
+def _super_invariant_lock():
+    """串行化会减少启用超管的修改，避免并发互相降级/禁用后一个超管都不剩。"""
+    try:
+        with shared_state.distributed_lock("admin:super:guard", ttl=15.0, timeout=8.0):
+            yield
+    except TimeoutError:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "系统繁忙，请稍后重试") from None
 
 
 def _admin_summary(db: Session, admin: AdminAccount) -> dict:
@@ -479,6 +490,16 @@ def patch_admin(
     db: DbSession,
     payload: dict = Body(default={}),
 ) -> dict:
+    with _super_invariant_lock():
+        return _patch_admin_impl(admin_id, request, db, payload)
+
+
+def _patch_admin_impl(
+    admin_id: int,
+    request: Request,
+    db: Session,
+    payload: dict,
+) -> dict:
     check_origin(request)
     actor: AdminAccount | None = getattr(request.state, "admin", None)
     target = db.get(AdminAccount, admin_id)
@@ -491,30 +512,36 @@ def patch_admin(
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "显示名称最多 32 个字符")
         target.display_name = raw or target.username
         changed["displayName"] = target.display_name
-    if "isSuper" in payload or "is_super" in payload:
-        want = bool(payload.get("isSuper") if "isSuper" in payload else payload.get("is_super"))
-        if want != bool(target.is_super):
-            if not want:
-                if target.disabled is False and _is_super_count(db, exclude_id=target.id) <= 0:
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名启用的超级管理员")
-                if actor is not None and actor.id == target.id and _is_super_count(db, exclude_id=target.id) <= 0:
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能取消最后一个超级管理员")
-            target.is_super = want
-            changed["isSuper"] = want
-    if "disabled" in payload:
+
+    super_touched = "isSuper" in payload or "is_super" in payload
+    want_super = bool(target.is_super)
+    if super_touched:
+        want_super = bool(payload.get("isSuper") if "isSuper" in payload else payload.get("is_super"))
+    disabled_touched = "disabled" in payload
+    want_disabled = bool(target.disabled)
+    if disabled_touched:
         want_disabled = bool(payload.get("disabled"))
-        if want_disabled and actor is not None and actor.id == target.id:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能禁用当前登录的管理员账号")
-        if want_disabled != bool(target.disabled):
-            if want_disabled and target.is_super and _is_super_count(db, exclude_id=target.id) <= 0:
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名启用的超级管理员")
-            if want_disabled and not target.is_super and _is_super_count(db) <= 0:
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名启用的超级管理员")
-            target.disabled = want_disabled
-            if want_disabled:
-                target.token_version = int(target.token_version or 1) + 1
-                admin_auth.revoke_all_admin_sessions(db, target.id)
-            changed["disabled"] = want_disabled
+    if disabled_touched and want_disabled and not target.disabled and actor is not None and actor.id == target.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能禁用当前登录的管理员账号")
+
+    # 不变量：任何修改完成后，至少还存在一名启用的超级管理员。
+    # 按更新后的最终状态统一计算，避免同一个 PATCH 同时降级+禁用绕过检查。
+    remaining_enabled_supers = _is_super_count(db, exclude_id=target.id)
+    if want_super and not want_disabled:
+        remaining_enabled_supers += 1
+    if target.is_super and not target.disabled and remaining_enabled_supers <= 0:
+        if super_touched and not want_super:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能取消最后一个超级管理员")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名启用的超级管理员")
+    if super_touched and want_super != bool(target.is_super):
+        target.is_super = want_super
+        changed["isSuper"] = want_super
+    if disabled_touched and want_disabled != bool(target.disabled):
+        target.disabled = want_disabled
+        if want_disabled:
+            target.token_version = int(target.token_version or 1) + 1
+            admin_auth.revoke_all_admin_sessions(db, target.id)
+        changed["disabled"] = want_disabled
     if changed:
         target.updated_at = utcnow()
         admin_auth.log_admin_action(
@@ -605,6 +632,11 @@ def reset_admin_password(
 
 @router.delete("/admins/{admin_id}")
 def delete_admin(admin_id: int, request: Request, db: DbSession) -> dict:
+    with _super_invariant_lock():
+        return _delete_admin_impl(admin_id, request, db)
+
+
+def _delete_admin_impl(admin_id: int, request: Request, db: Session) -> dict:
     check_origin(request)
     actor: AdminAccount | None = getattr(request.state, "admin", None)
     target = db.get(AdminAccount, admin_id)
@@ -612,7 +644,7 @@ def delete_admin(admin_id: int, request: Request, db: DbSession) -> dict:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "管理员账号不存在")
     if actor is not None and actor.id == target.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能删除当前登录的管理员账号")
-    if target.is_super and not target.disabled and _is_super_count(db, exclude_id=target.id) <= 0:
+    if target.is_super and _is_super_count(db, exclude_id=target.id) <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名启用的超级管理员")
     username = target.username
     admin_auth.log_admin_action(

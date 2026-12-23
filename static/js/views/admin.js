@@ -5701,7 +5701,20 @@ export function renderAdmin(root, { tab } = {}) {
       <div class="admin-hint">${t("后台管理员账号独立于普通用户账号；站长（超级管理员）可配置每个普通管理员的逐项权限，超管专属权限不可下放。至少保留一名启用的超级管理员。")}</div>
       ${editor}
       <div class="admin-table admin-admins">
-        ${items.map((a) => H`
+        ${items.map((a) => {
+          const enabledSupers = items.filter((x) => x.isSuper && !x.disabled).length;
+          const meId = Number(adminInfo().id || 0);
+          const lastSuper = a.isSuper && !a.disabled && enabledSupers <= 1;
+          const isSelf = a.id === meId;
+          const superBlocked = a.isSuper && lastSuper;
+          const disableBlocked = !a.disabled && (isSelf || (a.isSuper && enabledSupers <= 1) || (!a.isSuper && enabledSupers <= 0));
+          const deleteBlocked = isSelf || lastSuper;
+          const superTitle = superBlocked ? t("至少需要保留一名启用的超级管理员") : "";
+          const disableTitle = disableBlocked
+            ? (isSelf ? t("不能禁用当前登录的管理员账号") : t("至少需要保留一名启用的超级管理员"))
+            : "";
+          const deleteTitle = isSelf ? t("不能删除当前登录的管理员账号") : (lastSuper ? t("至少需要保留一名启用的超级管理员") : "");
+          return H`
           <div class="admin-row admin-row--admin" data-admin-id="${a.id}">
             <div class="admin-user">
               <span class="admin-avatar">${avatarMarkup({ displayName: a.displayName || a.username, username: a.username, avatarUrl: a.avatarUrl })}</span>
@@ -5715,12 +5728,13 @@ export function renderAdmin(root, { tab } = {}) {
             </div>
             <div class="admin-actions">
               ${!a.isSuper ? H`<button class="btn btn--subtle btn--sm" type="button" data-admin-perms>${t("配置权限")}</button>` : ""}
-              <button class="btn btn--subtle btn--sm" type="button" data-admin-super>${a.isSuper ? t("取消超管") : t("设为超管")}</button>
-              <button class="btn btn--subtle btn--sm" type="button" data-admin-toggle-disabled>${a.disabled ? t("启用") : t("禁用")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-admin-super ${superBlocked ? "disabled" : ""} title="${escapeHtml(superTitle)}">${a.isSuper ? t("取消超管") : t("设为超管")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-admin-toggle-disabled ${disableBlocked ? "disabled" : ""} title="${escapeHtml(disableTitle)}">${a.disabled ? t("启用") : t("禁用")}</button>
               <button class="btn btn--subtle btn--sm" type="button" data-admin-password>${t("重置密码")}</button>
-              <button class="btn btn--subtle btn--sm" type="button" data-admin-delete>${t("删除")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-admin-delete ${deleteBlocked ? "disabled" : ""} title="${escapeHtml(deleteTitle)}">${t("删除")}</button>
             </div>
-          </div>`).join("")}
+          </div>`;
+        }).join("")}
       </div>`;
 
     const reload = () => showAdmins();
