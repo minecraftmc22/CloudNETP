@@ -1,4 +1,4 @@
-"""FastAPI 依赖：会话用户、管理员校验。"""
+"""FastAPI 依赖：普通用户会话、管理员后台会话与权限校验。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import User
+from .models import AdminAccount, User
 from .security import decode_token, sign_ban_ticket
 from .user_service import log_action
 
@@ -56,16 +56,58 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     return user
 
 
-def require_admin(user: User = Depends(get_current_user)) -> User:
-    # is_super 也算管理员：数据库里把 is_super 打开就能用，不必同时手改 role
-    if user.role != 1 and not user.is_super:
-        # 用 404 而非 403，不暴露管理端点是否存在
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
-    return user
+def get_current_admin(
+    request: Request, db: Session = Depends(get_db)
+) -> AdminAccount:
+    """后台管理员会话。优先复用 admin_guard 已解析的结果。"""
+    admin = getattr(request.state, "admin", None)
+    if admin is not None:
+        return admin
+    from . import admin_auth, admin_migration
+
+    if admin_migration.is_setup_required(db):
+        raise admin_auth._migration_error("setup")
+    if admin_migration.is_required(db):
+        raise admin_auth._migration_error("migration")
+    admin = admin_auth.resolve_admin(db, request)
+    request.state.admin = admin
+    return admin
 
 
-def require_super(user: User = Depends(require_admin)) -> User:
+def require_admin(admin: AdminAccount = Depends(get_current_admin)) -> AdminAccount:
+    """已登录管理员（任何角色）。细粒度操作权限由 admin_guard / require_permission 控制。"""
+    return admin
+
+
+def require_super(admin: AdminAccount = Depends(require_admin)) -> AdminAccount:
     """超级管理员：服务凭据、更新、审计清理这类高危操作只给他。"""
-    if not user.is_super:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能执行这项操作")
-    return user
+    if not admin.is_super:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {
+                "code": "admin_permission_denied",
+                "permission": "__super__",
+                "message": "只有超级管理员能执行这项操作",
+            },
+        )
+    return admin
+
+
+def require_permission(key: str):
+    """按权限目录校验当前管理员（用于非 /api/admin 路径或路由内二次校验）。"""
+
+    def _dep(admin: AdminAccount = Depends(require_admin)) -> AdminAccount:
+        from . import admin_permissions
+
+        if not admin_permissions.has_permission(admin, key):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                {
+                    "code": "admin_permission_denied",
+                    "permission": key,
+                    "message": "当前管理员没有该操作权限，请联系超级管理员",
+                },
+            )
+        return admin
+
+    return _dep

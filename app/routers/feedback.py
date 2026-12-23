@@ -7,20 +7,20 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
-from .. import feedback_service as fs
+from .. import admin_auth, feedback_service as fs
 from .. import notice_service
 from ..db import get_db
 from ..deps import get_current_user, require_admin
-from ..models import Feedback, User, utcnow
+from ..models import AdminAccount, Feedback, User, utcnow
 from ..schemas import FeedbackIn, FeedbackStatusIn
 from ..security import check_origin
 from ..user_service import log_action
 
-router = APIRouter(prefix="/api", tags=["feedback"])
+router = APIRouter(prefix="/api", tags=["feedback"], dependencies=[Depends(admin_auth.admin_guard)])
 
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
-AdminUser = Annotated[User, Depends(require_admin)]
+AdminUser = Annotated[AdminAccount, Depends(require_admin)]
 
 
 @router.post("/feedback", status_code=status.HTTP_201_CREATED)
@@ -88,7 +88,7 @@ def update_feedback(
     fs.set_status(db, row, payload.status, me.id)
     db.commit()
     db.refresh(row)
-    log_action(db, "feedback_status", me.id, {"id": row.id, "status": payload.status}, request)
+    admin_auth.log_admin_action(db, "feedback_status", me.id, {"id": row.id, "status": payload.status}, request)
     db.commit()
     owner = db.get(User, row.user_id)
     return {"item": fs.payload(row, owner)}
@@ -107,6 +107,6 @@ def delete_feedback(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "反馈不存在")
     db.delete(row)
     db.commit()
-    log_action(db, "feedback_delete", me.id, {"id": feedback_id}, request)
+    admin_auth.log_admin_action(db, "feedback_delete", me.id, {"id": feedback_id}, request)
     db.commit()
     return {"deleted": True}

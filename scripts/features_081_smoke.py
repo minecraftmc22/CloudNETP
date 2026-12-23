@@ -771,6 +771,95 @@ def section_h() -> None:
         db.close()
 
 
+def section_i() -> None:
+    print("\n[I] 容灾镜像/回迁的唯一约束冲突")
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session as OrmSession
+
+    from app import db_failover
+    from app.db import Base
+    from app.models import Friendship, User
+
+    src = create_engine(f"sqlite:///{(TMP / 'mirror_src.db').as_posix()}", future=True)
+    dst = create_engine(f"sqlite:///{(TMP / 'mirror_dst.db').as_posix()}", future=True)
+    dst_ro = create_engine(f"sqlite:///{(TMP / 'mirror_dst2.db').as_posix()}", future=True)
+    for eng in (src, dst, dst_ro):
+        Base.metadata.create_all(eng)
+
+    now = utcnow()
+    with OrmSession(src) as db:
+        db.add_all(
+            [
+                User(id=1, username="mirror_a", password_hash="h", created_at=now),
+                User(id=2, username="mirror_b", password_hash="h", created_at=now),
+                Friendship(
+                    id=10,
+                    requester_id=1,
+                    addressee_id=2,
+                    status="accepted",
+                    message="",
+                    created_at=now,
+                    updated_at=now,
+                ),
+            ]
+        )
+        db.commit()
+    # 目标库已有同样自然键（requester_id,addressee_id）但主键不同的旧行
+    for target in (dst, dst_ro):
+        with OrmSession(target) as db:
+            db.add_all(
+                [
+                    User(id=1, username="mirror_a", password_hash="h", created_at=now),
+                    User(id=2, username="mirror_b", password_hash="h", created_at=now),
+                    Friendship(
+                        id=5,
+                        requester_id=1,
+                        addressee_id=2,
+                        status="accepted",
+                        message="",
+                        created_at=now,
+                        updated_at=now,
+                    ),
+                ]
+            )
+            db.commit()
+
+    # 主库 → 次库：主库为准，删除冲突旧行后写入源行，不抛 UNIQUE 错误
+    try:
+        db_failover.mirror_data(src, dst)
+        ok = True
+        err = ""
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        err = repr(exc)
+    with OrmSession(dst) as db:
+        rows = list(db.query(Friendship).all())
+    check(
+        "镜像遇到自然键冲突可自动替换旧行",
+        ok and len(rows) == 1 and rows[0].id == 10 and rows[0].requester_id == 1,
+        f"{err} rows={[(r.id, r.requester_id, r.addressee_id) for r in rows]}",
+    )
+
+    # 回迁且不可信副本（insert_only）：保留目标已有行，不覆盖也不报错
+    try:
+        db_failover.promote_data(src, dst_ro, insert_only=True)
+        ok2 = True
+        err2 = ""
+    except Exception as exc:  # noqa: BLE001
+        ok2 = False
+        err2 = repr(exc)
+    with OrmSession(dst_ro) as db:
+        rows2 = list(db.query(Friendship).all())
+    check(
+        "insert_only 遇到冲突跳过而不是覆盖目标",
+        ok2 and len(rows2) == 1 and rows2[0].id == 5,
+        f"{err2} rows={[(r.id, r.requester_id, r.addressee_id) for r in rows2]}",
+    )
+    src.dispose()
+    dst.dispose()
+    dst_ro.dispose()
+
+
 def main() -> int:
     ensure_schema(engine_from_db())
     section_a()
@@ -781,6 +870,7 @@ def main() -> int:
     section_f()
     section_g()
     section_h()
+    section_i()
     print(f"\n===== {PASS} 通过 / {FAIL} 失败 =====")
     return 1 if FAIL else 0
 

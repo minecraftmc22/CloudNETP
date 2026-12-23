@@ -138,6 +138,9 @@ def init_db() -> None:
 
 # 已上线表后续新增的列：{表名: {列名: DDL}}。create_all 不会给老表补列，这里兜底。
 _COLUMN_PATCHES: dict[str, dict[str, str]] = {
+    "audit_logs": {
+        "admin_id": "BIGINT NULL",
+    },
     "background_jobs": {
         # 0.6.81 队列优先级：老库 create_all 不补列，默认普通优先级 0
         "priority": "INTEGER NOT NULL DEFAULT 0",
@@ -351,31 +354,9 @@ def _sync_columns(target_engine: Any) -> None:
 
 
 def _bootstrap_super_admin(target_engine: Any) -> None:
-    """保证库里至少有一个超管，否则后台没人能调整成员角色。
+    """兼容入口：管理员账号已拆到独立 admin_accounts 表，不再自动把普通用户提成超管。
 
-    全新库的第一次注册会直接把首个账号建成超管（见 auth.register），
-    这里服务的是**已经跑起来的老实例**：升级后 is_super 全是默认 0，
-    于是把「最早注册的管理员」提成超管——这正是当初的首个账号。
-    没有任何管理员时退而取 id 最小的账号，避免彻底锁死。
+    旧库里的 role=1 / is_super 账号由「旧版升级适配」页面显式迁移；全新安装
+    则在后台引导页创建首位站长，避免首个注册的普通用户被隐式授予后台权限。
     """
-    log = logging.getLogger("uvicorn.error")
-    try:
-        with target_engine.begin() as tx:
-            # 有人直接在库里把 is_super 打开时，顺手把 role 补齐，避免两边打架
-            tx.execute(text("UPDATE users SET role = 1 WHERE is_super = 1 AND role <> 1"))
-            if tx.exec_driver_sql("SELECT COUNT(*) FROM users WHERE is_super = 1").scalar():
-                return
-            row = tx.exec_driver_sql(
-                "SELECT id FROM users WHERE role = 1 ORDER BY id ASC LIMIT 1"
-            ).first()
-            if row is None:
-                row = tx.exec_driver_sql("SELECT id FROM users ORDER BY id ASC LIMIT 1").first()
-            if row is None:
-                return
-            tx.execute(
-                text("UPDATE users SET is_super = 1, role = 1 WHERE id = :uid"),
-                {"uid": int(row[0])},
-            )
-            log.info("已把首个账号（id=%s）设为超级管理员", row[0])
-    except Exception as exc:  # 只读库 / 老库没补上列时不阻断启动
-        log.warning("超管引导跳过：%s", exc)
+    return None

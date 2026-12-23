@@ -19,9 +19,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from .. import ai_defaults, ai_service as ai, ai_memory, chat_history, shared_state
+from .. import admin_auth, ai_defaults, ai_service as ai, ai_memory, chat_history, shared_state
 from ..db import get_db
-from ..deps import get_current_user, require_admin
+from ..deps import get_current_user, require_admin, require_super
 from ..models import User
 from ..schemas import (
     AiAccentIn,
@@ -41,6 +41,7 @@ router = APIRouter(prefix="/api/ai", tags=["ai"])
 DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AdminUser = Annotated[User, Depends(require_admin)]
+SuperAdmin = Annotated[User, Depends(require_super)]
 
 # 同一账号两次对话至少隔 1 秒，防止前端连点把上游额度刷爆。
 # 冷却放共享运行态：单实例默认进程内存，多实例落 runtime_state，跨实例同样生效。
@@ -241,19 +242,19 @@ def chat(
 
 
 @router.get("/prompt")
-def get_prompt(db: DbSession, admin: AdminUser) -> dict:
+def get_prompt(db: DbSession, admin: SuperAdmin) -> dict:
     # 只回自定义内容；内置提示词留在服务端，不通过接口返回
     return {"prompt": ai.read_prompt(db)}
 
 
 @router.put("/prompt")
-def update_prompt(payload: AiPromptIn, request: Request, db: DbSession, admin: AdminUser) -> dict:
+def update_prompt(payload: AiPromptIn, request: Request, db: DbSession, admin: SuperAdmin) -> dict:
     check_origin(request)
     text = payload.prompt.strip()[:8000]
     # 与内置提示词一模一样就存空串：语义仍是「用默认」，以后切语言还能跟着换
     stored = "" if ai.is_builtin_prompt(text) else text
     set_value(db, "ai_system_prompt", stored)
-    log_action(db, "ai_prompt_update", admin.id, {"length": len(stored)}, request)
+    admin_auth.log_admin_action(db, "ai_prompt_update", admin.id, {"length": len(stored)}, request)
     db.commit()
     return {"prompt": stored}
 

@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import appeal_attach_service as attach_svc
-from .. import ban_service
+from .. import admin_auth, ban_service
 from .. import notice_service
 from .. import session_service
 from .. import settings_store
@@ -34,12 +34,12 @@ from .. import share_service, storage
 from ..config import settings
 from ..db import get_db
 from ..deps import require_admin
-from ..models import AppealAttachment, BanAppeal, User, utcnow
+from ..models import AdminAccount, AppealAttachment, BanAppeal, User, utcnow
 from ..schemas import AdminAppealReviewIn, AppealAttachIn, BanAppealIn
 from ..security import check_origin, decode_token, verify_ban_ticket
 from ..user_service import iso, log_action
 
-router = APIRouter(prefix="/api", tags=["ban"])
+router = APIRouter(prefix="/api", tags=["ban"], dependencies=[Depends(admin_auth.admin_guard)])
 
 BAN_COOKIE = ban_service.BAN_COOKIE
 MAX_MESSAGE = 1000
@@ -337,7 +337,7 @@ def ban_logout(request: Request, response: Response) -> dict:
 @router.get("/admin/appeals")
 def list_appeals(
     db: Session = Depends(get_db),
-    me: User = Depends(require_admin),
+    me: AdminAccount = Depends(require_admin),
     status_filter: str = Query(default="pending", alias="status", pattern="^(pending|approved|rejected|all)$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100, alias="pageSize"),
@@ -389,7 +389,7 @@ def review_appeal(
     payload: AdminAppealReviewIn,
     request: Request,
     db: Session = Depends(get_db),
-    me: User = Depends(require_admin),
+    me: AdminAccount = Depends(require_admin),
 ) -> dict:
     check_origin(request)
     row = db.get(BanAppeal, appeal_id)
@@ -400,10 +400,6 @@ def review_appeal(
     target = db.get(User, row.user_id)
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "账号不存在")
-    # 管理员成员归超管管：普通管理员不能通过别人的申诉把人放回来
-    if target.role == 1 and not me.is_super:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能处理管理员的申诉")
-
     ban_service.review_appeal(
         db,
         row,
@@ -413,7 +409,7 @@ def review_appeal(
         actor_id=me.id,
     )
     # 不踢会话：正在申诉页的本人下一次轮询就能直接回到网盘
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_appeal_approve" if payload.approve else "admin_appeal_reject",
         me.id,

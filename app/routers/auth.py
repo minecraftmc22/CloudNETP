@@ -17,6 +17,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .. import account_service
+from .. import admin_auth
+from .. import admin_entry
 from .. import admin_service
 from .. import ban_service
 from .. import captcha as cap
@@ -30,12 +32,13 @@ from .. import passkey_service
 from .. import profile_service as ps
 from .. import dav_auth as da
 from .. import settings_store, trash_guard
+from .. import seo
 from .. import twofa
 from .. import webauthn_chal
 from ..config import settings
 from ..db import get_db
 from ..deps import get_current_user
-from ..models import Passkey, User, utcnow
+from ..models import AdminAccount, Passkey, User, utcnow
 from ..schemas import (
     AccountDeleteIn,
     EmailBindIn,
@@ -63,6 +66,7 @@ from ..schemas import (
 from ..security import (
     check_origin,
     client_ip,
+    create_admin_token,
     create_token,
     decode_token,
     email_problem,
@@ -241,11 +245,9 @@ def _check_login_allowed(
             db.commit()
             return _banned_response(user, request)
 
-    # 管理后台端口只认管理员：普通账号该去主站登录，这里直接挡掉，
-    # 免得普通用户进了后台端口只看到一个空壳。
-    # 用 scope.get("app") 而不是 request.app：有些测试传输没往 scope 里塞 app。
+    # 管理后台端口不提供普通用户登录：管理员账号已独立，必须走 /api/admin/auth/login
     _app_state = getattr(request.scope.get("app"), "state", None)
-    if getattr(_app_state, "admin_edition", False) and user.role != 1 and not user.is_super:
+    if getattr(_app_state, "admin_edition", False):
         log_action(
             db,
             "login_admin_denied",
@@ -255,7 +257,7 @@ def _check_login_allowed(
         )
         db.commit()
         raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "该账号不是管理员，无法登录管理后台"
+            status.HTTP_403_FORBIDDEN, "管理后台请使用管理员账号登录"
         )
     return None
 
@@ -429,9 +431,9 @@ def register(
         # 只有「邮件服务就绪 + 真的验过码」才算已验证
         email_verified=bool(mail_ready and email),
         dav_ha1=da.ha1(username, payload.password),
-        role=1 if is_first else 0,
-        # 第一次注册的账号就是超级管理员：只有超管能调整成员角色
-        is_super=is_first,
+        # 普通用户与后台管理员彻底分离：注册不再自动授予后台/超管身份
+        role=0,
+        is_super=False,
         quota_bytes=settings_store.get_int(db, "default_quota_bytes") or settings.default_quota_bytes,
         token_version=1,
         created_at=utcnow(),
@@ -444,11 +446,11 @@ def register(
     setting_row = ensure_settings(db, user.id)
     setting_row.tutorial_done = False
     db.commit()
-    log_action(db, "register", user.id, {"firstAdmin": is_first}, request)
+    log_action(db, "register", user.id, {"firstUser": is_first}, request)
     db.commit()
 
     _set_session(db, response, user, request)
-    return {"user": user_payload(db, user), "firstAdmin": is_first}
+    return {"user": user_payload(db, user), "firstAdmin": False}
 
 
 def _finish_login(db: Session, user: User, request: Request, method: str) -> None:
@@ -1453,6 +1455,55 @@ def activate_dav(
 @router.get("/me")
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
     return {"user": user_payload(db, user)}
+
+
+@router.post("/auth/admin-handoff")
+def admin_handoff(
+    request: Request,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """站长（超级管理员）从普通云盘直接进入管理后台。
+
+    仅当当前普通用户账号在 admin_accounts 里关联为启用的超级管理员时放行；
+    普通管理员/普通用户的前台会话不会被提升。同主机直接下发后台 Cookie（跨端口
+    共享），独立后台域名则用一次性交接令牌在后台域名换取会话。
+    """
+    check_origin(request)
+    admin = db.scalar(
+        select(AdminAccount).where(
+            AdminAccount.legacy_user_id == user.id,
+            AdminAccount.is_super.is_(True),
+            AdminAccount.disabled.is_(False),
+        )
+    )
+    if admin is None:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "仅站长（超级管理员）可以从云盘进入管理后台"
+        )
+    handoff_token = secrets.token_urlsafe(24)
+    shared_state.set_json(
+        f"admin:handoff:{handoff_token}",
+        {"adminId": admin.id, "userId": user.id},
+        120,
+    )
+    admin.last_login_at = utcnow()
+    row = admin_auth.start_admin_session(db, admin, request)
+    admin_cookie = create_admin_token(admin.id, admin.token_version, sid=row.sid)
+    admin_auth.set_admin_cookie(response, admin_cookie, request)
+    log_action(db, "admin_auth_handoff", user.id, {"adminId": admin.id}, request)
+    db.commit()
+    entry = admin_entry.snapshot(db, can_edit=True)
+    return {
+        "token": handoff_token,
+        "entry": entry,
+        "adminEntryUrl": admin_entry.entry_url(db) or "",
+        "entryPath": "" if entry.get("invalid") else entry.get("path") or "",
+        "adminPort": settings.ADMIN_PORT if settings.admin_split else None,
+        "driveUrl": seo.explicit_base(db) or None,
+        "drivePort": settings.PORT if settings.admin_split else None,
+    }
 
 
 @router.patch("/me/email")

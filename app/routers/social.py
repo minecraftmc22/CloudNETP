@@ -30,20 +30,21 @@ DbSession = Annotated[Session, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def _notice_scope(request: Request, user: User, raw: str) -> str:
-    """消息中心口径：默认 user；admin 只给后台端口 / 单端口部署的管理员。
+def _notice_actor(request: Request, db: Session, scope_raw: str):
+    """消息中心按口径选用不同身份：user 走普通会话，admin 走后台管理员会话。"""
+    channel = "admin" if (scope_raw or "").strip().lower() == "admin" else "user"
+    if channel == "admin":
+        state = request.app.state
+        if not (getattr(state, "admin_edition", False) or getattr(state, "allow_admin", False)):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "后台通知只能在管理后台查看")
+        from .. import admin_auth, admin_migration
 
-    分离部署的主站实例没有后台页面，后台通知只由后台端口下发——即使管理员
-    带着后台会话回到网盘，也拿不到「待审核举报」那类通知。
-    """
-    if (raw or "").strip().lower() != "admin":
-        return "user"
-    state = request.app.state
-    if not (getattr(state, "admin_edition", False) or getattr(state, "allow_admin", False)):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "后台通知只能在管理后台查看")
-    if user.role != 1 and not user.is_super:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "没有权限查看后台通知")
-    return "admin"
+        if admin_migration.is_setup_required(db):
+            raise admin_auth._migration_error("setup")
+        if admin_migration.is_required(db):
+            raise admin_auth._migration_error("migration")
+        return "admin", admin_auth.resolve_admin(db, request)
+    return "user", get_current_user(request, db)
 
 
 # --------------------------------------------------------------------------- #
@@ -53,19 +54,25 @@ def _notice_scope(request: Request, user: User, raw: str) -> str:
 def list_notices(
     request: Request,
     db: DbSession,
-    user: CurrentUser,
     unread_only: bool = Query(default=False, alias="unreadOnly"),
     limit: int = Query(default=60, ge=1, le=200),
     scope: str = Query(default="user", pattern="^(user|admin)$"),
 ) -> dict:
-    channel = _notice_scope(request, user, scope)
+    channel, actor = _notice_actor(request, db, scope)
+    if channel == "admin":
+        return {
+            "scope": "admin",
+            "items": ns.list_admin_for(db, actor.id, limit=limit, unread_only=unread_only),
+            "unread": ns.unread_admin_count(db, actor.id),
+            "pending": ns.pending_for_admin(db, actor),
+        }
     return {
-        "scope": channel,
+        "scope": "user",
         "items": ns.list_for(
-            db, user.id, limit=limit, unread_only=unread_only, scope=channel
+            db, actor.id, limit=limit, unread_only=unread_only, scope="user"
         ),
-        "unread": ns.unread_count(db, user.id, channel),
-        "pending": ns.pending_for(db, user, channel),
+        "unread": ns.unread_count(db, actor.id, "user"),
+        "pending": ns.pending_for(db, actor, "user"),
     }
 
 
@@ -73,15 +80,20 @@ def list_notices(
 def notice_badge(
     request: Request,
     db: DbSession,
-    user: CurrentUser,
     scope: str = Query(default="user", pattern="^(user|admin)$"),
 ) -> dict:
     """角标轮询用：只回数字，尽量轻。"""
-    channel = _notice_scope(request, user, scope)
+    channel, actor = _notice_actor(request, db, scope)
+    if channel == "admin":
+        return {
+            "scope": "admin",
+            "unread": ns.unread_admin_count(db, actor.id),
+            "pending": ns.pending_for_admin(db, actor),
+        }
     return {
-        "scope": channel,
-        "unread": ns.unread_count(db, user.id, channel),
-        "pending": ns.pending_for(db, user, channel),
+        "scope": "user",
+        "unread": ns.unread_count(db, actor.id, "user"),
+        "pending": ns.pending_for(db, actor, "user"),
     }
 
 
@@ -90,35 +102,47 @@ def read_notices(
     payload: NoticeReadIn,
     request: Request,
     db: DbSession,
-    user: CurrentUser,
     scope: str = Query(default="user", pattern="^(user|admin)$"),
 ) -> dict:
     check_origin(request)
-    channel = _notice_scope(request, user, scope)
-    changed = ns.mark_read(db, user.id, payload.ids, channel)
+    channel, actor = _notice_actor(request, db, scope)
+    if channel == "admin":
+        changed = ns.mark_admin_read(db, actor.id, payload.ids)
+        db.commit()
+        return {"changed": changed, "unread": ns.unread_admin_count(db, actor.id)}
+    changed = ns.mark_read(db, actor.id, payload.ids, "user")
     db.commit()
-    return {"changed": changed, "unread": ns.unread_count(db, user.id, channel)}
+    return {"changed": changed, "unread": ns.unread_count(db, actor.id, "user")}
 
 
 @router.delete("/notices/read")
 def clear_read_notices(
     request: Request,
     db: DbSession,
-    user: CurrentUser,
     scope: str = Query(default="user", pattern="^(user|admin)$"),
 ) -> dict:
     """清空已读通知（未读的不动；只清当前口径）。"""
     check_origin(request)
-    channel = _notice_scope(request, user, scope)
+    channel, actor = _notice_actor(request, db, scope)
+    if channel == "admin":
+        from ..models import AdminNotice
+
+        db.execute(
+            delete(AdminNotice).where(
+                AdminNotice.admin_id == actor.id, AdminNotice.read_at.is_not(None)
+            )
+        )
+        db.commit()
+        return {"unread": ns.unread_admin_count(db, actor.id)}
     db.execute(
         delete(Notice).where(
-            Notice.user_id == user.id,
-            Notice.scope == channel,
+            Notice.user_id == actor.id,
+            Notice.scope == "user",
             Notice.read_at.is_not(None),
         )
     )
     db.commit()
-    return {"unread": ns.unread_count(db, user.id, channel)}
+    return {"unread": ns.unread_count(db, actor.id, "user")}
 
 
 # --------------------------------------------------------------------------- #

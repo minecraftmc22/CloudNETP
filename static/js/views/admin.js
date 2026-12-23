@@ -4,7 +4,7 @@
  * 只有 role === 1 的用户能进入（路由层已拦截，后端也会二次校验）。
  */
 import { api, escapeHtml, formatBytes, formatTime, percent } from "../api.js";
-import { H, t } from "../i18n.js";
+import { H, setLang, t } from "../i18n.js";
 import { store } from "../store.js";
 import { avatarMarkup } from "../ui/avatar.js";
 import { openAdminProfileDialog } from "../ui/admin-profile-dialog.js";
@@ -15,7 +15,7 @@ import { copyText } from "../ui/share.js";
 import { refreshNoticeBadge } from "../ui/notice.js";
 import { Toast } from "../ui/toast.js";
 import { checkForUpdates, updateResultHtml, applyResultHtml } from "../ui/update.js";
-import { ACCENT_PRESETS, FONT_SCALES, THEMES, WALLPAPERS } from "../theme.js";
+import { ACCENT_PRESETS, applyAppearance, FONT_SCALES, THEMES, WALLPAPERS } from "../theme.js";
 
 /** 审计动作的字典 key 带「审计动作:」前缀（避免和按钮文案撞义）。
  * 中文界面下 t() 查不到就原样返回 key，这里把前缀去掉，界面上不出现 key 本身。 */
@@ -25,16 +25,37 @@ function actionText(label) {
   return text === key ? label : text;
 }
 
+/** 当前登录的后台管理员（独立管理员账号） */
+function adminInfo() {
+  return (store.get().admin && store.get().admin.admin) || {};
+}
+function currentAdmin() {
+  return adminInfo().id ? adminInfo() : store.get().user || {};
+}
+function isSuperAdmin() {
+  const admin = adminInfo();
+  if (admin.id) return Boolean(admin.isSuper);
+  return Boolean(store.get().user?.isSuper);
+}
+function adminCan(key) {
+  const admin = adminInfo();
+  if (!admin.id) return true;
+  if (admin.isSuper) return true;
+  return Boolean((admin.permissions || {})[key]);
+}
+
 const TABS = [
-  { id: "overview", label: "概览", icon: "i-chart" },
-  { id: "users", label: "用户", icon: "i-user" },
-  { id: "audit", label: "审核", icon: "i-shield" },
-  { id: "feedback", label: "意见反馈", icon: "i-mail" },
-  { id: "logs", label: "审计日志", icon: "i-clock" },
-  { id: "storage", label: "存储", icon: "i-database" },
-  { id: "mail", label: "邮箱服务", icon: "i-mail" },
-  { id: "oauth", label: "第三方登录", icon: "i-key" },
-  { id: "settings", label: "系统设置", icon: "i-settings" },
+  { id: "overview", label: "概览", icon: "i-chart", perm: "overview.view" },
+  { id: "users", label: "用户", icon: "i-user", perm: "users.view" },
+  { id: "audit", label: "审核", icon: "i-shield", perm: "audit.view" },
+  { id: "feedback", label: "意见反馈", icon: "i-mail", perm: "feedback.view" },
+  { id: "logs", label: "审计日志", icon: "i-clock", perm: "logs.view" },
+  { id: "storage", label: "存储", icon: "i-database", perm: "storage.view" },
+  { id: "mail", label: "邮箱服务", icon: "i-mail", superOnly: true },
+  { id: "oauth", label: "第三方登录", icon: "i-key", superOnly: true },
+  { id: "settings", label: "系统设置", icon: "i-settings", perm: "settings.site" },
+  { id: "personal", label: "个人设置", icon: "i-user" },
+  { id: "admins", label: "管理员", icon: "i-users", superOnly: true },
 ];
 
 /** 旧深链/通知仍指向 reports/chat/appeals；统一收口到「审核」+ 子页签。 */
@@ -711,9 +732,16 @@ export function renderAdmin(root, { tab } = {}) {
   // 旧深链 #/admin/reports|chat|appeals 继续可用：展开成 audit + 子页签
   const alias = TAB_ALIAS[tab] || null;
   const initialTab = alias ? alias.tab : tab;
+  const visibleTabs = TABS.filter(
+    (item) => (!item.superOnly || isSuperAdmin()) && (!item.perm || adminCan(item.perm))
+  );
+  const fallbackTab = visibleTabs[0]?.id || "personal";
   const state = {
-    // 消息中心的通知可以直达某个页签（#/admin/reports），未知值退回概览
-    tab: TABS.some((x) => x.id === initialTab) ? initialTab : "overview",
+    // 消息中心的通知可以直达某个页签（#/admin/reports），未知值退回首个可用页签
+    tab: visibleTabs.some((x) => x.id === initialTab) ? initialTab : fallbackTab,
+    editingAdminId: null,
+    admins: null,
+    catalog: null,
     // 「审核」分组内部的当前子页签
     auditSection: alias?.section || "reports",
     // 系统设置页的二级分组：切走再回来保持上次的组
@@ -739,7 +767,7 @@ export function renderAdmin(root, { tab } = {}) {
     <div class="admin-layout">
       <aside class="admin-side">
         <nav class="admin-nav" data-tabs aria-label="${t("管理后台")}">
-          ${TABS.map(
+          ${visibleTabs.map(
             (item) =>
               H`<button class="admin-nav__btn ${item.id === state.tab ? "is-active" : ""}" type="button" data-tab="${item.id}">
                  <svg class="icon"><use href="#${item.icon}"/></svg><span>${t(item.label)}</span>
@@ -902,7 +930,7 @@ export function renderAdmin(root, { tab } = {}) {
     { id: "all", label: "全部" },
     { id: "active", label: "正常" },
     { id: "banned", label: "已封禁" },
-    { id: "admin", label: "管理员" },
+    { id: "admin", label: "关联管理员" },
   ];
 
   async function showUsers() {
@@ -924,12 +952,9 @@ export function renderAdmin(root, { tab } = {}) {
         <span class="admin-count" data-count></span>
       </div>
       ${
-        store.get().user?.isSuper
+        true
           ? ""
-          : H`<div class="admin-notice">
-              <svg class="icon icon--s"><use href="#i-lock"/></svg>
-              <span>${t("配额：任何管理员都能改。成员角色、重置密码、封禁与删除：对管理员 / 超管账号只有超级管理员能操作。")}</span>
-            </div>`
+          : ""
       }
       <div data-table>${loading()}</div>
       <div class="admin-pager" data-pager></div>`;
@@ -1031,12 +1056,8 @@ export function renderAdmin(root, { tab } = {}) {
 
   function userRowHtml(user) {
     const pct = percent(user.usedBytes, user.quotaBytes || 1);
-    // 超管同时是管理员，所以先判超管，别让两个徽章叠在一起
-    const roleChip = user.isSuper
-      ? H`<span class="admin-badge is-super">${t("超级管理员")}</span>`
-      : user.role === 1
-        ? H`<span class="admin-badge is-ok">管理员</span>`
-        : "";
+    // 普通用户与后台管理员账号已分离，用户列表不再展示后台角色徽章
+    const roleChip = "";
     const banTip = user.banned
       ? [user.banReason || t("未填写原因"), user.banUntil ? t("解封时间：{when}", { when: absTime(user.banUntil) }) : t("永久封禁")].join(" · ")
       : "";
@@ -1085,87 +1106,55 @@ export function renderAdmin(root, { tab } = {}) {
   }
 
   function openUserMenu(anchor, user, reload) {
-    const me = store.get().user || {};
-    const self = me.id === user.id;
-    const meSuper = Boolean(me.isSuper);
-    const targetSuper = Boolean(user.isSuper);
-    // 管理员成员归超管管：普通管理员连同级管理员的密码 / 封禁 / 删除都碰不到
-    const lockedMember = user.role === 1 && !meSuper;
-    const roleName = targetSuper ? "超级管理员" : user.role === 1 ? "管理员" : "普通用户";
-
-    // 被权限挡住的项直接在文案后标「（仅超管）」：
-    // 光把菜单灰掉，用户会以为「连配额都改不了」是 bug —— 实际上配额所有管理员都能改
-    const onlySuper = (label) => t("{label}（仅超管）", { label: t(label) });
-    const roleLock = (label) => (lockedMember ? onlySuper(label) : t(label));
-
+    const canEdit = adminCan("users.edit");
+    const canBan = adminCan("users.ban");
+    const canPassword = adminCan("users.password");
+    const canDelete = adminCan("users.delete");
     const items = [
-      { label: "查看审计日志", icon: "i-clock", onClick: () => openUserLogs(user) },
+      ...(adminCan("logs.view") ? [{ label: t("查看审计日志"), icon: "i-clock", onClick: () => openUserLogs(user) }] : []),
       {
-        label: roleLock("修改用户资料"),
+        label: t("修改用户资料"),
         icon: "i-user",
-        disabled: lockedMember,
+        disabled: !canEdit,
         onClick: () => editProfile(user, reload),
       },
-      { label: "调整配额", icon: "i-cloud", onClick: () => changeQuota(user, reload) },
       {
-        label: roleLock("重置密码"),
+        label: t("调整配额"),
+        icon: "i-cloud",
+        disabled: !canEdit,
+        onClick: () => changeQuota(user, reload),
+      },
+      {
+        label: t("重置密码"),
         icon: "i-key",
-        // 能重置超管密码就等于能接管超管账号，普通管理员不给这个入口
-        disabled: lockedMember,
+        disabled: !canPassword,
         onClick: () => resetPassword(user),
       },
       { sep: true },
     ];
-
-    if (meSuper) {
-      items.push({
-        label: targetSuper ? "取消超级管理员" : "设为超级管理员",
-        icon: "i-star",
-        disabled: self,
-        onClick: () => setSuper(user, !targetSuper, reload),
-      });
-      // 超管要退回普通用户，得先取消超管身份，这里就不显示「取消管理员」免得绕晕
-      if (!targetSuper) {
-        items.push({
-          label: user.role === 1 ? "取消管理员" : "设为管理员",
-          icon: "i-shield",
-          disabled: self,
-          onClick: () => setRole(user, reload),
-        });
-      }
-    } else {
-      items.push({
-        label: onlySuper("调整成员角色"),
-        icon: "i-shield",
-        disabled: true,
-      });
-    }
-
     if (user.banned) {
-      // 已封禁时允许直接改原因 / 时长，不必先解封再封
       items.push({
-        label: roleLock("修改封禁"),
+        label: t("修改封禁"),
         icon: "i-alert",
-        disabled: self || targetSuper || lockedMember,
+        disabled: !canBan,
         onClick: () => setBanned(user, reload, { reban: true }),
       });
     }
-
     items.push(
       { sep: true },
       {
-        label: roleLock(user.banned ? "解封账号" : "封禁账号"),
+        label: t(user.banned ? "解封账号" : "封禁账号"),
         icon: "i-alert",
         danger: !user.banned,
-        disabled: self || targetSuper || lockedMember,
+        disabled: !canBan,
         onClick: () => setBanned(user, reload),
       },
       { sep: true },
       {
-        label: roleLock("删除用户"),
+        label: t("删除用户"),
         icon: "i-trash",
         danger: true,
-        disabled: self || targetSuper || lockedMember,
+        disabled: !canDelete,
         onClick: () => deleteUser(user, reload),
       }
     );
@@ -1175,7 +1164,7 @@ export function renderAdmin(root, { tab } = {}) {
       align: "end",
       header: {
         name: user.displayName || user.username,
-        meta: H`@${user.username} · #${user.id} · ${t(roleName)} · ${formatBytes(user.usedBytes)}`,
+        meta: H`@${user.username} · #${user.id} · ${t("普通用户")} · ${formatBytes(user.usedBytes)}`,
       },
       items,
     });
@@ -1246,54 +1235,6 @@ export function renderAdmin(root, { tab } = {}) {
         const done = await copyText(res.password);
         done ? Toast.success("密码已复制") : Toast.error("复制失败，请手动选中");
       }
-    } catch (err) {
-      Toast.error(err.message);
-    }
-  }
-
-  async function setRole(user, reload) {
-    const next = user.role === 1 ? 0 : 1;
-    const ok = await Dialog.confirm({
-      title: next === 1 ? "设为管理员" : "取消管理员",
-      message:
-        next === 1
-          ? t("{name} 将获得管理后台权限，可以查看所有用户与审计日志、修改系统设置。", {
-              name: `<b>${escapeHtml(user.username)}</b>`,
-            })
-          : t("{name} 将失去管理后台权限，普通功能不受影响。", {
-              name: `<b>${escapeHtml(user.username)}</b>`,
-            }),
-      confirmText: next === 1 ? "设为管理员" : "取消权限",
-      danger: next === 0,
-    });
-    if (!ok) return;
-    try {
-      await api.patch(`/api/admin/users/${user.id}`, { role: next });
-      Toast.success(next === 1 ? "已设为管理员" : "已取消管理员");
-      reload();
-    } catch (err) {
-      Toast.error(err.message);
-    }
-  }
-
-  async function setSuper(user, next, reload) {
-    const ok = await Dialog.confirm({
-      title: next ? "设为超级管理员" : "取消超级管理员",
-      message: next
-        ? t("{name} 将成为超级管理员：可以调整其他成员的角色，也能取消别人的超管身份。", {
-            name: `<b>${escapeHtml(user.username)}</b>`,
-          })
-        : t("{name} 将退回普通管理员：仍能进管理后台看用户和日志，但不能再增减管理员。", {
-            name: `<b>${escapeHtml(user.username)}</b>`,
-          }),
-      confirmText: next ? "设为超管" : "取消超管",
-      danger: !next,
-    });
-    if (!ok) return;
-    try {
-      await api.patch(`/api/admin/users/${user.id}`, { isSuper: next });
-      Toast.success(next ? "已设为超级管理员" : "已取消超级管理员");
-      reload();
     } catch (err) {
       Toast.error(err.message);
     }
@@ -2826,11 +2767,11 @@ export function renderAdmin(root, { tab } = {}) {
       const [data, dbData, lyrData, aiData, quickData, secData] = await Promise.all([
         api.get("/api/admin/settings"),
         // 数据库卡片单独取：这一项失败不该让整个设置页白屏
-        api.get("/api/admin/db").catch(() => null),
-        api.get("/api/admin/lyrics").catch(() => null),
-        api.get("/api/admin/ai").catch(() => null),
+        isSuperAdmin() ? api.get("/api/admin/db").catch(() => null) : Promise.resolve(null),
+        isSuperAdmin() ? api.get("/api/admin/lyrics").catch(() => null) : Promise.resolve(null),
+        isSuperAdmin() ? api.get("/api/admin/ai").catch(() => null) : Promise.resolve(null),
         api.get("/api/admin/quick").catch(() => null),
-        api.get("/api/admin/security").catch(() => null),
+        isSuperAdmin() ? api.get("/api/admin/security").catch(() => null) : Promise.resolve(null),
       ]);
       settings = data.settings;
       dbInfo = dbData?.db || null;
@@ -3357,13 +3298,13 @@ export function renderAdmin(root, { tab } = {}) {
 
       <section class="settings-card" data-card="maintenance">
         <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-database"/></svg>维护</div>
-        <div class="setting-row">
+        ${adminCan("logs.purge") ? H`<div class="setting-row">
           <div class="setting-row__main">
             <div class="setting-row__label">清理审计日志</div>
             <div class="setting-row__desc">删除指定天数之前的记录，当前记录数不会立即变化</div>
           </div>
           <button class="btn" type="button" data-act="purge-logs">清理</button>
-        </div>
+        </div>` : ""}
         <div class="setting-row">
           <div class="setting-row__main">
             <div class="setting-row__label">孤儿文件扫描</div>
@@ -3383,6 +3324,7 @@ export function renderAdmin(root, { tab } = {}) {
       </section>
 
       ${securityCardMarkup(secInfo)}`;
+    panel.dataset.super = isSuperAdmin() ? "1" : "0";
     syncSubTabStuck();
 
     /* --- 系统设置二级标签页：站点 / 功能 / 系统 ---
@@ -3469,8 +3411,7 @@ export function renderAdmin(root, { tab } = {}) {
       });
     })();
 
-    api
-      .get("/api/admin/netease")
+    (isSuperAdmin() ? api.get("/api/admin/netease") : Promise.reject(new Error("forbidden")))
       .then((d) => {
         if (state.tab === "settings" && document.contains(panel)) {
           paintNeteaseCard(d.account);
@@ -5024,11 +4965,22 @@ export function renderAdmin(root, { tab } = {}) {
   /* 审核：举报 / 聊天 / 申诉 / AI 审核                                  */
   /* ---------------------------------------------------------------- */
   function showAudit(section = state.auditSection) {
-    const next = AUDIT_TABS.some((item) => item.id === section) ? section : "reports";
+    const auditPerms = {
+      reports: "audit.reports",
+      chat: "audit.chat_reports",
+      appeals: "audit.appeals",
+      ai: "audit.ai",
+    };
+    const auditTabs = AUDIT_TABS.filter((item) => adminCan(auditPerms[item.id]));
+    if (!auditTabs.length) {
+      panel.innerHTML = errorBlock(t("当前管理员没有可用的审核权限"));
+      return;
+    }
+    const next = auditTabs.some((item) => item.id === section) ? section : auditTabs[0].id;
     state.auditSection = next;
     panel.innerHTML = H`
       <div class="admin-subtabs admin-audit-tabs" data-audit-tabs>
-        ${AUDIT_TABS.map(
+        ${auditTabs.map(
           (item) =>
             H`<button class="admin-subtab ${item.id === next ? "is-active" : ""}" type="button"
                  data-audit-section="${item.id}">
@@ -5043,7 +4995,7 @@ export function renderAdmin(root, { tab } = {}) {
     const tabsEl = panel.querySelector("[data-audit-tabs]");
 
     const render = (name) => {
-      const target = AUDIT_TABS.some((item) => item.id === name) ? name : "reports";
+      const target = auditTabs.some((item) => item.id === name) ? name : auditTabs[0].id;
       state.auditSection = target;
       tabsEl.querySelectorAll("[data-audit-section]").forEach((btn) => {
         btn.classList.toggle("is-active", btn.dataset.auditSection === target);
@@ -5547,6 +5499,460 @@ export function renderAdmin(root, { tab } = {}) {
     host.querySelector('[data-ai-audit-act="refresh"]')?.addEventListener("click", reload);
   }
 
+  /* ---------------------------------------------------------------- */
+  /* 个人设置：只改当前管理员的外观 + 看板娘（独立 admin_settings）      */
+  /* ---------------------------------------------------------------- */
+  async function showPersonal() {
+    panel.innerHTML = loading();
+    let settings = {};
+    let aiCfg = null;
+    try {
+      const [sData, aiData] = await Promise.all([
+        api.get("/api/admin/me/settings"),
+        api.get("/api/admin/me/ai/config").catch(() => null),
+      ]);
+      settings = sData.settings || {};
+      aiCfg = aiData?.config || null;
+    } catch (err) {
+      if (state.tab === "personal") panel.innerHTML = errorBlock(err.message);
+      return;
+    }
+    if (state.tab !== "personal") return;
+    setSub(t("当前管理员专属的外观与看板娘偏好，不影响其他管理员"));
+    const admin = currentAdmin();
+    panel.innerHTML = H`
+      <section class="settings-card" data-card="personal-profile">
+        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-user"/></svg>${t("我的后台账号")}</div>
+        <div class="admin-facts">
+          <div><span>${t("管理员用户名")}</span><b>${escapeHtml(admin.username || "")}</b></div>
+          <div><span>${t("角色")}</span><b>${isSuperAdmin() ? t("超级管理员") : t("管理员")}</b></div>
+          <div><span>${t("说明")}</span><b>${t("个人设置仅限外观与看板娘，不包含站点设置")}</b></div>
+        </div>
+      </section>
+
+      <section class="settings-card" data-card="personal-appearance">
+        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-palette"/></svg>${t("外观设置")}</div>
+        <p class="admin-hint">${t("这些偏好只属于当前管理员账号，不会影响其他管理员或普通用户。")}</p>
+        <div class="admin-form-grid">
+          <label class="field">
+            <span class="field__label">${t("主题模式")}</span>
+            <span class="selectbox">
+              <select data-pf="themeMode">
+                <option value="0" ${Number(settings.themeMode) === 0 ? "selected" : ""}>${t("亮色")}</option>
+                <option value="1" ${Number(settings.themeMode) === 1 ? "selected" : ""}>${t("暗色")}</option>
+                <option value="2" ${Number(settings.themeMode ?? 2) === 2 ? "selected" : ""}>${t("跟随系统")}</option>
+              </select>
+              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("主题风格")}</span>
+            <span class="selectbox">
+              <select data-pf="themeStyle">
+                ${THEMES.map((th) => `<option value="${th.id}" ${th.id === (settings.themeStyle || "classic") ? "selected" : ""}>${t(th.name)}</option>`).join("")}
+              </select>
+              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("壁纸")}</span>
+            <span class="selectbox">
+              <select data-pf="wallpaper">
+                ${WALLPAPERS.map((w) => `<option value="${w.id}" ${w.id === (settings.wallpaper || "sakura") ? "selected" : ""}>${t(w.name)}</option>`).join("")}
+              </select>
+              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("界面字号")}</span>
+            <span class="selectbox">
+              <select data-pf="fontScale">
+                ${FONT_SCALES.map((f) => `<option value="${f.value}" ${Number(f.value) === Number(settings.fontScale || 100) ? "selected" : ""}>${t(f.label)}</option>`).join("")}
+              </select>
+              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("界面语言")}</span>
+            <span class="selectbox">
+              <select data-pf="language">
+                <option value="" ${!settings.language ? "selected" : ""}>${t("跟随浏览器")}</option>
+                <option value="zh-CN" ${settings.language === "zh-CN" ? "selected" : ""}>中文</option>
+                <option value="en-US" ${settings.language === "en-US" ? "selected" : ""}>English</option>
+              </select>
+              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("主题色")}</span>
+            <span class="textbox">
+              <input type="color" data-pf="accentColor" value="${escapeHtml(settings.accentColor || "#c084fc")}">
+            </span>
+          </label>
+        </div>
+        <div class="swatch-row">
+          ${ACCENT_PRESETS.map(
+            (c) => H`<button class="swatch ${String(settings.accentColor || "").toLowerCase() === c.value.toLowerCase() ? "is-active" : ""}"
+                       type="button" data-pf-color="${c.value}" title="${t(c.name)}" style="background:${c.value}"></button>`
+          ).join("")}
+        </div>
+        <div class="admin-card__foot">
+          <button class="btn btn--accent" type="button" data-pf-save-appearance>${t("保存外观设置")}</button>
+        </div>
+      </section>
+
+      <section class="settings-card" data-card="personal-mascot">
+        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-chat"/></svg>${t("看板娘设置")}</div>
+        <div class="setting-row">
+          <div class="setting-row__main">
+            <div class="setting-row__label">${t("显示看板娘")}</div>
+            <div class="setting-row__desc">${t("只影响当前管理员的后台界面；看板娘工具权限仍按当前管理员的实际权限生效")}</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" data-pf="showMascot" ${settings.mascot?.show !== false ? "checked" : ""}>
+            <span class="switch__track"><span class="switch__knob"></span></span>
+          </label>
+        </div>
+        ${
+          aiCfg
+            ? H`<div class="admin-form-grid">
+                <label class="field field--wide">
+                  <span class="field__label">${t("API 地址")}</span>
+                  <span class="textbox"><input data-ai-cfg="baseUrl" spellcheck="false"
+                    value="${escapeHtml(aiCfg.baseUrl || "")}" placeholder="https://api.openai.com/v1"></span>
+                </label>
+                <label class="field">
+                  <span class="field__label">${t("模型名称")}</span>
+                  <span class="textbox"><input data-ai-cfg="model" spellcheck="false"
+                    value="${escapeHtml(aiCfg.model || "")}" placeholder="gpt-4o-mini"></span>
+                </label>
+                <label class="field">
+                  <span class="field__label">${t("API 密钥")}</span>
+                  <span class="textbox"><input data-ai-cfg="key" type="password" autocomplete="off"
+                    placeholder="${aiCfg.hasKey ? t("已保存，留空不改") : t("sk-...")}"></span>
+                </label>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row__main">
+                  <div class="setting-row__label">${t("工具调用")}</div>
+                  <div class="setting-row__desc">${t("允许看板娘在权限范围内操作后台功能；未授权功能会自动隐藏并拒绝调用")}</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" data-ai-cfg="tools" ${aiCfg.tools !== false ? "checked" : ""}>
+                  <span class="switch__track"><span class="switch__knob"></span></span>
+                </label>
+              </div>
+              <div class="admin-card__foot">
+                <button class="btn" type="button" data-pf-save-ai>${t("保存看板娘 AI 配置")}</button>
+                <span class="admin-count" data-pf-ai-status></span>
+              </div>`
+            : H`<div class="admin-hint">${t("看板娘 AI 配置读取失败，刷新页面重试")}</div>`
+        }
+      </section>`;
+
+    panel.querySelectorAll("[data-pf-color]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const input = panel.querySelector('[data-pf="accentColor"]');
+        if (input) input.value = btn.dataset.pfColor;
+        panel.querySelectorAll("[data-pf-color]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      });
+    });
+
+    panel.querySelector("[data-pf-save-appearance]")?.addEventListener("click", async (event) => {
+      const btn = event.currentTarget;
+      const pick = (key) => panel.querySelector(`[data-pf="${key}"]`);
+      const accent = String(pick("accentColor")?.value || "#c084fc").toLowerCase();
+      const language = String(pick("language")?.value || "");
+      const patch = {
+        themeMode: Number(pick("themeMode")?.value ?? 2),
+        accentColor: accent,
+        accentStyle: { mode: "solid", colors: [accent] },
+        themeStyle: String(pick("themeStyle")?.value || "classic"),
+        wallpaper: String(pick("wallpaper")?.value || "sakura"),
+        fontScale: Number(pick("fontScale")?.value || 100),
+        language: language || null,
+        wallpaperCustom: true,
+        accentCustom: true,
+        themeStyleCustom: true,
+        fontScaleCustom: true,
+      };
+      btn.disabled = true;
+      try {
+        const res = await api.patch("/api/admin/me/settings", patch);
+        const next = res.settings || {};
+        const ctx = store.get().admin || {};
+        if (ctx.admin) ctx.admin.settings = next;
+        const user = store.get().user;
+        if (user) {
+          user.settings = { ...user.settings, ...next, showMascot: next.mascot?.show !== false };
+          store.set({ user: { ...user }, admin: { ...ctx } });
+          applyAppearance(user.settings);
+          if (language) setLang(language, { persist: true });
+        }
+        Toast.success(t("个人外观设置已保存"));
+      } catch (err) {
+        Toast.error(err?.message || t("保存失败"));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    panel.querySelector("[data-pf-save-ai]")?.addEventListener("click", async (event) => {
+      const btn = event.currentTarget;
+      const status = panel.querySelector("[data-pf-ai-status]");
+      const text = (key) => panel.querySelector(`[data-ai-cfg="${key}"]`)?.value.trim() || "";
+      const key = text("key");
+      const payload = {
+        baseUrl: text("baseUrl"),
+        model: text("model"),
+        tools: Boolean(panel.querySelector('[data-ai-cfg="tools"]')?.checked),
+        key: key || "__keep__",
+      };
+      btn.disabled = true;
+      status.textContent = t("正在保存…");
+      try {
+        const res = await api.put("/api/admin/me/ai/config", payload);
+        status.textContent = res?.config?.ready ? t("已就绪") : t("已保存");
+        const keyInput = panel.querySelector('[data-ai-cfg="key"]');
+        if (keyInput) keyInput.value = "";
+        Toast.success(t("看板娘配置已保存"));
+      } catch (err) {
+        status.textContent = err?.message || t("保存失败");
+        Toast.error(err?.message || t("保存失败"));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    panel.querySelector('[data-pf="showMascot"]')?.addEventListener("change", async (event) => {
+      const checked = Boolean(event.target.checked);
+      try {
+        const res = await api.patch("/api/admin/me/settings", {
+          mascot: { ...(settings.mascot || {}), show: checked },
+        });
+        settings = res.settings || settings;
+        const ctx = store.get().admin || {};
+        if (ctx.admin) ctx.admin.settings = settings;
+        const user = store.get().user;
+        if (user) user.settings = { ...user.settings, showMascot: checked };
+        store.set({ user: { ...(user || {}) }, admin: { ...ctx } });
+        document.getElementById("mascot")?.classList.toggle("is-hidden", !checked);
+        Toast.success(checked ? t("已显示看板娘") : t("已隐藏看板娘"));
+      } catch (err) {
+        event.target.checked = !checked;
+        Toast.error(err?.message || t("保存失败"));
+      }
+    });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 管理员账号与权限管理（超级管理员专属）                              */
+  /* ---------------------------------------------------------------- */
+  async function showAdmins() {
+    panel.innerHTML = loading();
+    let data = null;
+    try {
+      data = await api.get("/api/admin/admins");
+    } catch (err) {
+      if (state.tab === "admins") panel.innerHTML = errorBlock(err.message);
+      return;
+    }
+    if (state.tab !== "admins") return;
+    const items = data.items || [];
+    const catalog = data.catalog || { items: [], defaults: [], superOnly: [] };
+    setSub(t("管理员账号与逐项权限覆盖"));
+
+    const editing = items.find((a) => a.id === state.editingAdminId);
+    const editor = editing && !editing.isSuper
+      ? H`<section class="settings-card" data-card="admin-permissions">
+          <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-lock"/></svg>${t("配置 {name} 的后台权限", { name: editing.username })}</div>
+          <p class="admin-hint">${t("勾选为该管理员实际拥有的权限；与默认不同的项会作为个人覆盖保存，保存后立即生效并写入审计日志。")}</p>
+          <div class="admin-perm-grid">
+            ${(catalog.items || []).map((item) => {
+              const isSuperOnly = Boolean(item.superOnly);
+              const checked = isSuperOnly ? false : Boolean(editing.permissions?.[item.key]);
+              const overridden = Object.prototype.hasOwnProperty.call(editing.permissionOverrides || {}, item.key);
+              return H`<label class="admin-perm-item ${isSuperOnly ? "is-locked" : ""}">
+                <input type="checkbox" data-perm-key="${item.key}" ${checked ? "checked" : ""} ${isSuperOnly ? "disabled" : ""}>
+                <span class="admin-perm-item__text">
+                  <b>${t(item.label)}</b>
+                  <small>${item.key} · ${isSuperOnly ? t("超管专属") : item.default ? t("默认开启") : t("默认关闭")}${overridden ? ` · ${t("已覆盖")}` : ""}</small>
+                </span>
+              </label>`;
+            }).join("")}
+          </div>
+          <div class="admin-card__foot">
+            <button class="btn btn--accent" type="button" data-perm-save>${t("保存权限")}</button>
+            <button class="btn btn--subtle" type="button" data-perm-cancel>${t("取消")}</button>
+          </div>
+        </section>`
+      : "";
+
+    panel.innerHTML = H`
+      <div class="admin-toolbar">
+        <span class="admin-count">${t("共 {n} 个管理员账号", { n: items.length })}</span>
+        <div class="grow"></div>
+        <button class="btn btn--accent" type="button" data-admin-new>${t("新建管理员")}</button>
+      </div>
+      <div class="admin-hint">${t("后台管理员账号独立于普通用户账号；站长（超级管理员）可配置每个普通管理员的逐项权限，超管专属权限不可下放。至少保留一名启用的超级管理员。")}</div>
+      ${editor}
+      <div class="admin-table admin-admins">
+        ${items.map((a) => H`
+          <div class="admin-row admin-row--admin" data-admin-id="${a.id}">
+            <div class="admin-user">
+              <span class="admin-avatar">${avatarMarkup({ displayName: a.displayName || a.username, username: a.username, avatarUrl: a.avatarUrl })}</span>
+              <div style="min-width:0">
+                <div class="admin-user__name" title="${escapeHtml(a.displayName || a.username)}">${escapeHtml(a.displayName || a.username)}
+                  ${a.isSuper ? H`<span class="admin-badge is-super">${t("超级管理员")}</span>` : H`<span class="admin-badge is-ok">${t("管理员")}</span>`}
+                  ${a.disabled ? H`<span class="admin-badge is-banned">${t("已禁用")}</span>` : ""}
+                </div>
+                <div class="admin-user__meta">@${escapeHtml(a.username)} · #${a.id}${a.legacyUserId ? ` · ${t("旧用户 #{id}", { id: a.legacyUserId })}` : ""} · ${a.lastLoginAt ? t("最近登录 {when}", { when: formatTime(a.lastLoginAt) }) : t("从未登录")}</div>
+              </div>
+            </div>
+            <div class="admin-actions">
+              ${!a.isSuper ? H`<button class="btn btn--subtle btn--sm" type="button" data-admin-perms>${t("配置权限")}</button>` : ""}
+              <button class="btn btn--subtle btn--sm" type="button" data-admin-super>${a.isSuper ? t("取消超管") : t("设为超管")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-admin-toggle-disabled>${a.disabled ? t("启用") : t("禁用")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-admin-password>${t("重置密码")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-admin-delete>${t("删除")}</button>
+            </div>
+          </div>`).join("")}
+      </div>`;
+
+    const reload = () => showAdmins();
+    panel.querySelector("[data-admin-new]")?.addEventListener("click", async () => {
+      const result = await Dialog.form({
+        title: t("新建管理员"),
+        message: t("创建独立的后台管理员账号；与普通云盘用户名无关。"),
+        confirmText: t("创建"),
+        fields: [
+          { name: "username", label: t("管理员用户名"), placeholder: t("4-32 位") },
+          { name: "password", label: t("密码"), type: "password", placeholder: t("至少 8 位，含数字和小写字母") },
+          { name: "isSuper", label: t("设为超级管理员"), type: "checkbox", value: false },
+        ],
+      });
+      if (!result) return;
+      try {
+        await api.post("/api/admin/admins", {
+          username: String(result.username || "").trim(),
+          password: String(result.password || ""),
+          isSuper: Boolean(result.isSuper),
+        });
+        Toast.success(t("管理员已创建"));
+        reload();
+      } catch (err) {
+        Toast.error(err?.message || t("创建失败"));
+      }
+    });
+
+    panel.querySelector("[data-perm-cancel]")?.addEventListener("click", () => {
+      state.editingAdminId = null;
+      showAdmins();
+    });
+    panel.querySelector("[data-perm-save]")?.addEventListener("click", async (event) => {
+      if (!editing) return;
+      const btn = event.currentTarget;
+      const overrides = {};
+      panel.querySelectorAll("[data-perm-key]").forEach((input) => {
+        const key = input.dataset.permKey;
+        const item = (catalog.items || []).find((x) => x.key === key);
+        if (!item || item.superOnly) return;
+        const checked = Boolean(input.checked);
+        if (checked !== Boolean(item.default)) overrides[key] = checked;
+      });
+      btn.disabled = true;
+      try {
+        await api.put(`/api/admin/admins/${editing.id}/permissions`, { overrides });
+        Toast.success(t("权限已保存并立即生效"));
+        state.editingAdminId = null;
+        reload();
+      } catch (err) {
+        Toast.error(err?.message || t("保存失败"));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    panel.querySelectorAll(".admin-row--admin").forEach((row) => {
+      const admin = items.find((a) => a.id === Number(row.dataset.adminId));
+      if (!admin) return;
+      row.querySelector("[data-admin-perms]")?.addEventListener("click", () => {
+        state.editingAdminId = admin.id;
+        showAdmins();
+      });
+      row.querySelector("[data-admin-super]")?.addEventListener("click", async () => {
+        const next = !admin.isSuper;
+        const ok = await Dialog.confirm({
+          title: next ? t("设为超级管理员") : t("取消超级管理员"),
+          message: next
+            ? t("{name} 将获得全部后台权限（含管理员管理与超管专属设置）。", { name: admin.username })
+            : t("{name} 将退回普通管理员，仍需保留至少一名启用的超级管理员。", { name: admin.username }),
+          confirmText: next ? t("设为超管") : t("取消超管"),
+          danger: !next,
+        });
+        if (!ok) return;
+        try {
+          await api.patch(`/api/admin/admins/${admin.id}`, { isSuper: next });
+          Toast.success(t("已更新"));
+          reload();
+        } catch (err) {
+          Toast.error(err?.message || t("操作失败"));
+        }
+      });
+      row.querySelector("[data-admin-toggle-disabled]")?.addEventListener("click", async () => {
+        const next = !admin.disabled;
+        const ok = await Dialog.confirm({
+          title: next ? t("禁用管理员") : t("启用管理员"),
+          message: next
+            ? t("禁用后 {name} 的现有后台会话立即失效，且无法再登录。", { name: admin.username })
+            : t("启用后 {name} 可以重新登录管理后台。", { name: admin.username }),
+          confirmText: next ? t("禁用") : t("启用"),
+          danger: next,
+        });
+        if (!ok) return;
+        try {
+          await api.patch(`/api/admin/admins/${admin.id}`, { disabled: next });
+          Toast.success(t("已更新"));
+          reload();
+        } catch (err) {
+          Toast.error(err?.message || t("操作失败"));
+        }
+      });
+      row.querySelector("[data-admin-password]")?.addEventListener("click", async () => {
+        const password = await Dialog.prompt({
+          title: t("重置管理员密码"),
+          message: t("重置后 {name} 的所有后台会话会立即失效。", { name: admin.username }),
+          label: t("新密码"),
+          type: "password",
+          confirmText: t("重置"),
+        });
+        if (password === null) return;
+        try {
+          await api.put(`/api/admin/admins/${admin.id}/password`, { password });
+          Toast.success(t("管理员密码已重置"));
+        } catch (err) {
+          Toast.error(err?.message || t("重置失败"));
+        }
+      });
+      row.querySelector("[data-admin-delete]")?.addEventListener("click", async () => {
+        const ok = await Dialog.confirm({
+          title: t("删除管理员"),
+          message: t("将删除后台管理员账号 {name}；其关联的普通云盘账号不受影响。", { name: admin.username }),
+          confirmText: t("删除"),
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api.del(`/api/admin/admins/${admin.id}`);
+          Toast.success(t("管理员已删除"));
+          reload();
+        } catch (err) {
+          Toast.error(err?.message || t("删除失败"));
+        }
+      });
+    });
+  }
+
   function switchTab(name) {
     state.tab = name;
     // 给面板留个页签标记：设置页的卡片要按阅读宽度收窄（见 admin.css 的 [data-tab="settings"]），
@@ -5571,7 +5977,9 @@ export function renderAdmin(root, { tab } = {}) {
     else if (name === "storage") showStorage();
     else if (name === "mail") showMail();
     else if (name === "oauth") showOAuth();
-    else showSettings();
+    else if (name === "personal") showPersonal();
+    else if (name === "admins") showAdmins();
+    else if (name === "settings") showSettings();
   }
 
   navBtns.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));

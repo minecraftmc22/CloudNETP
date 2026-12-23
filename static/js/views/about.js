@@ -150,6 +150,28 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.7.0",
+    title: "管理后台账号独立分离 / 逐项权限管理 / 旧版升级适配 / 后台看板娘权限",
+    items: [
+      "管理员账号独立：新增 admin_accounts/admin_sessions/admin_settings 与独立后台 Cookie「cloudnetp_admin_session」、admin/migration 专用签名 token（普通用户 decode_token 拒绝）；后台管理员与普通用户账号空间、会话、用户名密码彻底分离，管理员身份仅在后台会话生效，普通用户会话不再自动成为管理员（站长例外）",
+      "后台权限与审计：新增后台权限目录与逐项覆盖（permission_overrides），普通管理员默认按非凭据功能权限，超管可逐项开启/关闭并即时生效；超管专属权限不可下放；统一 /api/admin 权限守卫附默认拒绝；审计日志 admin_id 记录管理员操作，后台通知迁到独立 admin_notices 表；普通用户管理不再能设置后台角色",
+      "旧版升级适配：新增 admin_migration_state/candidates 与 /api/admin/migration/*，迁移前强制 428 拦截；自动 SQLite/MySQL 逻辑备份并校验 sha256，列出旧版全部管理员由站长选择超管/普通管理员/不保留并重设独立密码，事务回滚、幂等完成、至少保留一名启用超管；旧 users.role/is_super 清零但保留普通用户身份与网盘文件；全新安装引导创建首位站长",
+      "管理员管理与登录：/api/admin/auth/login|logout|me|password 独立登录页与改密/会话撤销；/api/admin/admins 支持新建、多超管、禁用踢会话、重置密码、删除及最后启用超管保护；站长（超级管理员）可从普通云盘用 /api/auth/admin-handoff 一次性交接令牌直接进入后台，普通管理员/普通用户不能提权",
+      "后台个人设置：/api/admin/me/settings 仅允许外观与看板娘字段，每个管理员独立保存互不影响；/api/admin/me/ai/* 独立 AI 配置、加密密钥只回掩码、独立看板娘记忆与对话历史；后台看板娘可见并走管理员接口",
+      "看板娘工具权限：后台看板娘工具按当前管理员有效权限动态下发并在执行前二次鉴权，越权调用拒绝并记 admin_ai_tool_denied；个人外观工具只改当前管理员 admin_settings；禁止后台看板娘走普通用户文件工具/普通用户设置",
+      "前端与 i18n：新增独立管理员登录、站长初始化、新版适配引导、个人设置、管理员权限配置页面；后台导航与超管设置卡片按权限/角色显隐，401/403 统一处理；后台看板娘视觉留出让位避免遮挡操作；补齐中英文文案与 390px 窄屏适配",
+      "数据库与回归：新增 7 张表（共 46 张）并更新 sql/schema.sql、容灾 _SYNC_TABLES（含 admin 表）；新增 admin_split_smoke(84 项)、admin_migration_smoke(51 项)、admin_account_split_ui(35 项) 与 run_regression admin 分组；同步修复 0.6.82 容灾镜像唯一约束冲突（镜像/回迁逐行处理自然键冲突）",
+    ],
+  },
+  {
+    version: "0.6.82",
+    title: "容灾镜像唯一约束冲突修复",
+    items: [
+      "数据库容灾：同步带唯一约束/唯一索引的表（friendships、shares、users、passkeys、login_sessions、chat_conversations、ai_audits 等）时逐行检查目标库自然键冲突；主库→次库镜像与可信回迁会先替换主键不同但自然键相同的旧行，避免 UNIQUE constraint failed 导致首次镜像/周期镜像失败；insert_only 回迁遇到冲突直接跳过、绝不覆盖目标已有数据；冲突旧行被外键拦住无法删除时也只跳过该行，不让整次同步中断",
+      "测试：features_081_smoke 增加镜像/回迁唯一约束冲突回归（101 项）",
+    ],
+  },
+  {
     version: "0.6.81",
     title: "多实例共享运行态 / 任务队列优先级 / WebSocket 聊天 / 协作权限与 diff / WebDAV 墓碑同步 / 文件历史版本",
     items: [

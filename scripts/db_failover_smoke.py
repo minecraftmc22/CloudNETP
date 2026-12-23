@@ -193,7 +193,7 @@ def seed_fallback_user(storage_dir: Path) -> None:
     from sqlalchemy.orm import Session
 
     from app.db import Base
-    from app.models import User, UserSetting
+    from app.models import AdminAccount, AdminSettings, User, UserSetting
     from app.security import hash_password
 
     db_path = storage_dir / "db" / "fallback.db"
@@ -204,12 +204,24 @@ def seed_fallback_user(storage_dir: Path) -> None:
         user = User(
             username="fbprobe",
             password_hash=hash_password("FbProbe#2026"),
-            role=1,
+            role=0,
             display_name="fbprobe",
         )
         sess.add(user)
         sess.flush()
         sess.add(UserSetting(user_id=user.id))
+        admin = AdminAccount(
+            username="fbadmin",
+            password_hash=hash_password("FbAdmin#2026"),
+            display_name="fbadmin",
+            is_super=True,
+            disabled=False,
+            permission_overrides={},
+            token_version=1,
+        )
+        sess.add(admin)
+        sess.flush()
+        sess.add(AdminSettings(admin_id=admin.id, accent_style={}, mascot={}, ai_memories=[]))
     engine.dispose()
 
 
@@ -312,8 +324,15 @@ def part_b() -> None:
         names = [n.get("name") for n in (listing.get("items") or [])] if isinstance(listing, dict) else []
         check("列表能看到刚上传的文件", "hello.txt" in names, str(names))
 
-        # 管理后台显示降级状态
-        code, ov, _ = request("GET", f"{BASE}/api/admin/overview", cookie=cookie)
+        # 管理后台显示降级状态（独立管理员账号登录）
+        code, body, headers = request("POST", f"{BASE}/api/admin/auth/login",
+                                      {"username": "fbadmin", "password": "FbAdmin#2026"})
+        admin_cookie = ""
+        for v in headers.get_all("Set-Cookie") or []:
+            if v.startswith("cloudnetp_admin_session="):
+                admin_cookie = v.split(";")[0]
+        check("管理员登录后台", code == 200 and bool(admin_cookie), f"{code} {str(body)[:120]}")
+        code, ov, _ = request("GET", f"{BASE}/api/admin/overview", cookie=admin_cookie)
         check("admin overview 可用", code == 200)
         check("admin 显示 dbMode=fallback", ov.get("system", {}).get("dbMode") == "fallback", str(ov.get("system")))
 

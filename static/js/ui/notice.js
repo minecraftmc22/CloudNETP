@@ -99,8 +99,8 @@ export async function refreshNoticeBadge() {
   try {
     const [data, chat] = await Promise.all([
       api.get(`/api/notices/unread?scope=${scope}`),
-      // 聊天未读单独一个接口：通知接口不该被聊天消息拖慢
-      api.get("/api/chat/unread").catch(() => null),
+      // 聊天未读单独一个接口：管理后台没有普通用户会话，不请求它
+      scope === "admin" ? Promise.resolve(null) : api.get("/api/chat/unread").catch(() => null),
     ]);
     state.unread = Number(data.unread) || 0;
     state.pending = data.pending || {};

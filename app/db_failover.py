@@ -29,7 +29,8 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from sqlalchemy import Engine, and_, bindparam, create_engine, select, text
+from sqlalchemy import Engine, UniqueConstraint, and_, bindparam, create_engine, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import db_roles
@@ -48,6 +49,13 @@ MIRROR_AUDIT_LIMIT = 5000
 # 降级期间的写入也回迁不回去（登录会话 / 通行密钥 / 聊天 / 好友 / 通知 / 快传 / 申诉等）。
 _SYNC_TABLES = (
     "users",
+    "admin_accounts",
+    "admin_sessions",
+    "admin_settings",
+    "admin_migration_state",
+    "admin_migration_candidates",
+    "admin_ai_sessions",
+    "admin_notices",
     "user_settings",
     "passkeys",
     "login_sessions",
@@ -296,11 +304,59 @@ def _fetch_rows(src: Engine, table: str, limit_latest: int | None = None) -> lis
     return rows
 
 
+def _unique_groups(md) -> list[tuple[str, ...]]:
+    """表上的唯一约束/唯一索引列组（排除主键本身，按列名元组去重）。"""
+    groups: list[tuple[str, ...]] = []
+    seen: set[tuple[str, ...]] = set()
+    for cons in md.constraints:
+        if isinstance(cons, UniqueConstraint):
+            cols = tuple(col.name for col in cons.columns)
+            if cols and cols not in seen:
+                seen.add(cols)
+                groups.append(cols)
+    for idx in md.indexes:
+        if idx.unique:
+            cols = tuple(col.name for col in idx.columns)
+            if cols and cols not in seen:
+                seen.add(cols)
+                groups.append(cols)
+    return groups
+
+
+def _pk_where(md, pk_cols: list[str], key: tuple):
+    return and_(*[md.c[name] == key[i] for i, name in enumerate(pk_cols)])
+
+
+def _unique_conflicts(conn, md, groups, pk_cols: list[str], row: dict, own_key: tuple) -> list[tuple]:
+    """目标里与 row 自然唯一键冲突、但主键不同的行。NULL 值按 SQL 语义不参与唯一约束。"""
+    pks: set[tuple] = set()
+    for cols in groups:
+        vals = [row.get(col) for col in cols]
+        if any(v is None for v in vals):
+            continue
+        cond = and_(*[md.c[col] == val for col, val in zip(cols, vals)])
+        found = conn.execute(
+            select(*[md.c[name] for name in pk_cols]).where(cond)
+        ).all()
+        for item in found:
+            key = tuple(item)
+            if key != own_key:
+                pks.add(key)
+    return list(pks)
+
+
 def _upsert_rows(dst: Engine, table: str, rows: list[dict[str, Any]], insert_only: bool = False) -> int:
     """按主键 upsert：目标里已有的行 UPDATE、缺失的行 INSERT。跨方言。
 
     insert_only=True 时只补缺失行、绝不覆盖已存在的行（用于「来源不明的副本」回迁，
     宁可少迁也不能拿一份空库/临时库把主库覆盖掉）。
+
+    有唯一约束的表（friendships / shares / users 等）不能只按主键判断：
+    目标里可能已有相同自然键但主键不同的旧行，直接批量 INSERT 会撞 UNIQUE。
+    这类表逐行处理：
+      - mirror/promote 正式覆盖时，先删除冲突的旧行再写入源行；
+      - insert_only 时遇到冲突直接跳过，不动目标已有数据；
+      - 冲突旧行被其它表外键拦住无法删除时也只跳过该行，不让整次镜像失败。
     """
     if not rows:
         return 0
@@ -308,29 +364,66 @@ def _upsert_rows(dst: Engine, table: str, rows: list[dict[str, Any]], insert_onl
 
     md = Base.metadata.tables[table]
     pk_cols = [c.name for c in md.primary_key]
+    groups = _unique_groups(md)
     with dst.begin() as conn:
         existing: set[tuple] = set()
         pk_sel = select(*[md.c[name] for name in pk_cols])
         for r in conn.execute(pk_sel):
             existing.add(tuple(r))
-        to_insert: list[dict[str, Any]] = []
-        to_update: list[dict[str, Any]] = []
+
+        if not groups:
+            to_insert: list[dict[str, Any]] = []
+            to_update: list[dict[str, Any]] = []
+            for row in rows:
+                key = tuple(row[name] for name in pk_cols)
+                (to_update if key in existing else to_insert).append(row)
+            if to_insert:
+                conn.execute(md.insert(), to_insert)
+            if to_update and not insert_only:
+                # WHERE pk = :_pk_x 的 executemany 批量更新；_pk_* 只用于 WHERE，不进 SET
+                stmt = md.update().where(
+                    and_(*[md.c[name] == bindparam(f"_pk_{i}") for i, name in enumerate(pk_cols)])
+                )
+                params = [
+                    {**row, **{f"_pk_{i}": row[name] for i, name in enumerate(pk_cols)}}
+                    for row in to_update
+                ]
+                conn.execute(stmt, params)
+            return len(to_insert) + (0 if insert_only else len(to_update))
+
+        changed = 0
         for row in rows:
             key = tuple(row[name] for name in pk_cols)
-            (to_update if key in existing else to_insert).append(row)
-        if to_insert:
-            conn.execute(md.insert(), to_insert)
-        if to_update and not insert_only:
-            # WHERE pk = :_pk_x 的 executemany 批量更新；_pk_* 只用于 WHERE，不进 SET
-            stmt = md.update().where(
-                and_(*[md.c[name] == bindparam(f"_pk_{i}") for i, name in enumerate(pk_cols)])
-            )
-            params = [
-                {**row, **{f"_pk_{i}": row[name] for i, name in enumerate(pk_cols)}}
-                for row in to_update
-            ]
-            conn.execute(stmt, params)
-    return len(to_insert) + (0 if insert_only else len(to_update))
+            exists = key in existing
+            if exists and insert_only:
+                continue
+            conflicts = _unique_conflicts(conn, md, groups, pk_cols, row, key)
+            blocked = False
+            if conflicts and insert_only:
+                # 只补缺失行：目标已有自然键相同的行，保留目标原样
+                continue
+            for conflict_key in conflicts:
+                try:
+                    with conn.begin_nested():
+                        conn.execute(md.delete().where(_pk_where(md, pk_cols, conflict_key)))
+                except IntegrityError:
+                    blocked = True
+                    break
+                existing.discard(conflict_key)
+            if blocked:
+                continue
+            if exists:
+                res = conn.execute(
+                    md.update().where(_pk_where(md, pk_cols, key)).values(**row)
+                )
+                if res.rowcount == 0:
+                    conn.execute(md.insert(), [row])
+                changed += 1
+            else:
+                conn.execute(md.insert(), [row])
+                existing.add(key)
+                changed += 1
+        return changed
 
 
 def _sync_all(src: Engine, dst: Engine, insert_only: bool = False) -> int:

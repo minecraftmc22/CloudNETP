@@ -41,7 +41,7 @@ export function renderNotices(root, { user } = {}) {
     filter: "all", // all / unread
     error: "",
   };
-  const isAdmin = user?.role === 1 || user?.isSuper;
+  const isAdmin = Boolean(user?.adminMode || user?.adminHandoffAvailable || user?.role === 1 || user?.isSuper);
   // 口径在进入页面时定下来：后台端口 / 单端口的 #/admin 页签 → admin，其余 → user
   const scope = noticeScope();
   const adminScope = scope === "admin" && isAdmin;

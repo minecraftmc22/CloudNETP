@@ -628,3 +628,128 @@ CREATE TABLE IF NOT EXISTS node_permissions (
   KEY idx_node_permission_user (user_id, node_id),
   CONSTRAINT fk_np_node FOREIGN KEY (node_id) REFERENCES nodes (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ------------------------------------------------------------
+-- 管理后台独立账号 / 会话 / 个人设置 / 旧版迁移
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS admin_accounts (
+  id                   BIGINT       NOT NULL AUTO_INCREMENT,
+  username             VARCHAR(32)  NOT NULL,
+  password_hash        VARCHAR(255) NOT NULL,
+  display_name         VARCHAR(32)  NULL,
+  avatar               VARCHAR(64)  NULL,
+  is_super             TINYINT(1)   NOT NULL DEFAULT 0,
+  disabled             TINYINT(1)   NOT NULL DEFAULT 0,
+  permission_overrides JSON         NOT NULL,
+  token_version        INT          NOT NULL DEFAULT 1,
+  legacy_user_id       BIGINT       NULL,
+  last_login_at        DATETIME     NULL,
+  created_at           DATETIME     NOT NULL,
+  updated_at           DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_admin_username (username),
+  UNIQUE KEY uq_admin_legacy_user (legacy_user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  id            BIGINT       NOT NULL AUTO_INCREMENT,
+  admin_id      BIGINT       NOT NULL,
+  sid           VARCHAR(24)  NOT NULL,
+  device        VARCHAR(120) NOT NULL DEFAULT '',
+  ua            VARCHAR(255) NOT NULL DEFAULT '',
+  ip            VARCHAR(45)  NOT NULL DEFAULT '',
+  created_at    DATETIME     NOT NULL,
+  last_seen_at  DATETIME     NOT NULL,
+  revoked_at    DATETIME     NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_admin_session_sid (sid),
+  KEY idx_admin_session_admin (admin_id),
+  CONSTRAINT fk_admin_session_account FOREIGN KEY (admin_id)
+    REFERENCES admin_accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS admin_settings (
+  admin_id            BIGINT       NOT NULL,
+  theme_mode          SMALLINT     NOT NULL DEFAULT 2,
+  accent_color        VARCHAR(16)  NOT NULL DEFAULT '#c084fc',
+  accent_style        JSON         NOT NULL,
+  wallpaper           VARCHAR(64)  NOT NULL DEFAULT 'sakura',
+  background_image    VARCHAR(64)  NULL,
+  wallpaper_custom    TINYINT(1)   NOT NULL DEFAULT 0,
+  accent_custom       TINYINT(1)   NOT NULL DEFAULT 0,
+  theme_style         VARCHAR(24)  NOT NULL DEFAULT 'classic',
+  theme_style_custom  TINYINT(1)   NOT NULL DEFAULT 0,
+  font_scale          SMALLINT     NOT NULL DEFAULT 100,
+  font_scale_custom   TINYINT(1)   NOT NULL DEFAULT 0,
+  surface_opacity     JSON         NULL,
+  language            VARCHAR(16)  NULL,
+  mascot              JSON         NOT NULL,
+  ai_config           JSON         NULL,
+  ai_memories         JSON         NOT NULL,
+  updated_at          DATETIME     NOT NULL,
+  PRIMARY KEY (admin_id),
+  CONSTRAINT fk_admin_settings_account FOREIGN KEY (admin_id)
+    REFERENCES admin_accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS admin_migration_state (
+  id                     SMALLINT     NOT NULL,
+  status                 VARCHAR(16)  NOT NULL DEFAULT 'pending',
+  target_version         VARCHAR(24)  NOT NULL DEFAULT '',
+  backup_path            VARCHAR(512) NULL,
+  backup_sha256          VARCHAR(64)  NULL,
+  started_at             DATETIME     NULL,
+  completed_at           DATETIME     NULL,
+  completed_by_admin_id  BIGINT       NULL,
+  last_error             VARCHAR(500) NULL,
+  created_at             DATETIME     NOT NULL,
+  updated_at             DATETIME     NOT NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS admin_migration_candidates (
+  id                BIGINT       NOT NULL AUTO_INCREMENT,
+  source_user_id    BIGINT       NOT NULL,
+  username          VARCHAR(32)  NOT NULL,
+  display_name      VARCHAR(32)  NULL,
+  legacy_role       SMALLINT     NOT NULL DEFAULT 0,
+  legacy_is_super   TINYINT(1)   NOT NULL DEFAULT 0,
+  default_decision  VARCHAR(12)  NOT NULL DEFAULT 'admin',
+  final_decision    VARCHAR(12)  NULL,
+  admin_id          BIGINT       NULL,
+  created_at        DATETIME     NOT NULL,
+  updated_at        DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_admin_migration_source (source_user_id),
+  KEY idx_admin_migration_admin (admin_id),
+  CONSTRAINT fk_admin_migration_admin FOREIGN KEY (admin_id)
+    REFERENCES admin_accounts (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS admin_ai_sessions (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  admin_id    BIGINT       NOT NULL,
+  title       VARCHAR(200) NOT NULL DEFAULT '',
+  messages    JSON         NOT NULL,
+  created_at  DATETIME     NOT NULL,
+  updated_at  DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_admin_ai_session (admin_id, updated_at),
+  CONSTRAINT fk_admin_ai_session_account FOREIGN KEY (admin_id)
+    REFERENCES admin_accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS admin_notices (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  admin_id    BIGINT       NOT NULL,
+  kind        VARCHAR(24)  NOT NULL DEFAULT 'system',
+  title       VARCHAR(120) NOT NULL,
+  body        VARCHAR(500) NOT NULL DEFAULT '',
+  link        VARCHAR(160) NOT NULL DEFAULT '',
+  read_at     DATETIME     NULL,
+  created_at  DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_admin_notice (admin_id, id),
+  CONSTRAINT fk_admin_notice_account FOREIGN KEY (admin_id)
+    REFERENCES admin_accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

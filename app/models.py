@@ -648,6 +648,8 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
     id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
     user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 后台管理员操作写 admin_id；普通用户操作写 user_id；旧管理员日志两者历史语义兼容
+    admin_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     action: Mapped[str] = mapped_column(String(32), nullable=False)
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
@@ -655,6 +657,7 @@ class AuditLog(Base):
 
     __table_args__ = (
         Index("idx_log_user", "user_id", "created_at"),
+        Index("idx_log_admin", "admin_id", "created_at"),
         Index("idx_log_action", "action", "created_at"),
     )
 
@@ -1001,6 +1004,42 @@ class Notice(Base):
     )
 
 
+class AdminAiSession(Base):
+    """管理员个人看板娘对话历史（与普通用户的历史表分开，独立管理员 id）。"""
+
+    __tablename__ = "admin_ai_sessions"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    admin_id: Mapped[int] = mapped_column(
+        ForeignKey("admin_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    messages: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (Index("idx_admin_ai_session", "admin_id", "updated_at"),)
+
+
+class AdminNotice(Base):
+    """管理后台独立消息中心：收件人是 AdminAccount，不占用普通用户通知表。"""
+
+    __tablename__ = "admin_notices"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    admin_id: Mapped[int] = mapped_column(
+        ForeignKey("admin_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="system")
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    link: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (Index("idx_admin_notice", "admin_id", "id"),)
+
+
 class RuntimeState(Base):
     """跨进程共享的短时运行态（验证码、challenge、限流、锁、租约、票据预算）。
 
@@ -1057,3 +1096,112 @@ class BackgroundJob(Base):
         Index("idx_job_claim", "status", "priority", "run_after", "id"),
         Index("idx_job_kind_status", "kind", "status"),
     )
+
+
+class AdminAccount(Base):
+    """管理后台独立账号：用户名/密码空间与 users 完全分开。"""
+
+    __tablename__ = "admin_accounts"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    avatar: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_super: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    disabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 普通管理员逐项权限覆盖：{"users.ban": false, ...}；超管全权限忽略此字段
+    permission_overrides: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # 旧版 users 管理员迁移来源；普通新站长可为空
+    legacy_user_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    @property
+    def role(self) -> int:
+        return 1 if self.is_super else 0
+
+
+class AdminSession(Base):
+    """管理后台独立会话（与普通用户的 login_sessions 分开）。"""
+
+    __tablename__ = "admin_sessions"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    admin_id: Mapped[int] = mapped_column(
+        ForeignKey("admin_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sid: Mapped[str] = mapped_column(String(24), unique=True, nullable=False)
+    device: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    ua: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    ip: Mapped[str] = mapped_column(String(45), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AdminSettings(Base):
+    """管理员个人设置：仅外观 + 看板娘偏好，独立于普通用户 user_settings。"""
+
+    __tablename__ = "admin_settings"
+
+    admin_id: Mapped[int] = mapped_column(
+        ForeignKey("admin_accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    theme_mode: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
+    accent_color: Mapped[str] = mapped_column(String(16), nullable=False, default="#c084fc")
+    accent_style: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    wallpaper: Mapped[str] = mapped_column(String(64), nullable=False, default="sakura")
+    background_image: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    wallpaper_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    accent_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    theme_style: Mapped[str] = mapped_column(String(24), nullable=False, default="classic")
+    theme_style_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    font_scale: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=100)
+    font_scale_custom: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    surface_opacity: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    language: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    mascot: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    ai_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    ai_memories: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class AdminMigrationState(Base):
+    """旧版后台升级适配状态（单行 id=1）。"""
+
+    __tablename__ = "admin_migration_state"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    target_version: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    backup_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    backup_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_by_admin_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class AdminMigrationCandidate(Base):
+    """旧版 users 管理员候选快照与迁移决策。"""
+
+    __tablename__ = "admin_migration_candidates"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    source_user_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False)
+    username: Mapped[str] = mapped_column(String(32), nullable=False)
+    display_name: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    legacy_role: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    legacy_is_super: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    default_decision: Mapped[str] = mapped_column(String(12), nullable=False, default="admin")
+    final_decision: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    admin_id: Mapped[int | None] = mapped_column(
+        ForeignKey("admin_accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

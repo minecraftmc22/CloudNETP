@@ -23,7 +23,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import admin_service, ai_audit_config, ai_service, ban_service, chat_service
+from . import admin_auth, admin_service, ai_audit_config, ai_service, ban_service, chat_service
 from . import db_failover, node_service, notice_service, shared_state, storage
 from .models import (
     AiAudit,
@@ -37,6 +37,14 @@ from .models import (
 from .user_service import iso, log_action
 
 log = logging.getLogger("uvicorn.error").getChild("cloudnetp.ai_audit")
+
+
+def _log_admin(db, action: str, actor_id: int | None, detail: dict | None = None) -> None:
+    """AI 审核的人工触发/处置记到 admin_id；自动任务没有操作人时记系统日志。"""
+    if actor_id:
+        admin_auth.log_admin_action(db, action, int(actor_id), detail)
+    else:
+        log_action(db, action, None, detail)
 
 KINDS = ("report", "chat", "appeal")
 KIND_LABEL = {"report": "分享举报", "chat": "聊天举报", "appeal": "封禁申诉"}
@@ -416,7 +424,7 @@ def run(
             f"{subject.get('title') or '申诉'}：{result['reason'][:120]}",
             "#/admin/appeals",
         )
-    log_action(
+    _log_admin(
         db,
         "ai_audit_auto" if auto else "ai_audit_run",
         admin_id,
@@ -446,13 +454,13 @@ def _apply_report(db: Session, target_id: int, approve: bool, admin) -> None:
     try:
         if approve:
             result = admin_service.approve_report(db, target_id, admin)
-            log_action(
+            _log_admin(
                 db, "admin_report_approve", getattr(admin, "id", None),
                 {"reportId": target_id, "via": "ai", **result},
             )
         else:
             admin_service.reject_report(db, target_id, admin)
-            log_action(
+            _log_admin(
                 db, "admin_report_reject", getattr(admin, "id", None),
                 {"reportId": target_id, "via": "ai"},
             )
@@ -464,7 +472,7 @@ def _apply_chat(db: Session, target_id: int, approve: bool, admin, reply: str) -
     chat_service.admin_handle_report(
         db, admin, target_id, approve=approve, reason=reply or "AI 审核"
     )
-    log_action(
+    _log_admin(
         db,
         "admin_chat_report_approve" if approve else "admin_chat_report_reject",
         getattr(admin, "id", None),
@@ -514,7 +522,7 @@ def _apply_appeal(
         target.banned_at = utcnow()
         target.ban_until = None if days == 0 else utcnow() + timedelta(days=days)
         db.add(target)
-    log_action(
+    _log_admin(
         db,
         "admin_appeal_approve" if approve else "admin_appeal_reject",
         getattr(admin, "id", None),
@@ -566,7 +574,7 @@ def apply(
     review.applied = True
     review.applied_at = utcnow()
     review.applied_by = getattr(admin, "id", None)
-    log_action(
+    _log_admin(
         db,
         "ai_audit_auto_apply" if auto else "ai_audit_apply",
         getattr(admin, "id", None),

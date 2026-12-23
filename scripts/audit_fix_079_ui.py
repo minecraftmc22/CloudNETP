@@ -75,8 +75,8 @@ def main():
     from app import chat_service as cs
     from app.config import settings
     from app.db import SessionLocal, engine, ensure_schema
-    from app.models import Friendship, User, UserSetting, utcnow
-    from app.security import create_token, hash_password
+    from app.models import AdminAccount, AdminSettings, Friendship, User, UserSetting, utcnow
+    from app.security import create_admin_token, create_token, hash_password
 
     ensure_schema(engine)
     with SessionLocal() as db:
@@ -89,7 +89,7 @@ def main():
             ("ui_chat_a", "甲", {}),
             ("ui_chat_b", "乙", {}),
             ("ui_chat_c", "丙", {}),
-            ("ui_admin", "管理员", {"role": 1, "is_super": True}),
+            ("ui_admin", "管理员", {}),
         ):
             row = User(
                 username=name,
@@ -105,6 +105,20 @@ def main():
             db.add(row)
             rows[name] = row
         db.flush()
+        admin_acc = AdminAccount(
+            username="ui_admin",
+            display_name="管理员",
+            password_hash=hash_password("Passw0rd!2024"),
+            is_super=True,
+            disabled=False,
+            permission_overrides={},
+            token_version=1,
+            created_at=utcnow(),
+            updated_at=utcnow(),
+        )
+        db.add(admin_acc)
+        db.flush()
+        db.add(AdminSettings(admin_id=admin_acc.id, accent_style={}, mascot={}, ai_memories=[]))
         ids = {k: v.id for k, v in rows.items()}
         for a, b in (
             (rows["ui_notify"], rows["ui_sender"]),
@@ -139,6 +153,7 @@ def main():
         cs.send_message(db, rows["ui_chat_c"], conv_ac.id, body="这是丙会话的新消息")
         db.commit()
         tokens = {k: create_token(v.id, v.token_version) for k, v in rows.items()}
+        admin_token = create_admin_token(admin_acc.id, admin_acc.token_version)
         conv_ab_id, conv_ac_id = conv_ab.id, conv_ac.id
 
     port = free_port()
@@ -170,7 +185,10 @@ def main():
 
     def new_page(browser, user, *, init_script=""):
         ctx = browser.new_context(viewport={"width": 1280, "height": 900})
-        ctx.add_cookies([{"name": settings.COOKIE_NAME, "value": tokens[user], "url": base}])
+        cookies = [{"name": settings.COOKIE_NAME, "value": tokens[user], "url": base}]
+        if user == "ui_admin":
+            cookies.append({"name": "cloudnetp_admin_session", "value": admin_token, "url": base})
+        ctx.add_cookies(cookies)
         page = ctx.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))

@@ -147,6 +147,78 @@ def decode_token(token: str) -> dict | None:
         return None
     if not isinstance(payload, dict) or int(payload.get("exp", 0)) < int(time.time()):
         return None
+    # 后台管理员/迁移专用 token 不能被当作普通用户会话
+    if payload.get("typ") in ("admin", "migration"):
+        return None
+    return payload
+
+
+def create_admin_token(
+    admin_id: int, token_version: int, ttl: int | None = None, sid: str | None = None
+) -> str:
+    payload = {
+        "typ": "admin",
+        "a": int(admin_id),
+        "v": int(token_version),
+        "exp": int(time.time()) + (ttl or settings.SESSION_TTL_SECONDS),
+    }
+    if sid:
+        payload["s"] = sid
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    return f"{_b64e(raw)}.{_sign(raw)}"
+
+
+def decode_admin_token(token: str) -> dict | None:
+    try:
+        body_b64, sig = token.split(".")
+        raw = _b64d(body_b64)
+    except (ValueError, TypeError):
+        return None
+    if not _sig_equal(_sign(raw), sig):
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if (
+        not isinstance(payload, dict)
+        or payload.get("typ") != "admin"
+        or "a" not in payload
+        or int(payload.get("exp", 0)) < int(time.time())
+    ):
+        return None
+    return payload
+
+
+def create_migration_token(legacy_user_id: int, ttl: int = 1800) -> str:
+    payload = {
+        "typ": "migration",
+        "lu": int(legacy_user_id),
+        "exp": int(time.time()) + ttl,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    return f"{_b64e(raw)}.{_sign(raw)}"
+
+
+def decode_migration_token(token: str) -> dict | None:
+    try:
+        body_b64, sig = token.split(".")
+        raw = _b64d(body_b64)
+    except (ValueError, TypeError):
+        return None
+    if not _sig_equal(_sign(raw), sig):
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if (
+        not isinstance(payload, dict)
+        or payload.get("typ") != "migration"
+        or "lu" not in payload
+        or int(payload.get("exp", 0)) < int(time.time())
+    ):
+        return None
     return payload
 
 

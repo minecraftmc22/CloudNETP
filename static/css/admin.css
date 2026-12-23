@@ -1540,3 +1540,190 @@
 .appeal-attach-settings__size {
   width: 104px;
 }
+
+/* ------------------------------------------------------------------ */
+/* 后台独立登录 / 旧版升级适配                                          */
+/* ------------------------------------------------------------------ */
+.admin-access__card {
+  width: min(460px, 100%);
+}
+.admin-access--wide .admin-access__card,
+.admin-access--wide {
+  width: min(880px, 100%);
+}
+.admin-access__links {
+  margin-top: 12px;
+  text-align: center;
+}
+.admin-access__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: rgba(192, 132, 252, 0.12);
+  color: var(--text-2);
+  font-size: calc(12.5px * var(--font-scale));
+  line-height: 1.55;
+}
+.admin-access__notice .icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.admin-access__bulk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.admin-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.admin-candidate {
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  padding: 12px;
+  background: var(--surface-2);
+}
+.admin-candidate__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.admin-candidate__who {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.admin-candidate__grid {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+  gap: 12px;
+  align-items: start;
+}
+.admin-candidate__passwords {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.admin-candidate__passwords[hidden] {
+  display: none;
+}
+.admin-access .auth-card {
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+.admin-access__done {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  text-align: center;
+}
+
+/* 普通管理员不显示超管专属设置卡片 */
+.admin-body[data-super="0"] [data-card="db"],
+.admin-body[data-super="0"] [data-card="netease"],
+.admin-body[data-super="0"] [data-card="lyrics"],
+.admin-body[data-super="0"] [data-card="ai"],
+.admin-body[data-super="0"] [data-card="security"],
+.admin-body[data-super="0"] [data-card="update"] {
+  display: none !important;
+}
+
+/* 后台看板娘常驻右下角：给内容区留出让位，避免挡住保存/操作按钮 */
+:root[data-admin-mode="1"] .admin-layout {
+  padding-right: calc(min(232px, 21.2vw) + 18px);
+}
+@media (max-width: 720px) {
+  :root[data-admin-mode="1"] .admin-layout {
+    padding-right: 0;
+    padding-bottom: 96px;
+  }
+}
+
+/* 管理员权限编辑 */
+.admin-row--admin {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.admin-row--admin .admin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.admin-admins .admin-row--head {
+  display: none;
+}
+.admin-perm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.admin-perm-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--surface-2);
+  cursor: pointer;
+  min-width: 0;
+}
+.admin-perm-item.is-locked {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.admin-perm-item input {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.admin-perm-item__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.admin-perm-item__text b {
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text-1);
+}
+.admin-perm-item__text small {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.admin-row--admin .admin-user__meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .admin-candidate__grid,
+  .admin-candidate__passwords {
+    grid-template-columns: 1fr;
+  }
+  .admin-row--admin {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .admin-row--admin .admin-actions {
+    justify-content: flex-start;
+  }
+  .admin-access--wide .auth-card,
+  .admin-access .auth-card {
+    max-height: none;
+  }
+}

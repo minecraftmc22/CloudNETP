@@ -11,20 +11,19 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
-from .. import ai_audit_config, ai_audit_service
+from .. import admin_auth, ai_audit_config, ai_audit_service
 from ..db import get_db
 from ..deps import require_admin, require_super
-from ..models import User
+from ..models import AdminAccount
 from ..schemas import AiAuditApplyIn, AiAuditConfigIn, AiAuditRunIn, AiAuditTestIn
 from ..security import check_origin
-from ..user_service import log_action
 
-router = APIRouter(prefix="/api/admin/ai-audit", tags=["admin"])
+router = APIRouter(prefix="/api/admin/ai-audit", tags=["admin"], dependencies=[Depends(admin_auth.admin_guard)])
 
 DbSession = Annotated[Session, Depends(get_db)]
-AdminUser = Annotated[User, Depends(require_admin)]
+AdminUser = Annotated[AdminAccount, Depends(require_admin)]
 # 配置里的 baseUrl + 已存密钥可以把密钥带到任意主机；改配置/测试连接只给超管
-SuperUser = Annotated[User, Depends(require_super)]
+SuperUser = Annotated[AdminAccount, Depends(require_super)]
 
 
 def _raise(exc: ai_audit_service.AiAuditError) -> None:
@@ -48,7 +47,7 @@ def put_config(
         config = ai_audit_config.save(db, patch)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "ai_audit_config",
         me.id,
@@ -69,7 +68,7 @@ def put_config(
 def clear_config(request: Request, db: DbSession, me: SuperUser) -> dict:
     check_origin(request)
     ai_audit_config.clear(db)
-    log_action(db, "ai_audit_config", me.id, {"cleared": True}, request)
+    admin_auth.log_admin_action(db, "ai_audit_config", me.id, {"cleared": True}, request)
     db.commit()
     return {"config": ai_audit_config.snapshot(db)}
 
@@ -84,7 +83,7 @@ def test_config(
         result = ai_audit_service.test_config(db, patch)
     except ai_audit_service.AiAuditError as exc:
         _raise(exc)
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "ai_audit_test",
         me.id,

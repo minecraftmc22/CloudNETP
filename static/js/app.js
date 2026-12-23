@@ -31,6 +31,7 @@ import { checkForUpdates } from "./ui/update.js";
 import { renderAppeal, rememberBanTicket, storedBanTicket } from "./views/appeal.js";
 import { banNoticeOpen, hideBanNotice, showBanNotice } from "./ui/ban.js";
 import { renderAuth } from "./views/auth.js";
+import { renderAdminLogin, renderAdminMigration, renderAdminSetup } from "./views/admin-access.js";
 import { renderAdmin } from "./views/admin.js";
 import { renderChat } from "./views/chat.js";
 import { renderAbout } from "./views/about.js";
@@ -71,50 +72,86 @@ const NO_ADMIN = Boolean(window.__CLOUDNETP_NO_ADMIN__) || ROOT_DATA.noAdmin ===
 // 后台端口隐藏全局导航：只剩「管理后台」一项，和后台自己的分类栏重复（见 admin.css）
 if (ADMIN_EDITION) document.documentElement.dataset.adminEdition = "1";
 
-/** 管理员判定与服务端一致：role==1 或 isSuper */
+/** 管理员身份只在后台独立会话里生效；普通用户载荷只对站长带 adminHandoffAvailable */
 function isAdminUser(user) {
-  return Boolean(user && (user.role === 1 || user.isSuper));
+  return Boolean(
+    user && (user.adminMode || user.adminHandoffAvailable || user.role === 1 || user.isSuper)
+  );
 }
 
-/** 分离部署时的后台端口：只有管理员登录后的 user 载荷里才有 */
+/** 当前页面是否处于管理后台上下文（后台端口或单端口的管理员视图） */
+function isAdminContext() {
+  return ADMIN_EDITION || document.documentElement.dataset.adminMode === "1";
+}
+
+/** 把普通用户 → 管理员 / 管理员的个人设置请求路由到正确接口 */
+function patchSettingsEndpoint(patch) {
+  if (isAdminContext()) {
+    const mapped = {};
+    for (const [key, value] of Object.entries(patch || {})) mapped[key] = value;
+    // 管理后台个人设置只允许外观与看板娘字段；showMascot 映射到 mascot.show
+    if ("showMascot" in mapped) {
+      const current = store.get().admin?.admin?.settings?.mascot || {};
+      mapped.mascot = { ...current, show: Boolean(mapped.showMascot) };
+      delete mapped.showMascot;
+    }
+    return api.patch("/api/admin/me/settings", mapped);
+  }
+  return api.patch("/api/me/settings", patch);
+}
+
+/** 分离部署时的后台端口：只有站长登录后的 user 载荷里才有 */
 function adminPort() {
   return Number(store.get().user?.adminPort) || 0;
 }
 
-/**
- * 打开管理后台：
- * - 分离部署（管理员载荷里有 adminPort）→ 跳到同协议同名主机的后台端口；
- * - 单端口 / 未分离 → 站内 #/admin。
- * 返回是否真的能去：分离了但没拿到端口号时返回 false，调用方好回退。
- */
-function goAdminPanel() {
-  if (ADMIN_EDITION) return true;
-  const port = adminPort();
-  if (port && String(port) !== location.port) {
-    // 后台绑定了自定义域名时优先用它；否则用当前主机 + 后台端口 + 入口路径
-    const full = String(store.get().user?.adminEntryUrl || "").trim();
-    if (full) {
-      const base = full.endsWith("/") ? full : `${full}/`;
-      location.href = `${base}#/admin`;
-      return true;
-    }
-    const entry = String(store.get().user?.adminEntry || "").replace(/^\/+|\/+$/g, "");
-    const path = entry ? `/${entry}` : "";
-    location.href = `${location.protocol}//${location.hostname}:${port}${path}/#/admin`;
-    return true;
+/** 根据 admin-handoff 返回的地址信息拼出管理后台入口 URL（带一次性交接令牌） */
+function adminHandoffUrl(data) {
+  let base = "";
+  if (data?.adminEntryUrl) {
+    base = String(data.adminEntryUrl);
+  } else if (data?.adminPort && String(data.adminPort) !== location.port) {
+    const entry = String(data.entryPath || "").replace(/^\/+|\/+$/g, "");
+    const path = entry ? `/${entry}/` : "/";
+    base = `${location.protocol}//${location.hostname}:${data.adminPort}${path}`;
   }
-  if (!NO_ADMIN) {
-    location.hash = "#/admin";
-    return true;
+  if (!base) return "";
+  try {
+    const url = new URL(base, location.href);
+    if (data?.token) url.searchParams.set("handoff", data.token);
+    url.hash = "#/admin";
+    return url.toString();
+  } catch {
+    return "";
   }
-  return false;
 }
 
-/** 界面入口（用户菜单）打开后台：失败时给提示，而不是静默弹回文件页。 */
-function openAdminFromMenu() {
-  if (!goAdminPanel()) {
-    Toast.error(t("管理后台暂时打不开，请检查服务器是否配置了 ADMIN_PORT"));
+/**
+ * 站长从普通云盘进入管理后台：先向后端换取一次性交接令牌，再跳转。
+ * 同主机分端口共享后台 Cookie；独立后台域名则用 URL 上的 handoff 令牌在后台域名换会话。
+ */
+async function openAdminFromMenu() {
+  if (ADMIN_EDITION) return;
+  if (!isAdminContext()) {
+    try {
+      const data = await api.post("/api/auth/admin-handoff");
+      const target = adminHandoffUrl(data);
+      if (target) {
+        location.href = target;
+        return;
+      }
+      // 单端口部署：响应已下发后台 Cookie，带交接令牌重新进入 #/admin 让应用切到管理员会话
+      const same = new URL(location.href);
+      if (data?.token) same.searchParams.set("handoff", data.token);
+      same.hash = "#/admin";
+      location.href = same.toString();
+      return;
+    } catch (err) {
+      Toast.error(err?.message || t("管理后台暂时打不开，请检查服务器是否配置了 ADMIN_PORT"));
+      return;
+    }
   }
+  location.hash = "#/admin";
 }
 
 /**
@@ -125,8 +162,9 @@ function openAdminFromMenu() {
  * 都拿不到（单端口老部署）返回空串。
  */
 function driveUrl() {
+  const info = currentDriveInfo();
   const user = store.get().user || {};
-  const full = String(user.driveUrl || "").trim();
+  const full = String(info.driveUrl || "").trim();
   if (full) {
     try {
       const url = new URL(full);
@@ -137,7 +175,7 @@ function driveUrl() {
       /* 地址写坏了：按没配处理 */
     }
   }
-  const port = Number(user.drivePort) || 0;
+  const port = Number(info.drivePort || user.drivePort) || 0;
   if (!port || String(port) === location.port) return "";
   return `${location.protocol}//${location.hostname}:${port}/`;
 }
@@ -150,6 +188,16 @@ function openDriveFromMenu() {
     return;
   }
   location.href = `${base}#/files`;
+}
+
+/** 当前是否后台上下文，取用后台/网盘对应的地址配置 */
+function currentDriveInfo() {
+  const user = store.get().user || {};
+  const admin = store.get().admin || {};
+  return {
+    driveUrl: user.driveUrl || admin.driveUrl || "",
+    drivePort: user.drivePort || admin.drivePort || 0,
+  };
 }
 
 /**
@@ -334,6 +382,21 @@ async function boot() {
   // 否则用户每刷新一次都会被同一条错误再轰一遍（绑定流程回到设置页也一样）。
   consumeOAuthError();
 
+  // 管理后台端口 / 站长交接 / 单端口直接打开 #/admin：走后台独立认证流程
+  const hasHandoff = new URLSearchParams(location.search).has("handoff");
+  const wantAdmin =
+    ADMIN_EDITION ||
+    hasHandoff ||
+    (!NO_ADMIN && location.hash.startsWith("#/admin"));
+  if (wantAdmin) {
+    try {
+      await bootAdminFlow();
+    } finally {
+      el("boot").hidden = true;
+    }
+    return;
+  }
+
   // 申诉页不依赖登录态：带上登录被拒时存下的票据就能看封禁详情
   if (location.hash.startsWith("#/appeal")) {
     showAppeal(null, storedBanTicket());
@@ -376,7 +439,195 @@ async function boot() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 管理后台独立认证与外壳                                              */
+/* ------------------------------------------------------------------ */
+function clearAdminScreen() {
+  stopBanWatch();
+  stopNoticeWatch();
+  stopNotifier();
+  hideBanNotice();
+  disposeFilesView();
+  disposeTrashView();
+  store.set({ user: null, admin: null });
+  el("shell").hidden = true;
+  el("mascot").classList.add("is-hidden");
+}
+
+function showAdminAuthRoot() {
+  document.documentElement.dataset.adminMode = "1";
+  if (ADMIN_EDITION) document.documentElement.dataset.adminEdition = "1";
+  const root = el("auth-root");
+  root.hidden = false;
+  root.innerHTML = "";
+  stopPetals();
+  startPetals();
+  document.title = `${t("管理后台")} · ${siteTitle()}`;
+  return root;
+}
+
+function showAdminLoginScreen() {
+  clearAdminScreen();
+  const root = showAdminAuthRoot();
+  renderAdminLogin(root, {
+    onSuccess: (ctx) => enterAdminApp({ ...ctx, authenticated: true }),
+    onMigration: () => void bootAdminFlow(),
+  });
+}
+
+function showAdminSetupScreen() {
+  clearAdminScreen();
+  const root = showAdminAuthRoot();
+  renderAdminSetup(root, {
+    onSuccess: (ctx) => enterAdminApp({ ...ctx, authenticated: true }),
+    onLogin: () => showAdminLoginScreen(),
+  });
+}
+
+function showAdminMigrationScreen() {
+  clearAdminScreen();
+  const root = showAdminAuthRoot();
+  renderAdminMigration(root, {
+    onSuccess: (ctx) => enterAdminApp({ ...ctx, authenticated: true }),
+    onLogin: () => void bootAdminFlow(),
+  });
+}
+
+async function bootAdminFlow() {
+  stopBanWatch();
+  stopNoticeWatch();
+  hideBanNotice();
+  disposeFilesView();
+  disposeTrashView();
+  store.set({ user: null, admin: null });
+  el("shell").hidden = true;
+  el("mascot").classList.add("is-hidden");
+  document.documentElement.dataset.adminMode = "1";
+  if (ADMIN_EDITION) document.documentElement.dataset.adminEdition = "1";
+
+  // 跨域名交接：用 URL 上的一次性令牌在后台域名换取会话 Cookie
+  const params = new URLSearchParams(location.search);
+  const handoff = params.get("handoff");
+  if (handoff) {
+    try {
+      await api.post("/api/admin/auth/handoff", { token: handoff });
+    } catch (err) {
+      Toast.error(err?.message || t("交接凭证无效或已过期，请重新登录"));
+    }
+    params.delete("handoff");
+    const rest = params.toString();
+    history.replaceState(
+      null,
+      "",
+      `${location.pathname}${rest ? `?${rest}` : ""}${location.hash || "#/admin"}`
+    );
+  }
+
+  let data;
+  try {
+    data = await api.get("/api/admin/auth/me");
+  } catch {
+    showAdminLoginScreen();
+    return;
+  }
+  if (data?.setupRequired) {
+    showAdminSetupScreen();
+    return;
+  }
+  if (data?.migrationRequired) {
+    showAdminMigrationScreen();
+    return;
+  }
+  if (data?.authenticated) {
+    enterAdminApp(data);
+    return;
+  }
+  showAdminLoginScreen();
+}
+
+/** 进入管理后台外壳：把管理员载荷映射成外壳可用的 user 视图 */
+function enterAdminApp(ctx) {
+  const admin = ctx?.admin || {};
+  const settings = admin.settings || {};
+  const showMascot = settings.mascot?.show !== false;
+  const adminUser = {
+    id: admin.id,
+    username: admin.username,
+    displayName: admin.displayName || admin.username,
+    avatarUrl: admin.avatarUrl || null,
+    bio: "",
+    // 仅用于外壳显示角色文案；后台权限仍以服务端 permissions 为准
+    role: admin.isSuper ? 1 : 0,
+    isSuper: Boolean(admin.isSuper),
+    adminMode: true,
+    permissions: admin.permissions || {},
+    settings: {
+      ...settings,
+      showMascot,
+      showPetals: true,
+      tutorialDone: true,
+      navCollapsed: false,
+      trashEnabled: false,
+      webdavEnabled: false,
+      viewMode: "grid",
+      language: settings.language || "",
+    },
+    quotaBytes: 0,
+    usedBytes: 0,
+    banned: false,
+    davReady: false,
+    davServerEnabled: false,
+    adminHandoffAvailable: Boolean(admin.isSuper),
+    adminEntry: ctx?.entry?.path || "",
+    adminEntryUrl: ctx?.entry?.entryUrl || "",
+    adminPort: ctx?.adminPort || null,
+    driveUrl: ctx?.driveUrl || "",
+    drivePort: ctx?.drivePort || null,
+    entry: ctx?.entry || {},
+    createdAt: admin.createdAt,
+    lastLoginAt: admin.lastLoginAt,
+  };
+  store.set({
+    user: adminUser,
+    admin: { ...(ctx || {}), admin, entry: ctx?.entry || {} },
+    navCollapsed: false,
+  });
+  document.documentElement.dataset.adminMode = "1";
+  if (!ADMIN_EDITION) document.documentElement.dataset.adminEdition = "1";
+  hideBanNotice();
+  if (adminUser.settings.language) {
+    setLang(adminUser.settings.language, { persist: true, silent: true });
+  }
+  const root = el("auth-root");
+  root.hidden = true;
+  root.innerHTML = "";
+  el("shell").hidden = false;
+  renderAnnounce(el("announce"), store.get().meta?.announcement);
+  applyAppearance(adminUser.settings);
+  paintUserChip(adminUser);
+  updateEmailTip(adminUser);
+  applyNavState(false);
+  renderNav();
+  startNoticeWatch();
+  if (!location.hash.startsWith("#/admin") && !location.hash.startsWith("#/notices")) {
+    location.hash = "#/admin";
+  }
+  setupMascot(adminUser);
+  route();
+  stopPetals();
+  startPetals();
+  updateThemeIcon();
+  startBanWatch();
+  void autoCheckUpdates(adminUser);
+}
+
 function showAuth() {
+  if (isAdminContext()) {
+    showAdminLoginScreen();
+    return;
+  }
+  delete document.documentElement.dataset.adminMode;
+  if (!ADMIN_EDITION) delete document.documentElement.dataset.adminEdition;
   // 登录页按站点默认外观上色（管理员在后台「默认外观」里改）；
   // 登录成功后 enterApp 会用本人设置覆盖，这里只影响未登录状态。
   const meta = store.get().meta || {};
@@ -475,7 +726,7 @@ function showAdminEntryChoice(root, done) {
         <div class="auth-card__head">
           <div class="auth-card__logo"><img src="/assets/brand-avatar.png" alt="" width="46" height="46"></div>
           <div class="auth-card__title">${t("选择进入方式")}</div>
-          <div class="auth-card__sub">${t("当前账号是管理员，可以进入管理后台，也可以继续使用网盘。")}</div>
+          <div class="auth-card__sub">${t("站长账号可以直接进入管理后台，也可以继续使用网盘。")}</div>
         </div>
         <div class="auth-entry">
           <button class="btn btn--accent btn--block" type="button" data-entry="admin">
@@ -550,7 +801,7 @@ function stopBanWatch() {
 }
 
 async function banTick() {
-  if (!store.get().user || document.visibilityState !== "visible") return;
+  if (!store.get().user || isAdminContext() || document.visibilityState !== "visible") return;
   try {
     await api.get("/api/me");
   } catch {
@@ -570,13 +821,15 @@ document.addEventListener("visibilitychange", () => {
 
 function enterApp(user) {
   // 后台端口只服务管理员：带着普通账号的会话打开它，直接退出去回登录页
-  if (ADMIN_EDITION && !isAdminUser(user)) {
+  if (ADMIN_EDITION) {
     Toast.error(t("该账号不是管理员，无法使用管理后台"));
     forceLogout();
     return;
   }
+  delete document.documentElement.dataset.adminMode;
+  delete document.documentElement.dataset.adminEdition;
   hideBanNotice();
-  store.set({ user, navCollapsed: !!user.settings?.navCollapsed });
+  store.set({ user, admin: null, navCollapsed: !!user.settings?.navCollapsed });
   // 账号里存的语言优先于本机设置（换设备也能跟上）
   if (user.settings?.language) {
     setLang(user.settings.language, { persist: true, silent: true });
@@ -706,8 +959,8 @@ function renderNav() {
       // 后台端口只留「管理后台」一项，网盘那些入口在这里点了也没意义
       if (ADMIN_EDITION && !item.adminOnly) return "";
       if (item.group) return H`<div class="nav__group">${t(item.group)}</div>`;
-      // 前台把后台分出去了（NO_ADMIN）或本人不是管理员，都不显示入口
-      if (item.adminOnly && (NO_ADMIN || !isAdminUser(user))) return "";
+      // 前台把后台分出去了（NO_ADMIN）时只有站长仍能看到入口（点击后交接跳转）
+      if (item.adminOnly && !isAdminUser(user)) return "";
       // 个人主页地址里带本人 id（#/profile/3），换成别的 id 就是去看别人；
       // 高亮只认「自己的那一页」，翻别人主页时侧栏不该亮着
       const href = item.route === "profile" && user ? `#/profile/${user.id}` : `#/${item.route}`;
@@ -828,6 +1081,16 @@ function route() {
     showAuth();
     return;
   }
+  // 单端口部署下手动进入 #/admin，但当前只有普通云盘会话：切到后台独立登录/交接流程
+  if (
+    location.hash.startsWith("#/admin") &&
+    !ADMIN_EDITION &&
+    !NO_ADMIN &&
+    !store.get().admin
+  ) {
+    void bootAdminFlow();
+    return;
+  }
   const { user } = store.get();
   if (!user) return;
   // 从申诉页手动把地址改回应用内路由时，外壳还是隐藏状态，这里恢复回来
@@ -835,7 +1098,7 @@ function route() {
     el("shell").hidden = false;
     el("auth-root").hidden = true;
     el("auth-root").innerHTML = "";
-    el("mascot").classList.toggle("is-hidden", ADMIN_EDITION || user.settings?.showMascot === false);
+    el("mascot").classList.toggle("is-hidden", user.settings?.showMascot === false);
     stopPetals();
     startPetals();
     startBanWatch();
@@ -844,14 +1107,21 @@ function route() {
   const { sub } = parseRoute();
   store.set({ route: name });
 
-  if (ADMIN_EDITION) {
-    // 后台端口只有管理后台和消息中心；其它路由一律拉回 #/admin
+  if (isAdminContext()) {
+    // 管理后台只有管理后台和消息中心；其它路由一律拉回 #/admin
     if (name !== "admin" && name !== "notices") {
       location.hash = "#/admin";
       return;
     }
-  } else if (name === "admin" && (NO_ADMIN || !isAdminUser(user))) {
-    // 后台已分离到独立端口，或本人没有管理员权限
+  } else if (name === "admin" && NO_ADMIN) {
+    // 分离部署的前台没有后台接口：站长点击入口后走交接跳转到后台端口/域名
+    if (isAdminUser(user)) {
+      void openAdminFromMenu();
+      return;
+    }
+    location.hash = "#/files";
+    return;
+  } else if (name === "admin" && !isAdminUser(user)) {
     location.hash = "#/files";
     return;
   }
@@ -911,7 +1181,7 @@ function setupThemeToggle() {
     const nextMode = resolved === "dark" ? 0 : 1;
     patchSettingsLocal({ themeMode: nextMode });
     updateThemeIcon();
-    api.patch("/api/me/settings", { themeMode: nextMode }).catch(() => {});
+    patchSettingsEndpoint({ themeMode: nextMode }).catch(() => {});
   });
 }
 
@@ -963,18 +1233,26 @@ function setupUserMenu() {
         meta: [
           `@${user.username}`,
           `${formatBytes(user.usedBytes)} / ${formatBytes(user.quotaBytes)}`,
-          user.role === 1 ? t("管理员") : t("普通用户"),
+          user.adminMode
+            ? user.isSuper
+              ? t("超级管理员")
+              : t("管理员")
+            : user.role === 1
+              ? t("管理员")
+              : t("普通用户"),
           user.bio ? user.bio.slice(0, 40) : "",
         ]
           .filter(Boolean)
           .join(" · "),
       },
-      items: ADMIN_EDITION
+      items: isAdminContext()
         ? [
-            // 后台端口只有管理后台和消息中心：个人主页 / 设置在这里会被路由守卫弹回 #/admin，
-            // 「管理后台」就是当前页，所以只留「返回个人云盘」回前台
             { label: t("返回个人云盘"), icon: "i-cloud", onClick: openDriveFromMenu },
             { label: t("消息中心"), icon: "i-bell", onClick: openNotices },
+            { label: t("个人设置"), icon: "i-user", onClick: () => (location.hash = "#/admin/personal") },
+            ...(user.isSuper
+              ? [{ label: t("管理员"), icon: "i-users", onClick: () => (location.hash = "#/admin/admins") }]
+              : []),
             { sep: true },
             { label: t("退出登录"), icon: "i-logout", danger: true, onClick: logout },
           ]
@@ -1009,6 +1287,18 @@ async function logout() {
     confirmText: t("退出"),
   });
   if (!ok) return;
+  const adminMode = isAdminContext();
+  if (adminMode) {
+    try {
+      await api.post("/api/admin/auth/logout");
+    } catch {
+      /* 忽略 */
+    }
+    stopNotifier();
+    resetUploads();
+    showAdminLoginScreen();
+    return;
+  }
   try {
     await api.post("/api/auth/logout");
   } catch {
@@ -1075,7 +1365,7 @@ function saySomething() {
 
 function setupMascot(user) {
   const mascot = el("mascot");
-  const enabled = !ADMIN_EDITION && user.settings?.showMascot !== false;
+  const enabled = user.settings?.showMascot !== false;
   mascot.classList.toggle("is-hidden", !enabled);
   applyMascotLock();
 
@@ -1109,7 +1399,7 @@ function hideMascot() {
   const user = store.get().user;
   if (user) {
     patchSettingsLocal({ showMascot: false });
-    api.patch("/api/me/settings", { showMascot: false }).catch(() => {
+    patchSettingsEndpoint({ showMascot: false }).catch(() => {
       Toast.warn(t("已经收起来了，但同步到服务器失败"));
     });
   }
@@ -1149,6 +1439,13 @@ window.addEventListener("ban:lifted", () => {
 });
 
 window.addEventListener("session:expired", () => {
+  if (isAdminContext()) {
+    if (store.get().admin || store.get().user) {
+      Toast.warn(t("后台登录状态已失效，请重新登录"));
+      showAdminLoginScreen();
+    }
+    return;
+  }
   if (store.get().user) {
     Toast.warn(t("登录状态已失效，请重新登录"));
     showAuth();

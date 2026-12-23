@@ -127,7 +127,6 @@ _ADMIN_BLOCK_PREFIXES = (
     "/api/profile",
     "/api/social",
     "/api/feedback",
-    "/api/live2d",
     "/dav",
 )
 
@@ -529,6 +528,9 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     app.mount("/live2d", StaticFiles(directory=settings.LIVE2D_DIR), name="live2d")
 
     from .routers import admin as admin_router  # noqa: E402
+    from .routers import admin_account as admin_account_router  # noqa: E402
+    from .routers import admin_ai as admin_ai_router  # noqa: E402
+    from .routers import admin_migration as admin_migration_router  # noqa: E402
     from .routers import ai as ai_router  # noqa: E402
     from .routers import ai_audit as ai_audit_router  # noqa: E402
     from .routers import auth as auth_router  # noqa: E402
@@ -560,6 +562,9 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     # 后台主路由只挂在管理后台端口；前台连路由表里都不出现
     if allow_admin:
         app.include_router(admin_router.router)
+        app.include_router(admin_account_router.router)
+        app.include_router(admin_migration_router.router)
+        app.include_router(admin_ai_router.router)
         app.include_router(ai_audit_router.router)
     app.include_router(dav_router.router)
     app.include_router(live2d_router.router)

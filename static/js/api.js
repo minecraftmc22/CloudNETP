@@ -42,7 +42,15 @@ async function request(path, { method = "GET", body, headers = {}, raw = false }
   const data = ct.includes("application/json") ? await res.json().catch(() => null) : null;
 
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+    // 管理员登录/交接接口自己的 401 由登录页处理，不触发普通用户的会话过期弹回
+    const adminMode = document.documentElement.dataset.adminMode === "1";
+    const adminApi = path.startsWith("/api/admin/");
+    if (
+      res.status === 401 &&
+      !path.startsWith("/api/auth/") &&
+      !path.startsWith("/api/admin/auth/") &&
+      (!adminMode || adminApi)
+    ) {
       window.dispatchEvent(new CustomEvent("session:expired"));
     }
     // 封禁是「有身份但不能用」，跟普通 403 不是一回事：广播出去让外壳弹提示

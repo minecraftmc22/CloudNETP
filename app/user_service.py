@@ -6,9 +6,10 @@ import json
 from typing import Any
 
 from fastapi import Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import AuditLog, User, UserSetting, utcnow
+from .models import AdminAccount, AuditLog, User, UserSetting, utcnow
 from . import admin_entry
 from .config import settings
 from .security import client_ip
@@ -85,7 +86,16 @@ def _effective_appearance(db: Session, s: UserSetting) -> tuple[str, str, dict, 
 
 def user_payload(db: Session, user: User) -> dict[str, Any]:
     s = ensure_settings(db, user.id)
-    is_admin = user.role == 1 or user.is_super
+    # 管理后台账号已独立：普通用户不再拥有管理员身份；仅站长（超级管理员）
+    # 关联的旧版用户账号允许从普通云盘一键进入管理后台（admin-handoff）。
+    linked_super = db.scalar(
+        select(AdminAccount).where(
+            AdminAccount.legacy_user_id == user.id,
+            AdminAccount.is_super.is_(True),
+            AdminAccount.disabled.is_(False),
+        )
+    )
+    is_admin = linked_super is not None
     # 入口配置非法时 resolve 会返回内部哨兵；不要把它下发到前端
     admin_entry_path = admin_entry.resolve(db) if is_admin else None
     if admin_entry_path == admin_entry.INVALID_ENTRY:
@@ -106,10 +116,12 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
         "needEmail": not bool(user.email),
         # 两步验证开关（第二因子清单由 /api/me/security 另行返回）
         "twoFactorEnabled": bool(user.two_factor_enabled),
-        "role": user.role,
-        # 超级管理员：前端据此决定是否显示「成员权限」操作
-        "isSuper": bool(user.is_super),
-        # 分离部署时后台的自定义入口路径（仅管理员可见；空 = 根路径）
+        # 管理员身份只在后台独立会话中生效，普通用户载荷恒为 false
+        "role": 0,
+        "isSuper": False,
+        # 站长（超级管理员）可从普通云盘直接进入管理后台
+        "adminHandoffAvailable": bool(linked_super),
+        # 分离部署时后台的自定义入口路径（仅站长可见；空 = 根路径）
         "adminEntry": admin_entry_path,
         # 绑定了后台域名时的完整入口；前端优先用它跳转
         "adminEntryUrl": (admin_entry.entry_url(db) if is_admin else None),

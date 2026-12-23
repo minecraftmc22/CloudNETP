@@ -15,6 +15,15 @@ import { patchSettingsLocal } from "../theme.js";
 import { renderMarkdown } from "./markdown.js";
 import { Toast } from "./toast.js";
 
+/** 后台看板娘走独立的管理员 AI 接口；普通用户仍走 /api/ai。 */
+function isAdminChat() {
+  const data = document.documentElement.dataset;
+  return data.adminEdition === "1" || data.adminMode === "1";
+}
+function aiPath(suffix) {
+  return isAdminChat() ? `/api/admin/me/ai${suffix}` : `/api/ai${suffix}`;
+}
+
 const GREETING = "嘀嘀——系统就绪！我是云奈，你的专属数据管家～ 管理员，今天有什么数据需要我帮你守护呀？";
 const SUGGESTIONS = ["我最近上传了什么？", "容量还剩多少？", "帮我看看文件夹乱不乱"];
 const HISTORY_LIMIT = 20;
@@ -22,6 +31,9 @@ const MAX_IMAGES = 3;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const IMAGE_MAX_SIDE = 1024;
 const SESSION_KEY = "mchat.session";
+function sessionKey() {
+  return isAdminChat() ? "mchat.session.admin" : SESSION_KEY;
+}
 const DISCLAIMER_KEY = "mchat.disclaimer.off";
 const SAVE_DELAY = 600; // 防抖：问答结束 600ms 后再落库
 
@@ -284,7 +296,7 @@ function ensurePanel() {
     }
     button.disabled = true;
     try {
-      const result = await api.post("/api/ai/memories/generate", {
+      const result = await api.post(aiPath("/memories/generate"), {
         messages: state.messages.map((m) => ({ role: m.role, content: m.content || "" })),
       });
       state.memories = result.memories || state.memories;
@@ -306,7 +318,7 @@ function ensurePanel() {
     if (list) Toast.success(t("已删掉这条记忆"));
   });
   panel.querySelector("[data-mchat-settings]").addEventListener("click", () => {
-    location.hash = "#/settings";
+    location.hash = isAdminChat() ? "#/admin/personal" : "#/settings";
     closeMascotChat();
   });
   state.imageBtn.addEventListener("click", () => state.fileInput.click());
@@ -511,7 +523,7 @@ async function refreshConfig(force = false) {
   if (!force && configTimer && Date.now() - configTimer < 20000) return;
   configTimer = Date.now();
   try {
-    const res = await fetch("/api/ai/config", { credentials: "same-origin", cache: "no-store" });
+    const res = await fetch(aiPath("/config"), { credentials: "same-origin", cache: "no-store" });
     if (!res.ok) throw new Error(String(res.status));
     const data = await res.json();
     const cfg = data.config || {};
@@ -580,7 +592,7 @@ function resetChat() {
   state.saveTimer = 0;
   state.sessionId = 0;
   try {
-    window.localStorage.removeItem(SESSION_KEY);
+    window.localStorage.removeItem(sessionKey());
   } catch {
     /* 隐私模式等存不了就算了 */
   }
@@ -732,13 +744,13 @@ async function persistNow() {
   };
   try {
     if (state.sessionId) {
-      await api.put(`/api/ai/sessions/${state.sessionId}`, body);
+      await api.put(aiPath(`/sessions/${state.sessionId}`), body);
     } else {
-      const result = await api.post("/api/ai/sessions", body);
+      const result = await api.post(aiPath("/sessions"), body);
       state.sessionId = Number(result.id) || 0;
     }
     if (state.sessionId) {
-      window.localStorage.setItem(SESSION_KEY, String(state.sessionId));
+      window.localStorage.setItem(sessionKey(), String(state.sessionId));
     }
     maybeGenerateMemory();
   } catch {
@@ -751,13 +763,13 @@ async function discardSession() {
   const id = state.sessionId;
   state.sessionId = 0;
   try {
-    window.localStorage.removeItem(SESSION_KEY);
+    window.localStorage.removeItem(sessionKey());
   } catch {
     /* 忽略 */
   }
   if (!id) return;
   try {
-    await api.del(`/api/ai/sessions/${id}`);
+    await api.del(aiPath(`/sessions/${id}`));
   } catch {
     /* 删不掉就让它留在列表里，用户可以手动删 */
   }
@@ -766,7 +778,7 @@ async function discardSession() {
 function restoreLastSession() {
   let id = 0;
   try {
-    id = Number(window.localStorage.getItem(SESSION_KEY) || 0);
+    id = Number(window.localStorage.getItem(sessionKey()) || 0);
   } catch {
     /* 忽略 */
   }
@@ -777,7 +789,7 @@ function restoreLastSession() {
   openSession(id, { silent: true }).catch(() => {
     // 存的会话已被删掉 / 换了账号：清掉记录回到问候页
     try {
-      window.localStorage.removeItem(SESSION_KEY);
+      window.localStorage.removeItem(sessionKey());
     } catch {
       /* 忽略 */
     }
@@ -788,14 +800,14 @@ function restoreLastSession() {
 }
 
 async function openSession(id, { silent = false } = {}) {
-  const data = await api.get(`/api/ai/sessions/${id}`);
+  const data = await api.get(aiPath(`/sessions/${id}`));
   if (!silent && state.busy) {
     Toast.warn(t("等这轮说完再切换对话"));
     return;
   }
   state.sessionId = id;
   try {
-    window.localStorage.setItem(SESSION_KEY, String(id));
+    window.localStorage.setItem(sessionKey(), String(id));
   } catch {
     /* 忽略 */
   }
@@ -861,7 +873,7 @@ async function renderHistory() {
   switchHistoryTab(state.historyTab || "chats");
   state.historyListEl.innerHTML = `<div class="mchat__history-empty">${t("正在加载")}</div>`;
   try {
-    const data = await api.get("/api/ai/sessions");
+    const data = await api.get(aiPath("/sessions"));
     const list = data.sessions || [];
     if (!list.length) {
       state.historyListEl.innerHTML = `<div class="mchat__history-empty">${t("还没有保存过对话")}</div>`;
@@ -906,7 +918,7 @@ function confirmDeleteSession(button, id) {
 
 async function deleteSession(id) {
   try {
-    await api.del(`/api/ai/sessions/${id}`);
+    await api.del(aiPath(`/sessions/${id}`));
     if (id === state.sessionId) {
       resetChat();
       toggleHistory(false);
@@ -928,7 +940,7 @@ async function renderMemories() {
   list.innerHTML = `<div class="mchat__history-empty">${t("正在加载")}</div>`;
   try {
     if (!state.memories.length) {
-      const data = await api.get("/api/ai/memories");
+      const data = await api.get(aiPath("/memories"));
       state.memories = data.memories || [];
     }
     if (!state.memories.length) {
@@ -953,7 +965,7 @@ async function renderMemories() {
 
 async function saveMemories(items) {
   try {
-    const data = await api.put("/api/ai/memories", {
+    const data = await api.put(aiPath("/memories"), {
       memories: items.map((item) => ({ text: item.text, source: item.source })),
     });
     state.memories = data.memories || [];
@@ -976,7 +988,7 @@ function maybeGenerateMemory() {
     /* 忽略 */
   }
   api
-    .post("/api/ai/memories/generate", {
+    .post(aiPath("/memories/generate"), {
       messages: state.messages.map((m) => ({ role: m.role, content: m.content || "" })),
     })
     .then((result) => {
@@ -1520,7 +1532,7 @@ async function streamReply(item) {
   let mutated = false;
 
   try {
-    const res = await fetch("/api/ai/chat", {
+    const res = await fetch(aiPath("/chat"), {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       credentials: "same-origin",

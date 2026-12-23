@@ -76,6 +76,11 @@ GROUPS: dict[str, list[str]] = {
         "account_delete_check",
         "features_081_smoke",
     ],
+    "admin": [
+        "admin_split_smoke",
+        "admin_migration_smoke",
+        "admin_account_split_ui",
+    ],
 }
 
 # 「all」只跑这个顺序里的安全集合（不包含需要真实 MySQL / 手工夹具的外部脚本）
@@ -88,6 +93,8 @@ ALL_ORDER = [
     "audit_fix_079_smoke",
     "audit_fix_080_smoke",
     "features_081_smoke",
+    "admin_split_smoke",
+    "admin_migration_smoke",
     "security_smoke",
     "quick_smoke",
     "quick2_smoke",

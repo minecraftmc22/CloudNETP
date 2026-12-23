@@ -18,6 +18,7 @@ from .config import settings
 from .fuzzy import matches as fuzzy_matches
 from .fuzzy import split_tokens as fuzzy_tokens
 from .models import (
+    AdminAccount,
     AiChatMessage,
     AiChatSession,
     AppealAttachment,
@@ -58,6 +59,25 @@ from .user_service import iso
 PAGE_SIZE_MAX = 100
 
 
+def actor_names(db: Session, ids) -> dict[int, str]:
+    """把管理员操作人 id 解析成可读用户名：优先管理员账号表，回退旧用户表。"""
+    wanted = {int(i) for i in ids if i}
+    if not wanted:
+        return {}
+    names: dict[int, str] = {}
+    for aid, username in db.execute(
+        select(AdminAccount.id, AdminAccount.username).where(AdminAccount.id.in_(wanted))
+    ).all():
+        names[int(aid)] = username
+    rest = wanted - set(names)
+    if rest:
+        for uid, username in db.execute(
+            select(User.id, User.username).where(User.id.in_(rest))
+        ).all():
+            names[int(uid)] = username
+    return names
+
+
 # --------------------------------------------------------------------------- #
 # 概览
 # --------------------------------------------------------------------------- #
@@ -71,13 +91,20 @@ def overview(db: Session) -> dict:
         select(
             func.count(User.id),
             func.coalesce(func.sum(case((User.banned.is_(True), 1), else_=0)), 0),
-            func.coalesce(func.sum(case((User.role == 1, 1), else_=0)), 0),
             func.coalesce(func.sum(case((User.last_login_at >= today, 1), else_=0)), 0),
             func.coalesce(func.sum(case((User.created_at >= week_ago, 1), else_=0)), 0),
             func.coalesce(func.sum(User.used_bytes), 0),
             func.coalesce(func.max(User.quota_bytes), 0),
         )
     ).one()
+    admin_total = int(
+        db.scalar(
+            select(func.count())
+            .select_from(AdminAccount)
+            .where(AdminAccount.disabled.is_(False))
+        )
+        or 0
+    )
 
     nodes_row = db.execute(
         select(
@@ -117,8 +144,9 @@ def overview(db: Session) -> dict:
     ).all()
 
     recent = db.execute(
-        select(AuditLog, User.username)
+        select(AuditLog, User.username, AdminAccount.username)
         .outerjoin(User, User.id == AuditLog.user_id)
+        .outerjoin(AdminAccount, AdminAccount.id == AuditLog.admin_id)
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
         .limit(8)
     ).all()
@@ -129,11 +157,11 @@ def overview(db: Session) -> dict:
         "users": {
             "total": int(users_row[0] or 0),
             "banned": int(users_row[1] or 0),
-            "admins": int(users_row[2] or 0),
-            "activeToday": int(users_row[3] or 0),
-            "newThisWeek": int(users_row[4] or 0),
-            "usedBytes": int(users_row[5] or 0),
-            "quotaBytes": int(users_row[6] or 0),
+            "admins": admin_total,
+            "activeToday": int(users_row[2] or 0),
+            "newThisWeek": int(users_row[3] or 0),
+            "usedBytes": int(users_row[4] or 0),
+            "quotaBytes": int(users_row[5] or 0),
         },
         "nodes": {
             "files": int(nodes_row[0] or 0),
@@ -167,12 +195,13 @@ def overview(db: Session) -> dict:
                 "action": log.action,
                 "label": audit.describe(log.action)["label"],
                 "tone": audit.describe(log.action)["tone"],
-                "username": username,
+                "username": username or admin_username,
+                "adminId": log.admin_id,
                 "detail": log.detail,
                 "ip": log.ip,
                 "createdAt": iso(log.created_at),
             }
-            for log, username in recent
+            for log, username, admin_username in recent
         ],
         "system": {
             "version": settings.VERSION,
@@ -228,7 +257,14 @@ def list_users(
     if state == "banned":
         conds.append(User.banned.is_(True))
     elif state == "admin":
-        conds.append(User.role == 1)
+        # 旧版管理员保留的普通用户身份：按管理员账号表的 legacy_user_id 反查
+        conds.append(
+            User.id.in_(
+                select(AdminAccount.legacy_user_id).where(
+                    AdminAccount.legacy_user_id.is_not(None)
+                )
+            )
+        )
     elif state == "active":
         conds.append(User.banned.is_(False))
 
@@ -287,8 +323,8 @@ def list_users(
                 # 后台列表要展示真实头像与昵称：昵称可重复，username 仍是唯一标识
                 "displayName": user.display_name or user.username,
                 "avatarUrl": f"/api/avatar/{user.avatar}" if user.avatar else None,
-                "role": user.role,
-                "isSuper": bool(user.is_super),
+                "role": 0,
+                "isSuper": False,
                 "quotaBytes": int(user.quota_bytes),
                 "usedBytes": int(user.used_bytes),
                 "liveBytes": stat.get("liveBytes", 0),
@@ -346,8 +382,8 @@ def user_row(db: Session, user: User) -> dict:
         "username": user.username,
         "displayName": user.display_name or user.username,
         "avatarUrl": f"/api/avatar/{user.avatar}" if user.avatar else None,
-        "role": user.role,
-        "isSuper": bool(user.is_super),
+        "role": 0,
+        "isSuper": False,
         "quotaBytes": int(user.quota_bytes),
         "usedBytes": int(user.used_bytes),
         "liveBytes": int(user.used_bytes),
@@ -446,12 +482,12 @@ def settings_payload(db: Session) -> dict:
 
 
 def admin_count(db: Session) -> int:
-    """可用管理员数量（含超管）。"""
+    """可用管理员数量（含超管，来自独立 admin_accounts 表）。"""
     return int(
         db.scalar(
             select(func.count())
-            .select_from(User)
-            .where(User.role == 1, User.banned.is_(False))
+            .select_from(AdminAccount)
+            .where(AdminAccount.disabled.is_(False))
         )
         or 0
     )
@@ -459,11 +495,11 @@ def admin_count(db: Session) -> int:
 
 def super_count(db: Session, *, exclude_id: int | None = None) -> int:
     """可用超管数量；`exclude_id` 用来判断「取消这个人之后还有没有超管」。"""
-    stmt = select(func.count()).select_from(User).where(
-        User.role == 1, User.is_super.is_(True), User.banned.is_(False)
+    stmt = select(func.count()).select_from(AdminAccount).where(
+        AdminAccount.is_super.is_(True), AdminAccount.disabled.is_(False)
     )
     if exclude_id is not None:
-        stmt = stmt.where(User.id != exclude_id)
+        stmt = stmt.where(AdminAccount.id != exclude_id)
     return int(db.scalar(stmt) or 0)
 
 
@@ -705,6 +741,7 @@ def list_logs(
                 func.lower(func.coalesce(AuditLog.detail, "")).like(like),
                 action_norm.like(f"%{word}%"),
                 func.lower(func.coalesce(User.username, "")).like(like),
+                func.lower(func.coalesce(AdminAccount.username, "")).like(like),
             )
             label_hits = [key for key, meta in audit.ACTIONS.items()
                           if fuzzy_matches(meta.get("label", ""), word)]
@@ -712,12 +749,18 @@ def list_logs(
                 branch = or_(branch, AuditLog.action.in_(label_hits))
             conds.append(branch)
 
-    joined = select(AuditLog.id).outerjoin(User, User.id == AuditLog.user_id).where(*conds)
+    joined = (
+        select(AuditLog.id)
+        .outerjoin(User, User.id == AuditLog.user_id)
+        .outerjoin(AdminAccount, AdminAccount.id == AuditLog.admin_id)
+        .where(*conds)
+    )
     total = int(db.scalar(select(func.count()).select_from(joined.subquery())) or 0)
 
     rows = db.execute(
-        select(AuditLog, User.username)
+        select(AuditLog, User.username, AdminAccount.username)
         .outerjoin(User, User.id == AuditLog.user_id)
+        .outerjoin(AdminAccount, AdminAccount.id == AuditLog.admin_id)
         .where(*conds)
         .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
         .offset((page - 1) * page_size)
@@ -725,7 +768,7 @@ def list_logs(
     ).all()
 
     items = []
-    for log, username in rows:
+    for log, username, admin_username in rows:
         meta = audit.describe(log.action)
         items.append(
             {
@@ -734,7 +777,9 @@ def list_logs(
                 "label": meta["label"],
                 "tone": meta["tone"],
                 "userId": log.user_id,
-                "username": username,
+                "adminId": log.admin_id,
+                # 后台操作显示管理员用户名；普通用户操作仍显示用户用户名
+                "username": username or admin_username,
                 "detail": log.detail,
                 "ip": log.ip,
                 "createdAt": iso(log.created_at),
@@ -864,9 +909,10 @@ def list_reports(
     reporter_ids = {r.reporter_id for r in rows if r.reporter_id}
     handler_ids = {r.handled_by for r in rows if r.handled_by}
     users = {}
-    if reporter_ids | handler_ids:
-        for u in db.scalars(select(User).where(User.id.in_(reporter_ids | handler_ids))).all():
+    if reporter_ids:
+        for u in db.scalars(select(User).where(User.id.in_(reporter_ids))).all():
             users[u.id] = u.username
+    handled_names = actor_names(db, handler_ids)
     shas = {r.blob_sha256 for r in rows if r.blob_sha256}
     blocked = set()
     if shas:
@@ -990,7 +1036,7 @@ def list_reports(
                 "reporter": users.get(r.reporter_id),
                 "reporterIp": r.reporter_ip,
                 "status": r.status,
-                "handledBy": users.get(r.handled_by),
+                "handledBy": handled_names.get(r.handled_by),
                 "handledAt": _iso_or_none(r.handled_at),
                 "createdAt": _iso_or_none(r.created_at),
                 "blocked": bool(r.blob_sha256 and r.blob_sha256 in blocked),

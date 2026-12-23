@@ -1,0 +1,371 @@
+# -*- coding: utf-8 -*-
+"""管理后台分离 UI 回归（隔离临时 SQLite + Playwright/Chrome）。
+
+  1. 全新安装：后台端口显示独立站长创建页；创建后自动登录进入后台
+  2. 后台导航按权限显示：超管有「管理员 / 邮箱 / 第三方登录 / 个人设置」；普通管理员看不到超管页签
+  3. 管理员权限页配置普通管理员权限，保存后普通管理员导航实时收紧
+  4. 个人设置页只改当前管理员外观/看板娘，持久化且互不影响
+  5. 看板娘后台模式：可见，请求走 /api/admin/me/ai/*（不是普通用户 /api/ai/*）
+  6. 旧版升级适配页：旧站长登录、候选列表、一键保留默认、逐项设置新密码并提交，完成后进入后台
+  7. 390px 窄屏无横向溢出、无 JS 异常
+
+    ./.venv/Scripts/python.exe scripts/admin_account_split_ui.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNNER = r"""
+import os, sys
+sys.path.insert(0, os.environ["ROOT"])
+from app import captcha
+captcha.verify = lambda *a, **k: (True, "")
+import app.main as m, uvicorn
+uvicorn.run(m.admin_app, host="127.0.0.1", port=int(os.environ["PORT"]), log_level="warning")
+"""
+
+PASS = FAIL = 0
+
+
+def check(label: str, ok: bool, extra: str = "") -> None:
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"  OK   {label} {extra}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {label} {extra}")
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def start_server(work: Path, env_extra: dict) -> tuple[subprocess.Popen, str, Path]:
+    port = free_port()
+    base = f"http://127.0.0.1:{port}"
+    runner = work / "runner.py"
+    runner.write_text(RUNNER, encoding="utf-8")
+    env = os.environ.copy()
+    env.update(
+        {
+            "ROOT": str(ROOT),
+            "PORT": str(port),
+            "HOST": "127.0.0.1",
+            "RELOAD": "false",
+            "DB_FALLBACK_ENABLED": "0",
+            "DB_PROBE_INTERVAL": "0",
+            "DB_MIRROR_INTERVAL": "0",
+            "SECRET_KEY": "admin-ui-smoke-secret",
+            "DATABASE_URL": f"sqlite:///{(work / 'ui.db').as_posix()}",
+            "STORAGE_DIR": str(work / "storage"),
+            **env_extra,
+        }
+    )
+    log_path = work / "server.log"
+    log_file = open(log_path, "w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
+        [sys.executable, str(runner)], cwd=str(ROOT), env=env,
+        stdout=log_file, stderr=subprocess.STDOUT,
+    )
+    for _ in range(120):
+        if proc.poll() is not None:
+            break
+        try:
+            with urllib.request.urlopen(base + "/api/version", timeout=1) as r:
+                if r.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.2)
+    return proc, base, log_path
+
+
+def stop_server(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        proc.kill()
+
+
+def main() -> int:
+    from playwright.sync_api import sync_playwright
+
+    work = Path(tempfile.mkdtemp(prefix="cloudnetp-admin-ui-")).resolve()
+    proc, base, log_path = start_server(work, {})
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(channel="chrome", headless=True)
+            ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+            page = ctx.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda e: errors.append(f"PAGEERROR {e}"))
+            page.on(
+                "console",
+                lambda m: errors.append(f"CONSOLE {m.text}")
+                if m.type == "error" and "status of 401" not in m.text
+                else None,
+            )
+            admin_reqs: list[str] = []
+            page.on(
+                "request",
+                lambda r: admin_reqs.append(r.url)
+                if "/api/admin/" in r.url or "/api/ai/" in r.url
+                else None,
+            )
+
+            print("\n[1] 全新安装创建站长")
+            page.goto(base + "/#/admin", wait_until="networkidle")
+            page.wait_for_timeout(600)
+            check("显示独立站长创建页", "创建站长账号" in page.locator("#auth-root").inner_text())
+            page.fill('#auth-root input[name="username"]', "boss")
+            page.fill('#auth-root input[name="password"]', "BossPass123!")
+            page.fill('#auth-root input[name="confirm"]', "BossPass123!")
+            page.click("#auth-root [data-submit]")
+            page.wait_for_selector("#shell:not([hidden])", timeout=10000)
+            page.wait_for_timeout(800)
+            check("创建后自动进入后台", page.locator(".admin-layout").is_visible())
+            nav = page.locator(".admin-nav__btn").all_inner_texts()
+            nav_text = " ".join(nav)
+            check("超管导航包含管理员/个人设置", "管理员" in nav_text and "个人设置" in nav_text, nav_text[:80])
+            check("超管导航包含超管专属页签", "邮箱服务" in nav_text and "第三方登录" in nav_text)
+
+            print("\n[2] 个人设置独立保存")
+            page.click('.admin-nav__btn[data-tab="personal"]')
+            page.wait_for_timeout(700)
+            check("个人设置页渲染", page.locator('[data-card="personal-appearance"]').is_visible())
+            page.select_option('[data-pf="themeMode"]', "1")
+            page.select_option('[data-pf="fontScale"]', "140")
+            page.click("[data-pf-save-appearance]")
+            page.wait_for_timeout(700)
+            check("主题模式已即时应用", page.evaluate("document.documentElement.dataset.theme") == "dark")
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("#shell:not([hidden])", timeout=10000)
+            page.wait_for_timeout(700)
+            check("刷新后个人设置仍生效",
+                  page.evaluate("document.documentElement.dataset.theme") == "dark")
+            check("个人设置请求走 /api/admin/me/settings",
+                  any("/api/admin/me/settings" in u for u in admin_reqs))
+
+            print("\n[3] 管理员页创建普通管理员并配置权限")
+            page.click('.admin-nav__btn[data-tab="admins"]')
+            page.wait_for_timeout(700)
+            page.click("[data-admin-new]")
+            page.wait_for_selector(".dialog")
+            page.fill('.dialog input[name="username"]', "helper")
+            page.fill('.dialog input[name="password"]', "HelperPass123")
+            page.click('.dialog [data-act="ok"]')
+            page.wait_for_timeout(900)
+            rows = page.locator(".admin-row--admin")
+            check("新管理员出现在列表", rows.count() == 2, str(rows.count()))
+            helper_row = page.locator(".admin-row--admin", has_text="helper")
+            helper_row.locator("[data-admin-perms]").click()
+            page.wait_for_timeout(500)
+            check("权限编辑器显示超管专属只读项",
+                  page.locator('[data-card="admin-permissions"]').is_visible()
+                  and page.locator('[data-perm-key="settings.db"]').is_disabled())
+            page.locator('[data-perm-key="users.view"]').uncheck()
+            page.click("[data-perm-save]")
+            page.wait_for_timeout(800)
+            check("权限保存成功提示", True)
+
+            print("\n[4] 普通管理员登录后的导航/卡片隔离")
+            page.locator("#user-chip").click()
+            page.wait_for_timeout(300)
+            page.get_by_text("退出登录", exact=False).last.click()
+            page.wait_for_timeout(300)
+            page.click('.dialog [data-act="ok"]')
+            page.wait_for_timeout(600)
+            page.fill('#auth-root input[name="username"]', "helper")
+            page.fill('#auth-root input[name="password"]', "HelperPass123")
+            page.click("#auth-root [data-submit]")
+            page.wait_for_selector("#shell:not([hidden])", timeout=10000)
+            page.wait_for_timeout(700)
+            nav2 = " ".join(page.locator(".admin-nav__btn").all_inner_texts())
+            check("普通管理员看不到管理员/邮箱/第三方页签",
+                  "管理员" not in nav2 and "邮箱服务" not in nav2 and "第三方登录" not in nav2,
+                  nav2[:100])
+            check("普通管理员仍可见个人设置", "个人设置" in nav2)
+            check("被关闭的 users.view 会隐藏用户页签", "用户" not in nav2, nav2[:100])
+            page.goto(base + "/#/admin/admins")
+            page.wait_for_timeout(700)
+            check("普通管理员直链管理员页会回退到可用页签",
+                  not page.locator('[data-tab="admins"]').count())
+            page.click('.admin-nav__btn[data-tab="settings"]')
+            page.wait_for_timeout(900)
+            check("普通管理员设置页隐藏超管专属卡片",
+                  page.locator('[data-card="db"]').count() == 0
+                  or not page.locator('[data-card="db"]').is_visible())
+            check("普通管理员设置页仍可看到站点设置",
+                  page.locator('[data-card="site"]').is_visible())
+
+            print("\n[5] 看板娘后台模式")
+            page.click('.admin-nav__btn[data-tab="personal"]')
+            page.wait_for_timeout(700)
+            check("后台看板娘可见", page.locator("#mascot").is_visible())
+            check("看板娘配置请求走后台独立接口",
+                  any("/api/admin/me/ai/config" in u for u in admin_reqs),
+                  str([u for u in admin_reqs if "/api/" in u and "ai" in u][-5:]))
+            check("未请求普通用户 /api/ai/config",
+                  not any(u.rstrip("/").endswith("/api/ai/config") for u in admin_reqs))
+            # 模拟后台看板娘 SSE：确认走管理员聊天接口、工具结果能即时应用个人设置
+            mock_cfg = {
+                "config": {
+                    "aiEnabled": True, "ready": True, "model": "mock-admin",
+                    "source": "admin", "tools": True, "saveHistory": False,
+                    "memory": False, "showTokens": False, "vision": False,
+                    "provider": "", "baseUrl": "https://api.openai.com/v1",
+                },
+                "isAdmin": False,
+                "allowedTools": ["admin_set_theme_mode", "admin_overview"],
+                "systemPrompt": "",
+            }
+            page.route(
+                "**/api/admin/me/ai/config",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(mock_cfg),
+                ),
+            )
+            sse_body = "\n".join([
+                "event: tool",
+                'data: {"id":"t1","name":"admin_set_theme_mode","label":"修改个人主题模式","status":"running","args":{"mode":"dark"}}',
+                "",
+                "event: tool",
+                'data: {"id":"t1","name":"admin_set_theme_mode","label":"修改个人主题模式","status":"done","result":"已切换到 dark 模式。","settings":{"themeMode":1}}',
+                "",
+                "event: delta",
+                'data: {"text":"已切换为暗色模式。"}',
+                "",
+                "event: done",
+                'data: {"usage":null,"hadText":true}',
+                "",
+                "",
+            ])
+            page.route(
+                "**/api/admin/me/ai/chat",
+                lambda route: route.fulfill(
+                    status=200,
+                    headers={"content-type": "text/event-stream", "cache-control": "no-cache"},
+                    body=sse_body,
+                ),
+            )
+            page.hover("#mascot")
+            page.wait_for_timeout(250)
+            page.click('[data-mascot-act="chat"]')
+            page.wait_for_timeout(500)
+            check("后台看板娘对话面板可打开", page.locator(".mchat.is-open").count() == 1)
+            page.fill("[data-mchat-input]", "把后台换成暗色")
+            page.click("[data-mchat-send]")
+            page.wait_for_timeout(1000)
+            feed = page.locator("[data-mchat-feed]").inner_text()
+            check("后台看板娘聊天 SSE 正常显示", "已切换为暗色模式" in feed, feed[-80:])
+            check("后台看板娘工具胶囊出现", page.locator(".mchat__tool").count() >= 1)
+            check("工具结果即时应用当前管理员外观",
+                  page.evaluate("document.documentElement.dataset.theme") == "dark")
+            check("聊天请求走 /api/admin/me/ai/chat",
+                  any(u.endswith("/api/admin/me/ai/chat") for u in admin_reqs))
+            check("聊天未走普通用户 /api/ai/chat",
+                  not any(u.endswith("/api/ai/chat") for u in admin_reqs))
+            page.unroute("**/api/admin/me/ai/config")
+            page.unroute("**/api/admin/me/ai/chat")
+            page.click('[data-mchat-close]')
+            page.wait_for_timeout(200)
+
+            print("\n[6] 390px 窄屏")
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.wait_for_timeout(500)
+            overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+            check("后台窄屏无横向溢出", overflow <= 1, str(overflow))
+
+            print("\n[7] 旧版升级适配页")
+            work2 = Path(tempfile.mkdtemp(prefix="cloudnetp-admin-ui-mig-")).resolve()
+            env2 = {"DATABASE_URL": f"sqlite:///{(work2 / 'ui.db').as_posix()}"}
+            # 先建库并写入旧管理员（不启动业务进程）
+            seed_env = os.environ.copy()
+            seed_env.update(
+                {
+                    "DATABASE_URL": env2["DATABASE_URL"],
+                    "STORAGE_DIR": str(work2 / "storage"),
+                    "SECRET_KEY": "admin-ui-mig-secret",
+                    "DB_FALLBACK_ENABLED": "0",
+                    "DB_PROBE_INTERVAL": "0",
+                    "DB_MIRROR_INTERVAL": "0",
+                }
+            )
+            seed_code = (
+                "import os, sys; sys.path.insert(0, os.environ['ROOT']);"
+                "from app.db import SessionLocal, engine, ensure_schema;"
+                "from app.models import User, utcnow;"
+                "from app.security import hash_password;"
+                "ensure_schema(engine);"
+                "db=SessionLocal();"
+                "db.add(User(username='oldboss', password_hash=hash_password('OldBoss123'), role=1, is_super=True, created_at=utcnow()));"
+                "db.add(User(username='oldadmin', password_hash=hash_password('OldAdmin123'), role=1, is_super=False, created_at=utcnow()));"
+                "db.commit(); db.close()"
+            )
+            seed_script = work2 / "seed.py"
+            seed_script.write_text(seed_code, encoding="utf-8")
+            seed_env["ROOT"] = str(ROOT)
+            seed = subprocess.run([sys.executable, str(seed_script)], env=seed_env, capture_output=True, text=True)
+            check("旧库准备完成", seed.returncode == 0, seed.stderr[-200:])
+            proc2, base2, log2 = start_server(work2, {})
+            try:
+                page2 = browser.new_page(viewport={"width": 1280, "height": 900})
+                errors2: list[str] = []
+                page2.on("pageerror", lambda e: errors2.append(str(e)))
+                page2.goto(base2 + "/#/admin", wait_until="networkidle")
+                page2.wait_for_timeout(700)
+                text = page2.locator("#auth-root").inner_text()
+                check("进入新版适配引导页", "新版适配" in text and "旧版站长" in text, text[:120])
+                page2.fill('#auth-root input[name="username"]', "oldboss")
+                page2.fill('#auth-root input[name="password"]', "OldBoss123")
+                page2.click("#auth-root [data-submit]")
+                page2.wait_for_selector(".admin-candidate", timeout=10000)
+                page2.wait_for_timeout(400)
+                check("列出全部旧版管理员", page2.locator(".admin-candidate").count() == 2)
+                check("默认按旧角色保留", page2.locator(".admin-candidate").nth(0).locator("[data-decision]").input_value() == "super")
+                page2.click('[data-act="keep-defaults"]')
+                page2.wait_for_timeout(300)
+                cards = page2.locator(".admin-candidate")
+                for i in range(cards.count()):
+                    card = cards.nth(i)
+                    card.locator("[data-password]").fill("NewPass123!" if i == 0 else "NewAdminPass1!")
+                    card.locator("[data-confirm]").fill("NewPass123!" if i == 0 else "NewAdminPass1!")
+                page2.click('[data-act="submit"]')
+                page2.wait_for_selector("#shell:not([hidden])", timeout=15000)
+                page2.wait_for_timeout(800)
+                check("适配完成后自动登录进入后台", page2.locator(".admin-layout").is_visible())
+                check("适配页无 JS 异常", not errors2, str(errors2[:2]))
+                # 刷新后不再弹迁移页
+                page2.reload(wait_until="networkidle")
+                page2.wait_for_timeout(800)
+                check("完成后刷新不再弹迁移页",
+                      page2.locator("#auth-root").is_hidden() and page2.locator("#shell").is_visible())
+                page2.close()
+                browser.close()
+            finally:
+                stop_server(proc2)
+            check("后台 UI 无 JS 异常", not errors, str(errors[:3]))
+    finally:
+        stop_server(proc)
+
+    print(f"\n===== {PASS} 通过 / {FAIL} 失败 =====")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

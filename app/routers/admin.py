@@ -16,6 +16,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import admin_service as admin
+from .. import admin_auth
+from .. import admin_permissions as admin_perms
 from .. import admin_entry
 from .. import ai_defaults
 from .. import ban_service
@@ -40,7 +42,7 @@ from .. import storage
 from ..config import settings
 from ..db import get_db
 from ..deps import require_admin, require_super
-from ..models import User, utcnow
+from ..models import AdminAccount, User, utcnow
 from ..schemas import (
     AdminAiDefaultIn,
     AdminCleanupIn,
@@ -70,17 +72,16 @@ from ..security import (
     username_problem,
 )
 from ..settings_store import set_value
-from ..user_service import log_action
 
-router = APIRouter(prefix="/api/admin", tags=["admin"])
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(admin_auth.admin_guard)])
 
 log = logging.getLogger("uvicorn.error")
 
 DbSession = Annotated[Session, Depends(get_db)]
-AdminUser = Annotated[User, Depends(require_admin)]
+AdminUser = Annotated[AdminAccount, Depends(require_admin)]
 # 服务凭据（邮箱/AI/歌词/OAuth/网易云）、更新与审计清理只给超级管理员：
 # 普通管理员能看到掩码，但不能改地址把已存密钥带到自己的服务器上。
-SuperUser = Annotated[User, Depends(require_super)]
+SuperUser = Annotated[AdminAccount, Depends(require_super)]
 
 # 去掉容易看错的 0/O/1/l/I，管理员抄写临时密码时少踩坑
 _TEMP_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -141,13 +142,44 @@ def patch_user(
     me: AdminUser,
 ) -> dict:
     check_origin(request)
-    target = _load_user(db, user_id)
     changed: list[str] = []
+
+    # 普通用户与后台管理员账号彻底分离：不能再从用户管理里提拔/降级后台身份
+    if payload.role is not None or payload.is_super is not None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "普通用户与后台管理员账号已分离，请到「管理员」页管理后台账号",
+        )
+
+    profile_fields = (
+        payload.username,
+        payload.display_name,
+        payload.bio,
+        payload.email,
+        payload.email_verified,
+    )
+    needs_edit = payload.quota_bytes is not None or any(v is not None for v in profile_fields)
+    needs_ban = (
+        payload.banned is not None
+        or payload.avatar_banned is not None
+        or payload.name_banned is not None
+    )
+    if needs_edit and not admin_perms.has_permission(me, "users.edit"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {"code": "admin_permission_denied", "permission": "users.edit", "message": "当前管理员没有编辑用户权限"},
+        )
+    if needs_ban and not admin_perms.has_permission(me, "users.ban"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {"code": "admin_permission_denied", "permission": "users.ban", "message": "当前管理员没有封禁用户权限"},
+        )
+    target = _load_user(db, user_id)
 
     if payload.quota_bytes is not None and int(target.quota_bytes) != payload.quota_bytes:
         old = int(target.quota_bytes)
         target.quota_bytes = payload.quota_bytes
-        log_action(
+        admin_auth.log_admin_action(
             db,
             "admin_user_quota",
             me.id,
@@ -157,24 +189,11 @@ def patch_user(
         changed.append("quota")
 
     # 修改用户资料：用户名是登录标识，只有超管能动；昵称/简介/邮箱所有管理员都能改
-    profile_fields = (
-        payload.username,
-        payload.display_name,
-        payload.bio,
-        payload.email,
-        payload.email_verified,
-    )
     if any(value is not None for value in profile_fields):
-        if target.role == 1 and not me.is_super:
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN, "只有超级管理员能修改管理员 / 超管的资料"
-            )
         touched: list[str] = []
         if payload.username is not None:
             if not me.is_super:
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能修改用户名")
-            if target.id == me.id:
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能在这里修改自己的用户名")
             name = payload.username.strip()
             problem = username_problem(name)
             if problem:
@@ -243,7 +262,7 @@ def patch_user(
             target.email_verified = bool(target.email) and bool(payload.email_verified)
             touched.append("emailVerified")
         if touched:
-            log_action(
+            admin_auth.log_admin_action(
                 db,
                 "admin_user_profile",
                 me.id,
@@ -259,21 +278,6 @@ def patch_user(
         and (payload.ban_reason is not None or payload.ban_days is not None)
     )
     if payload.banned is not None and (bool(target.banned) != payload.banned or reban):
-        if target.id == me.id:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能封禁自己")
-        if payload.banned and target.is_super:
-            # 封超管等于绕过「超管不能降级超管」的限制，一律先取消超管身份
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, "不能封禁超级管理员，请先取消其超级管理员身份"
-            )
-        if target.role == 1 and not me.is_super:
-            # 管理员成员归超管管：否则两个管理员可以互相封号 / 悄悄解封
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN,
-                "只有超级管理员能封禁或解封管理员",
-            )
-        if payload.banned and target.role == 1 and admin.admin_count(db) <= 1:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名可用管理员")
         if payload.banned:
             days = int(payload.ban_days or 0)
             until = utcnow() + timedelta(days=days) if days > 0 else None
@@ -298,7 +302,7 @@ def patch_user(
         else:
             ban_service.clear_ban(db, target)
             detail = {"target": target.username}
-        log_action(
+        admin_auth.log_admin_action(
             db,
             "admin_user_ban" if payload.banned else "admin_user_unban",
             me.id,
@@ -312,23 +316,10 @@ def patch_user(
         # 单独调整「封禁头像/昵称」（不改封禁时长）：仍在封禁中的用户也能改。
         # 权限跟「封禁账号」同一套：普通管理员碰不了管理员/超管，超管也不能
         # 悄悄把另一个超管的头像昵称摘掉。
-        if target.id == me.id:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, "不能在后台封禁自己的头像或昵称"
-            )
-        if target.role == 1 and not me.is_super:
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN, "只有超级管理员能修改管理员 / 超管的头像与昵称"
-            )
-        if target.is_super:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST,
-                "不能封禁超级管理员的头像或昵称，请先取消其超级管理员身份",
-            )
         ban_service.set_profile_ban(
             db, target, avatar=payload.avatar_banned, name=payload.name_banned
         )
-        log_action(
+        admin_auth.log_admin_action(
             db,
             "admin_user_profile_ban",
             me.id,
@@ -340,57 +331,6 @@ def patch_user(
             request,
         )
         changed.append("profileBan")
-
-    # 角色与超管标记都属于「成员权限」，只有超管能动（普通管理员只能看）
-    if payload.role is not None and int(target.role) != payload.role:
-        if not me.is_super:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能调整成员角色")
-        if target.id == me.id:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能修改自己的角色")
-        if target.is_super:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, "不能直接把超级管理员降为普通用户，请先取消其超管身份"
-            )
-        if target.role == 1 and admin.admin_count(db) <= 1:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名管理员")
-        target.role = payload.role
-        log_action(
-            db,
-            "admin_user_role",
-            me.id,
-            {"target": target.username, "role": payload.role},
-            request,
-        )
-        changed.append("role")
-
-    if payload.is_super is not None and bool(target.is_super) != payload.is_super:
-        if not me.is_super:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能调整成员角色")
-        if target.id == me.id:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, "不能取消自己的超级管理员身份"
-            )
-        if payload.is_super:
-            if target.banned:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST, "这个账号已被封禁，先解封再设为超管"
-                )
-            target.is_super = True
-            target.role = 1  # 超管必然同时是管理员
-        else:
-            if admin.super_count(db, exclude_id=target.id) <= 0:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST, "至少需要保留一名超级管理员"
-                )
-            target.is_super = False  # 退回普通管理员，不连管理员一起取消
-        log_action(
-            db,
-            "admin_user_super",
-            me.id,
-            {"target": target.username, "isSuper": payload.is_super},
-            request,
-        )
-        changed.append("super")
 
     if not changed:
         return {"user": admin.user_row(db, target)}
@@ -406,16 +346,6 @@ def reset_password(
     """重置为一次性随机密码：只在这里明文返回一次，库里仍只存哈希。"""
     check_origin(request)
     target = _load_user(db, user_id)
-    if target.is_super and not me.is_super:
-        # 能重置超管密码就等于能接管超管账号，普通管理员不行
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "只有超级管理员能重置其他超级管理员的密码"
-        )
-    if target.role == 1 and target.id != me.id and not me.is_super:
-        # 同级管理员互相重置密码同样是接管，归超管处理
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "只有超级管理员能重置其他管理员的密码"
-        )
     temp = _temp_password()
     target.password_hash = hash_password(temp)
     # 管理员重置密码同样算「已经设置过密码」：否则 password_set=0 的第三方账号
@@ -424,22 +354,13 @@ def reset_password(
     target.dav_ha1 = da.ha1(target.username, temp)  # WebDAV 用 Digest，得同步
     target.token_version += 1  # 踢掉该用户所有已登录设备
     session_service.revoke_all(db, target.id)  # 设备列表同步成事实
-    log_action(db, "admin_user_password", me.id, {"target": target.username}, request)
+    admin_auth.log_admin_action(db, "admin_user_password", me.id, {"target": target.username}, request)
     db.commit()
     return {"password": temp, "username": target.username}
 
 
-def _check_admin_avatar_target(db: DbSession, me: User, target: User) -> None:
-    """后台代改头像的权限与封禁校验。
-
-    头像和昵称/简介同属资料，权限沿用「修改用户资料」那一套：普通管理员
-    不能改管理员 / 超管的资料；头像被单独封禁时先解禁再改，否则解封恢复
-    原头像的行为会被覆盖。
-    """
-    if target.role == 1 and not me.is_super:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "只有超级管理员能修改管理员 / 超管的资料"
-        )
+def _check_admin_avatar_target(db: DbSession, me: AdminAccount, target: User) -> None:
+    """后台代改头像的封禁校验（头像被单独封禁时先解禁再改）。"""
     if target.avatar_banned:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "该用户的头像已被封禁，请先在封禁设置里解禁"
@@ -480,7 +401,7 @@ async def upload_user_avatar(
 
     old = target.avatar
     target.avatar = name
-    log_action(db, "admin_user_avatar_update", me.id, {"target": target.username}, request)
+    admin_auth.log_admin_action(db, "admin_user_avatar_update", me.id, {"target": target.username}, request)
     db.commit()
     db.refresh(target)
     ps.drop_avatar(old)  # 落库成功再删旧文件，避免中途失败丢头像
@@ -498,7 +419,7 @@ def remove_user_avatar(
     old = target.avatar
     if old:
         target.avatar = None
-        log_action(db, "admin_user_avatar_remove", me.id, {"target": target.username}, request)
+        admin_auth.log_admin_action(db, "admin_user_avatar_remove", me.id, {"target": target.username}, request)
         db.commit()
         db.refresh(target)
         ps.drop_avatar(old)
@@ -509,22 +430,9 @@ def remove_user_avatar(
 def delete_user(user_id: int, request: Request, db: DbSession, me: AdminUser) -> dict:
     check_origin(request)
     target = _load_user(db, user_id)
-    if target.id == me.id:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能删除自己")
-    if target.is_super:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "不能删除超级管理员，请先取消其超级管理员身份"
-        )
-    if target.role == 1 and not me.is_super:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "只有超级管理员能删除管理员"
-        )
-    if target.role == 1 and admin.admin_count(db) <= 1:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "至少需要保留一名管理员")
-
     name = target.username
     result = admin.purge_user(db, target)
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_user_delete",
         me.id,
@@ -558,7 +466,7 @@ def quick_cleanup(
     """立刻回收过期 / 撤销的取件码文件；只删快传自己存的文件，不动用户的网盘。"""
     check_origin(request)
     result = qs.cleanup_expired(db, retention_days=body.days)
-    log_action(db, "admin_quick_cleanup", me.id, result, request)
+    admin_auth.log_admin_action(db, "admin_quick_cleanup", me.id, result, request)
     db.commit()
     return {"cleaned": result, "quick": qs.overview(db)}
 
@@ -596,7 +504,7 @@ def update_settings(
     for key, value in patch.items():
         text = ("1" if value else "0") if isinstance(value, bool) else str(value)
         set_value(db, key, text)
-    log_action(db, "admin_settings_update", me.id, patch, request)
+    admin_auth.log_admin_action(db, "admin_settings_update", me.id, patch, request)
     db.commit()
     return {"settings": admin.settings_payload(db)}
 
@@ -634,7 +542,7 @@ def update_security(
             public = admin_entry.public_url(db)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_security_entry",
         me.id,
@@ -672,7 +580,7 @@ def log_actions(db: DbSession, _: AdminUser) -> dict:
 def purge_logs(payload: AdminLogPurgeIn, request: Request, db: DbSession, me: SuperUser) -> dict:
     check_origin(request)
     removed = admin.purge_logs(db, payload.days)
-    log_action(db, "admin_logs_purge", me.id, {"days": payload.days, "removed": removed}, request)
+    admin_auth.log_admin_action(db, "admin_logs_purge", me.id, {"days": payload.days, "removed": removed}, request)
     db.commit()
     return {"removed": removed}
 
@@ -776,7 +684,7 @@ def approve_report(
         result = admin.approve_report(db, report_id, me)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    log_action(db, "admin_report_approve", me.id, {"reportId": report_id, **result}, request)
+    admin_auth.log_admin_action(db, "admin_report_approve", me.id, {"reportId": report_id, **result}, request)
     db.commit()
     return {"approved": True, **result}
 
@@ -790,7 +698,7 @@ def reject_report(
         admin.reject_report(db, report_id, me)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    log_action(db, "admin_report_reject", me.id, {"reportId": report_id}, request)
+    admin_auth.log_admin_action(db, "admin_report_reject", me.id, {"reportId": report_id}, request)
     db.commit()
     return {"rejected": True}
 
@@ -819,7 +727,7 @@ def approve_chat_report(
 ) -> dict:
     check_origin(request)
     result = chat_svc.admin_handle_report(db, me, report_id, approve=True, reason=payload.reason)
-    log_action(db, "admin_chat_report_approve", me.id, {"reportId": report_id}, request)
+    admin_auth.log_admin_action(db, "admin_chat_report_approve", me.id, {"reportId": report_id}, request)
     db.commit()
     return result
 
@@ -830,7 +738,7 @@ def reject_chat_report(
 ) -> dict:
     check_origin(request)
     result = chat_svc.admin_handle_report(db, me, report_id, approve=False, reason=payload.reason)
-    log_action(db, "admin_chat_report_reject", me.id, {"reportId": report_id}, request)
+    admin_auth.log_admin_action(db, "admin_chat_report_reject", me.id, {"reportId": report_id}, request)
     db.commit()
     return result
 
@@ -842,7 +750,7 @@ def unblock_blob(sha256: str, request: Request, db: DbSession, me: AdminUser) ->
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "哈希格式不正确")
     removed = admin.unblock_blob(db, sha256, me)
     if removed:
-        log_action(db, "admin_blob_unblock", me.id, {"sha256": sha256}, request)
+        admin_auth.log_admin_action(db, "admin_blob_unblock", me.id, {"sha256": sha256}, request)
         db.commit()
     return {"unblocked": removed}
 
@@ -854,7 +762,7 @@ def _db_audit(request: Request, user_id: int, action: str, detail: dict) -> None
     """库可能刚被换掉，请求里那条会话绑的是旧引擎，另开一个写审计。"""
     session = db_failover.current_sessionmaker()()
     try:
-        log_action(session, action, user_id, detail, request)
+        admin_auth.log_admin_action(session, action, user_id, detail, request)
         session.commit()
     except Exception as exc:  # 审计写失败不该让「库已经连上了」变成 500
         log.warning("写数据库审计日志失败：%s", exc)
@@ -925,7 +833,7 @@ def netease_cookie(
         profile = ng.save_cookie_text(db, payload.cookie)
     except ng.NeteaseError as exc:
         raise HTTPException(exc.status or status.HTTP_400_BAD_REQUEST, exc.message) from None
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_netease_login",
         me.id,
@@ -978,7 +886,7 @@ def netease_qr_poll(session: str, request: Request, db: DbSession, me: AdminUser
         # 拿不到账号信息不影响用：Cookie 本身就是可用的
         profile = {"nickname": result.get("nickname") or ""}
     ng.save_cookie(db, cookie, profile)
-    log_action(db, "admin_netease_login", me.id, {"nickname": profile.get("nickname", "")}, request)
+    admin_auth.log_admin_action(db, "admin_netease_login", me.id, {"nickname": profile.get("nickname", "")}, request)
     db.commit()
     return {"code": 803, "account": ng.status(db, verify=False)}
 
@@ -988,7 +896,7 @@ def netease_logout(request: Request, db: DbSession, me: SuperUser) -> dict:
     """退出网易云：清掉后台保存的 Cookie（.env 里配的不动）。"""
     check_origin(request)
     result = ng.clear_cookie(db)
-    log_action(db, "admin_netease_logout", me.id, result, request)
+    admin_auth.log_admin_action(db, "admin_netease_logout", me.id, result, request)
     db.commit()
     return {"result": result, "account": ng.status(db, verify=False)}
 
@@ -1008,7 +916,7 @@ def ai_default_save(payload: AdminAiDefaultIn, request: Request, db: DbSession, 
     check_origin(request)
     ai_defaults.save(db, payload.model_dump(exclude_none=True, by_alias=True))
     config = ai_defaults.snapshot()
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_ai_default_save",
         me.id,
@@ -1029,7 +937,7 @@ def ai_default_clear(request: Request, db: DbSession, me: SuperUser) -> dict:
     """清掉后台覆盖，全部回到 .env。"""
     check_origin(request)
     ai_defaults.clear(db)
-    log_action(db, "admin_ai_default_clear", me.id, {}, request)
+    admin_auth.log_admin_action(db, "admin_ai_default_clear", me.id, {}, request)
     db.commit()
     return {"config": ai_defaults.snapshot()}
 
@@ -1056,7 +964,7 @@ def lyrics_save(payload: AdminLyricsIn, request: Request, db: DbSession, me: Sup
         clear_key=payload.clear_key,
         clear_cookie=payload.clear_cookie,
     )
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_lyrics_save",
         me.id,
@@ -1138,7 +1046,7 @@ def mail_save(payload: AdminMailIn, request: Request, db: DbSession, me: SuperUs
         config = mail_config.save(db, payload.model_dump(exclude_none=True, by_alias=True))
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_mail_save",
         me.id,
@@ -1164,7 +1072,7 @@ def mail_clear(request: Request, db: DbSession, me: SuperUser) -> dict:
     """清掉后台覆盖，全部回到 .env。"""
     check_origin(request)
     config = mail_config.clear(db)
-    log_action(db, "admin_mail_clear", me.id, {}, request)
+    admin_auth.log_admin_action(db, "admin_mail_clear", me.id, {}, request)
     db.commit()
     return {"config": config}
 
@@ -1210,7 +1118,7 @@ def mail_test(payload: AdminMailTestIn, request: Request, db: DbSession, me: Sup
         raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from None
 
     elapsed = int((time.perf_counter() - started) * 1000)
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_mail_test",
         me.id,
@@ -1251,7 +1159,7 @@ def oauth_save(
     """保存第三方登录配置（存 system_settings，立即生效）。"""
     check_origin(request)
     config = oauth_config.save(db, payload.model_dump(exclude_none=True, by_alias=True))
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_oauth_save",
         me.id,
@@ -1277,7 +1185,7 @@ def oauth_clear(request: Request, db: DbSession, me: SuperUser) -> dict:
     """清掉后台覆盖，全部回到 .env。"""
     check_origin(request)
     config = oauth_config.clear(db)
-    log_action(db, "admin_oauth_clear", me.id, {}, request)
+    admin_auth.log_admin_action(db, "admin_oauth_clear", me.id, {}, request)
     db.commit()
     return {"config": config}
 
@@ -1295,7 +1203,7 @@ def oauth_test(request: Request, db: DbSession, me: SuperUser) -> dict:
         provider: oauth_service.diagnose(provider, cfg, proxy, base)
         for provider in oauth_config.PROVIDERS
     }
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_oauth_test",
         me.id,
@@ -1317,7 +1225,7 @@ def blob_gc(payload: AdminGcIn, request: Request, db: DbSession, me: AdminUser) 
     check_origin(request)
     result = admin.blob_gc(db, apply=payload.apply)
     if payload.apply and (result["removed"] or result["tmpStale"]):
-        log_action(db, "admin_blob_gc", me.id, result, request)
+        admin_auth.log_admin_action(db, "admin_blob_gc", me.id, result, request)
         db.commit()
     return result
 
@@ -1362,7 +1270,7 @@ def job_retry(job_id: int, request: Request, db: DbSession, me: AdminUser) -> di
     job.last_error = ""
     job.finished_at = None
     job.updated_at = now
-    log_action(db, "admin_job_retry", me.id, {"jobId": job.id, "kind": job.kind}, request)
+    admin_auth.log_admin_action(db, "admin_job_retry", me.id, {"jobId": job.id, "kind": job.kind}, request)
     db.commit()
     return {
         "ok": True,
@@ -1380,7 +1288,7 @@ def orphan_gc(
     check_origin(request)
     result = cs.scan_unreferenced(db, apply=payload.apply)
     if payload.apply and result["removed"]:
-        log_action(db, "admin_orphan_gc", me.id, result, request)
+        admin_auth.log_admin_action(db, "admin_orphan_gc", me.id, result, request)
         db.commit()
     return {"result": result, "storage": cs.storage_snapshot(db)}
 
@@ -1399,7 +1307,7 @@ def orphan_gc_async(request: Request, db: DbSession, me: AdminUser) -> dict:
     if job is None:
         active = job_queue.active_job(db, "orphan_gc")
         return {"queued": False, "jobId": active.id if active else None}
-    log_action(db, "admin_orphan_gc", me.id, {"jobId": job.id, "queued": True}, request)
+    admin_auth.log_admin_action(db, "admin_orphan_gc", me.id, {"jobId": job.id, "queued": True}, request)
     db.commit()
     return {"queued": True, "jobId": job.id}
 
@@ -1417,7 +1325,7 @@ def save_cleanup(
         orphans=payload.orphans,
         quick=payload.quick,
     )
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_cleanup_save",
         me.id,
@@ -1440,7 +1348,7 @@ def run_cleanup(request: Request, db: DbSession, me: AdminUser) -> dict:
     result = cs.run(db)
     orphans = result.get("orphans") or {}
     quick = result.get("quick") or {}
-    log_action(
+    admin_auth.log_admin_action(
         db,
         "admin_cleanup_run",
         me.id,

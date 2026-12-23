@@ -1,11 +1,9 @@
-"""消息中心：通知落库、未读统计、管理端「待处理」汇总。
+"""消息中心：普通用户通知（Notice）与管理后台通知（AdminNotice）彻底分离。
 
-三条约定：
-- 通知按收件人一行一条（``Notice.user_id``）。管理类事件发生时按管理员名单展开，
-  量很小（举报/申诉/反馈都是低频），换来「已读」语义简单、列表查询不用 join。
-- 收件人被删时行随 FK CASCADE 一起走；``admin_service.purge_user`` 里也显式删一次，
-  因为 SQLite 建表顺序不同时外键不一定带得动级联。
-- 「待处理」数字不落库，直接数源表（pending 状态），保证后台处理完立刻归零。
+- 普通用户通知落 ``notices``，按 user_id 收件；
+- 管理后台通知落 ``admin_notices``，按 admin_id 收件（管理员账号独立后不再
+  复用普通 users 表，避免普通用户与管理员 id 串号）；
+- 「待处理」数字不落库，直接数源表（pending 状态），后台按管理员有效权限展示。
 """
 
 from __future__ import annotations
@@ -16,6 +14,8 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from .models import (
+    AdminAccount,
+    AdminNotice,
     BanAppeal,
     ChatReport,
     Feedback,
@@ -27,10 +27,8 @@ from .models import (
 )
 from .user_service import iso
 
-# 只给管理员看的通知类型
 ADMIN_KINDS = ("report", "appeal", "feedback")
 LIST_LIMIT = 60
-# 消息中心的两个口径：网盘只看 user，管理后台只看 admin
 SCOPES = ("user", "admin")
 
 
@@ -41,14 +39,14 @@ def _scope(value: str | None) -> str:
 def admin_ids(db: Session) -> list[int]:
     return list(
         db.scalars(
-            select(User.id).where(
-                or_(User.role == 1, User.is_super.is_(True)),
-                User.banned.is_(False),
-            )
+            select(AdminAccount.id).where(AdminAccount.disabled.is_(False))
         ).all()
     )
 
 
+# --------------------------------------------------------------------------- #
+# 普通用户通知
+# --------------------------------------------------------------------------- #
 def notify(
     db: Session,
     user_id: int,
@@ -64,6 +62,7 @@ def notify(
         title=title[:120],
         body=(body or "")[:500],
         link=(link or "")[:160],
+        # 管理类通知现在走 AdminNotice；这里保留字段只为历史兼容
         scope=_scope(scope),
         created_at=utcnow(),
     )
@@ -72,15 +71,24 @@ def notify(
 
 
 def notify_admins(db: Session, kind: str, title: str, body: str = "", link: str = "") -> int:
-    """给所有管理员各发一条后台通知（只进管理后台的消息中心）；返回实际写入条数。"""
+    """给所有启用的后台管理员各发一条后台通知（只进 admin_notices）。"""
     n = 0
-    for uid in admin_ids(db):
-        notify(db, uid, kind, title, body, link, scope="admin")
+    for aid in admin_ids(db):
+        db.add(
+            AdminNotice(
+                admin_id=aid,
+                kind=kind[:24],
+                title=title[:120],
+                body=(body or "")[:500],
+                link=(link or "")[:160],
+                created_at=utcnow(),
+            )
+        )
         n += 1
     return n
 
 
-def payload(row: Notice) -> dict[str, Any]:
+def payload(row: Notice | AdminNotice) -> dict[str, Any]:
     return {
         "id": row.id,
         "kind": row.kind,
@@ -125,18 +133,11 @@ def unread_count(db: Session, user_id: int, scope: str = "user") -> int:
 def mark_read(
     db: Session, user_id: int, ids: list[int] | None = None, scope: str = "user"
 ) -> int:
-    """ids 为空 = 当前口径全部标记已读；返回本次影响行数。
-
-    口径必须一起过滤：在网盘里点「全部已读」不能把管理后台的通知也标掉，
-    否则进后台就看不到新待办了。
-    """
     stmt = update(Notice).where(
         Notice.user_id == user_id,
         Notice.scope == _scope(scope),
         Notice.read_at.is_(None),
     )
-    # 不传 ids（None）= 全部标已读；显式传空列表 [] 表示「一个都不标」，
-    # 不能因为 falsy 被当成全部标掉。
     if ids is not None:
         clean = [int(i) for i in ids]
         if not clean:
@@ -147,11 +148,7 @@ def mark_read(
 
 
 def pending_for(db: Session, user: User, scope: str = "user") -> dict[str, int]:
-    """未处理事项计数：管理员在后台看审核队列，所有人看好友申请。
-
-    审核队列只属于管理后台：网盘里冒出「待审核 N」会和消息中心的拆分对不上，
-    所以只在 admin 口径返回。
-    """
+    """普通用户待办：好友申请。管理后台待办见 pending_for_admin。"""
     incoming = int(
         db.scalar(
             select(func.count())
@@ -160,28 +157,67 @@ def pending_for(db: Session, user: User, scope: str = "user") -> dict[str, int]:
         )
         or 0
     )
-    data = {"friendRequests": incoming}
-    if scope != "admin" or (user.role != 1 and not user.is_super):
-        return data
-    data["reports"] = int(
+    return {"friendRequests": incoming}
+
+
+# --------------------------------------------------------------------------- #
+# 管理后台通知
+# --------------------------------------------------------------------------- #
+def list_admin_for(
+    db: Session,
+    admin_id: int,
+    *,
+    limit: int = LIST_LIMIT,
+    unread_only: bool = False,
+) -> list[dict[str, Any]]:
+    stmt = select(AdminNotice).where(AdminNotice.admin_id == admin_id)
+    if unread_only:
+        stmt = stmt.where(AdminNotice.read_at.is_(None))
+    stmt = stmt.order_by(AdminNotice.id.desc()).limit(max(1, min(limit, 200)))
+    return [payload(row) for row in db.scalars(stmt).all()]
+
+
+def unread_admin_count(db: Session, admin_id: int) -> int:
+    return int(
         db.scalar(
-            select(func.count()).select_from(ShareReport).where(ShareReport.status == "pending")
+            select(func.count())
+            .select_from(AdminNotice)
+            .where(AdminNotice.admin_id == admin_id, AdminNotice.read_at.is_(None))
         )
         or 0
     )
-    data["appeals"] = int(
-        db.scalar(
-            select(func.count()).select_from(BanAppeal).where(BanAppeal.status == "pending")
-        )
-        or 0
+
+
+def mark_admin_read(db: Session, admin_id: int, ids: list[int] | None = None) -> int:
+    stmt = update(AdminNotice).where(
+        AdminNotice.admin_id == admin_id, AdminNotice.read_at.is_(None)
     )
-    data["feedback"] = int(
-        db.scalar(select(func.count()).select_from(Feedback).where(Feedback.status == 0)) or 0
-    )
-    data["chatReports"] = int(
-        db.scalar(
-            select(func.count()).select_from(ChatReport).where(ChatReport.status == "pending")
-        )
-        or 0
-    )
+    if ids is not None:
+        clean = [int(i) for i in ids]
+        if not clean:
+            return 0
+        stmt = stmt.where(AdminNotice.id.in_(clean))
+    result = db.execute(stmt.values(read_at=utcnow()))
+    return int(result.rowcount or 0)
+
+
+def pending_for_admin(db: Session, admin: AdminAccount) -> dict[str, int]:
+    """管理后台待办计数，按当前管理员的有效权限返回（没权限的队列不显示角标）。"""
+    from . import admin_permissions as perms
+
+    def allowed(key: str) -> bool:
+        return perms.has_permission(admin, key)
+
+    def count(model, *conds) -> int:
+        return int(db.scalar(select(func.count()).select_from(model).where(*conds)) or 0)
+
+    data: dict[str, int] = {}
+    if allowed("audit.reports"):
+        data["reports"] = count(ShareReport, ShareReport.status == "pending")
+    if allowed("audit.chat_reports"):
+        data["chatReports"] = count(ChatReport, ChatReport.status == "pending")
+    if allowed("audit.appeals"):
+        data["appeals"] = count(BanAppeal, BanAppeal.status == "pending")
+    if allowed("feedback.view"):
+        data["feedback"] = count(Feedback, Feedback.status == 0)
     return data

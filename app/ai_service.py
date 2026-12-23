@@ -2640,20 +2640,35 @@ def read_prompt(db: Session) -> str:
 # 流式对话
 # --------------------------------------------------------------------------- #
 def stream_chat(
-    user: User, cfg: dict, messages: list[dict], system: str, want_usage: bool = True
+    user: User,
+    cfg: dict,
+    messages: list[dict],
+    system: str,
+    want_usage: bool = True,
+    *,
+    specs_override: list[dict] | None = None,
+    tool_runner=None,
 ) -> Iterator[tuple[str, dict]]:
     """产出 (event, payload)。event: meta / delta / think / tool / error / done
 
     want_usage=False 时不向服务商索要 token 用量（走管理员默认接口时用），
     done 里的 usage 一律为 None，前端也就没得显示。
+    specs_override / tool_runner 供后台看板娘注入「按管理员权限过滤的工具」，
+    普通用户对话不传，保持原有文件工具链路。
     """
     protocol = protocol_of(cfg)
     try:
         yield ("meta", {"model": cfg["model"], "protocol": protocol, "usage": want_usage})
         if protocol == "anthropic":
-            yield from _stream_anthropic(user, cfg, messages, system, want_usage)
+            yield from _stream_anthropic(
+                user, cfg, messages, system, want_usage,
+                specs_override=specs_override, tool_runner=tool_runner,
+            )
         else:
-            yield from _stream_openai(user, cfg, messages, system, want_usage)
+            yield from _stream_openai(
+                user, cfg, messages, system, want_usage,
+                specs_override=specs_override, tool_runner=tool_runner,
+            )
     except AiError as exc:
         yield ("error", {"message": exc.message})
     except GeneratorExit:  # 前端点了停止 / 关掉面板
@@ -2720,13 +2735,20 @@ def _repair_tool_pairs(messages: list[dict]) -> None:
 
 
 def _stream_openai(
-    user: User, cfg: dict, messages: list[dict], system: str, want_usage: bool = True
+    user: User,
+    cfg: dict,
+    messages: list[dict],
+    system: str,
+    want_usage: bool = True,
+    *,
+    specs_override: list[dict] | None = None,
+    tool_runner=None,
 ) -> Iterator[tuple[str, dict]]:
     _, chat_url, _ = endpoints(cfg["baseUrl"], "openai")
     headers = headers_for(cfg, "openai")
     history = trim_history(messages, system, cfg["maxInput"])
     convo = to_openai_messages(system, history, vision=cfg["vision"])
-    specs = tool_specs(cfg)
+    specs = specs_override if specs_override is not None else tool_specs(cfg)
     perms = {
         "read": bool(cfg.get("readContent")),
         "write": bool(cfg.get("writeFiles")),
@@ -2910,7 +2932,11 @@ def _stream_openai(
                     "write": touch,
                 },
             )
-            result = run_tool_safe(user.id, call["name"], args, perms)
+            result = (
+                tool_runner(call["name"], args, perms)
+                if tool_runner is not None
+                else run_tool_safe(user.id, call["name"], args, perms)
+            )
             yield (
                 "tool",
                 {
@@ -2983,13 +3009,20 @@ def _safe_json(text: str) -> dict:
 
 
 def _stream_anthropic(
-    user: User, cfg: dict, messages: list[dict], system: str, want_usage: bool = True
+    user: User,
+    cfg: dict,
+    messages: list[dict],
+    system: str,
+    want_usage: bool = True,
+    *,
+    specs_override: list[dict] | None = None,
+    tool_runner=None,
 ) -> Iterator[tuple[str, dict]]:
     _, chat_url, _ = endpoints(cfg["baseUrl"], "anthropic")
     headers = headers_for(cfg, "anthropic")
     history = trim_history(messages, system, cfg["maxInput"])
     system_text, convo = to_anthropic_messages(system, history, vision=cfg["vision"])
-    specs = tool_specs(cfg)
+    specs = specs_override if specs_override is not None else tool_specs(cfg)
     perms = {
         "read": bool(cfg.get("readContent")),
         "write": bool(cfg.get("writeFiles")),
@@ -3178,7 +3211,11 @@ def _stream_anthropic(
                     "write": touch,
                 },
             )
-            result = run_tool_safe(user.id, call["name"], args, perms)
+            result = (
+                tool_runner(call["name"], args, perms)
+                if tool_runner is not None
+                else run_tool_safe(user.id, call["name"], args, perms)
+            )
             yield (
                 "tool",
                 {
