@@ -3135,4 +3135,12 @@ export default {
   "管理后台请使用管理员账号登录": "Use an admin account to sign in to the admin console",
   "管理员用户名不能在后台修改": "Admin username cannot be changed here",
   "管理员个人设置只允许修改外观与看板娘设置": "Personal settings only allow appearance and mascot options",
+  "跟随系统时会随系统深色模式自动切换": "Follows the system dark mode automatically",
+  "设置已应用，但同步到服务器失败": "Settings applied, but failed to sync to the server",
+  "先上传一张背景图": "Upload a background image first",
+  "这张图取不出颜色，换一张试试": "Couldn't extract colors from this image. Try another one.",
+  "还没填 AI 接口，去「个人设置 → 看板娘设置」填好就能取色啦~": "AI is not configured yet. Fill it in Personal settings → Mascot settings to pick colors.",
+  "背景已更新": "Background updated",
+  "移除后回到默认壁纸，图片文件会从服务器上删掉。": "The wallpaper returns to default and the image file is removed from the server.",
+  "背景图片已移除": "Background image removed",
 };

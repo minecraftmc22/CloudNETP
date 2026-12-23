@@ -137,6 +137,7 @@ ACTIONS: dict[str, dict[str, str]] = {
     "admin_migration_complete": {"label": "完成旧版升级适配", "tone": "success", "group": "后台账号"},
     "admin_ai_chat": {"label": "后台看板娘对话", "tone": "info", "group": "看板娘"},
     "admin_ai_config": {"label": "修改后台看板娘 AI 配置", "tone": "info", "group": "看板娘"},
+    "admin_ai_accent_pick": {"label": "后台个人 AI 取色", "tone": "info", "group": "看板娘"},
     "admin_ai_tool": {"label": "后台看板娘调用工具", "tone": "info", "group": "看板娘"},
     "admin_ai_tool_denied": {"label": "后台看板娘越权调用被拒", "tone": "danger", "group": "看板娘"},
     # ---- 审核 ----

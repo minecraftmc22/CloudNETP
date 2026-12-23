@@ -8,6 +8,7 @@ import { H, setLang, t } from "../i18n.js";
 import { store } from "../store.js";
 import { avatarMarkup } from "../ui/avatar.js";
 import { openAdminProfileDialog } from "../ui/admin-profile-dialog.js";
+import { renderAdminAppearance } from "../ui/admin-appearance.js";
 import { absTime } from "../ui/ban.js";
 import { Dialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
@@ -782,6 +783,7 @@ export function renderAdmin(root, { tab } = {}) {
   const subEl = root.querySelector("[data-sub]");
   const nav = root.querySelector("[data-tabs]");
   const navBtns = [...nav.querySelectorAll("[data-tab]")];
+  let personalCleanup = null;
 
   /* 二级标签行吸顶时才铺玻璃底色（设置页 / 审核页共用）：
      面板本身是半透明的，未滚动时常驻实色底会变成一条突兀的深色带；
@@ -5503,6 +5505,8 @@ export function renderAdmin(root, { tab } = {}) {
   /* 个人设置：只改当前管理员的外观 + 看板娘（独立 admin_settings）      */
   /* ---------------------------------------------------------------- */
   async function showPersonal() {
+    personalCleanup?.();
+    personalCleanup = null;
     panel.innerHTML = loading();
     let settings = {};
     let aiCfg = null;
@@ -5521,181 +5525,81 @@ export function renderAdmin(root, { tab } = {}) {
     setSub(t("当前管理员专属的外观与看板娘偏好，不影响其他管理员"));
     const admin = currentAdmin();
     panel.innerHTML = H`
-      <section class="settings-card" data-card="personal-profile">
-        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-user"/></svg>${t("我的后台账号")}</div>
-        <div class="admin-facts">
-          <div><span>${t("管理员用户名")}</span><b>${escapeHtml(admin.username || "")}</b></div>
-          <div><span>${t("角色")}</span><b>${isSuperAdmin() ? t("超级管理员") : t("管理员")}</b></div>
-          <div><span>${t("说明")}</span><b>${t("个人设置仅限外观与看板娘，不包含站点设置")}</b></div>
-        </div>
-      </section>
-
-      <section class="settings-card" data-card="personal-appearance">
-        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-palette"/></svg>${t("外观设置")}</div>
-        <p class="admin-hint">${t("这些偏好只属于当前管理员账号，不会影响其他管理员或普通用户。")}</p>
-        <div class="admin-form-grid">
-          <label class="field">
-            <span class="field__label">${t("主题模式")}</span>
-            <span class="selectbox">
-              <select data-pf="themeMode">
-                <option value="0" ${Number(settings.themeMode) === 0 ? "selected" : ""}>${t("亮色")}</option>
-                <option value="1" ${Number(settings.themeMode) === 1 ? "selected" : ""}>${t("暗色")}</option>
-                <option value="2" ${Number(settings.themeMode ?? 2) === 2 ? "selected" : ""}>${t("跟随系统")}</option>
-              </select>
-              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field__label">${t("主题风格")}</span>
-            <span class="selectbox">
-              <select data-pf="themeStyle">
-                ${THEMES.map((th) => `<option value="${th.id}" ${th.id === (settings.themeStyle || "classic") ? "selected" : ""}>${t(th.name)}</option>`).join("")}
-              </select>
-              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field__label">${t("壁纸")}</span>
-            <span class="selectbox">
-              <select data-pf="wallpaper">
-                ${WALLPAPERS.map((w) => `<option value="${w.id}" ${w.id === (settings.wallpaper || "sakura") ? "selected" : ""}>${t(w.name)}</option>`).join("")}
-              </select>
-              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field__label">${t("界面字号")}</span>
-            <span class="selectbox">
-              <select data-pf="fontScale">
-                ${FONT_SCALES.map((f) => `<option value="${f.value}" ${Number(f.value) === Number(settings.fontScale || 100) ? "selected" : ""}>${t(f.label)}</option>`).join("")}
-              </select>
-              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field__label">${t("界面语言")}</span>
-            <span class="selectbox">
-              <select data-pf="language">
-                <option value="" ${!settings.language ? "selected" : ""}>${t("跟随浏览器")}</option>
-                <option value="zh-CN" ${settings.language === "zh-CN" ? "selected" : ""}>中文</option>
-                <option value="en-US" ${settings.language === "en-US" ? "selected" : ""}>English</option>
-              </select>
-              <svg class="icon icon--s"><use href="#i-chevron-down"/></svg>
-            </span>
-          </label>
-          <label class="field">
-            <span class="field__label">${t("主题色")}</span>
-            <span class="textbox">
-              <input type="color" data-pf="accentColor" value="${escapeHtml(settings.accentColor || "#c084fc")}">
-            </span>
-          </label>
-        </div>
-        <div class="swatch-row">
-          ${ACCENT_PRESETS.map(
-            (c) => H`<button class="swatch ${String(settings.accentColor || "").toLowerCase() === c.value.toLowerCase() ? "is-active" : ""}"
-                       type="button" data-pf-color="${c.value}" title="${t(c.name)}" style="background:${c.value}"></button>`
-          ).join("")}
-        </div>
-        <div class="admin-card__foot">
-          <button class="btn btn--accent" type="button" data-pf-save-appearance>${t("保存外观设置")}</button>
-        </div>
-      </section>
-
-      <section class="settings-card" data-card="personal-mascot">
-        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-chat"/></svg>${t("看板娘设置")}</div>
-        <div class="setting-row">
-          <div class="setting-row__main">
-            <div class="setting-row__label">${t("显示看板娘")}</div>
-            <div class="setting-row__desc">${t("只影响当前管理员的后台界面；看板娘工具权限仍按当前管理员的实际权限生效")}</div>
+      <div class="settings admin-personal-settings">
+        <section class="settings-card" data-card="personal-profile">
+          <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-user"/></svg>${t("我的后台账号")}</div>
+          <div class="settings-card__body">
+            <div class="admin-facts">
+              <div><span>${t("管理员用户名")}</span><b>${escapeHtml(admin.username || "")}</b></div>
+              <div><span>${t("角色")}</span><b>${isSuperAdmin() ? t("超级管理员") : t("管理员")}</b></div>
+              <div><span>${t("说明")}</span><b>${t("个人设置仅限外观与看板娘，不包含站点设置")}</b></div>
+            </div>
           </div>
-          <label class="switch">
-            <input type="checkbox" data-pf="showMascot" ${settings.mascot?.show !== false ? "checked" : ""}>
-            <span class="switch__track"><span class="switch__knob"></span></span>
-          </label>
-        </div>
-        ${
-          aiCfg
-            ? H`<div class="admin-form-grid">
-                <label class="field field--wide">
-                  <span class="field__label">${t("API 地址")}</span>
-                  <span class="textbox"><input data-ai-cfg="baseUrl" spellcheck="false"
-                    value="${escapeHtml(aiCfg.baseUrl || "")}" placeholder="https://api.openai.com/v1"></span>
-                </label>
-                <label class="field">
-                  <span class="field__label">${t("模型名称")}</span>
-                  <span class="textbox"><input data-ai-cfg="model" spellcheck="false"
-                    value="${escapeHtml(aiCfg.model || "")}" placeholder="gpt-4o-mini"></span>
-                </label>
-                <label class="field">
-                  <span class="field__label">${t("API 密钥")}</span>
-                  <span class="textbox"><input data-ai-cfg="key" type="password" autocomplete="off"
-                    placeholder="${aiCfg.hasKey ? t("已保存，留空不改") : t("sk-...")}"></span>
-                </label>
-              </div>
-              <div class="setting-row">
-                <div class="setting-row__main">
-                  <div class="setting-row__label">${t("工具调用")}</div>
-                  <div class="setting-row__desc">${t("允许看板娘在权限范围内操作后台功能；未授权功能会自动隐藏并拒绝调用")}</div>
-                </div>
-                <label class="switch">
-                  <input type="checkbox" data-ai-cfg="tools" ${aiCfg.tools !== false ? "checked" : ""}>
-                  <span class="switch__track"><span class="switch__knob"></span></span>
-                </label>
-              </div>
-              <div class="admin-card__foot">
-                <button class="btn" type="button" data-pf-save-ai>${t("保存看板娘 AI 配置")}</button>
-                <span class="admin-count" data-pf-ai-status></span>
-              </div>`
-            : H`<div class="admin-hint">${t("看板娘 AI 配置读取失败，刷新页面重试")}</div>`
-        }
-      </section>`;
+        </section>
 
-    panel.querySelectorAll("[data-pf-color]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const input = panel.querySelector('[data-pf="accentColor"]');
-        if (input) input.value = btn.dataset.pfColor;
-        panel.querySelectorAll("[data-pf-color]").forEach((b) => b.classList.toggle("is-active", b === btn));
-      });
-    });
+        <div data-admin-appearance></div>
 
-    panel.querySelector("[data-pf-save-appearance]")?.addEventListener("click", async (event) => {
-      const btn = event.currentTarget;
-      const pick = (key) => panel.querySelector(`[data-pf="${key}"]`);
-      const accent = String(pick("accentColor")?.value || "#c084fc").toLowerCase();
-      const language = String(pick("language")?.value || "");
-      const patch = {
-        themeMode: Number(pick("themeMode")?.value ?? 2),
-        accentColor: accent,
-        accentStyle: { mode: "solid", colors: [accent] },
-        themeStyle: String(pick("themeStyle")?.value || "classic"),
-        wallpaper: String(pick("wallpaper")?.value || "sakura"),
-        fontScale: Number(pick("fontScale")?.value || 100),
-        language: language || null,
-        wallpaperCustom: true,
-        accentCustom: true,
-        themeStyleCustom: true,
-        fontScaleCustom: true,
-      };
-      btn.disabled = true;
-      try {
-        const res = await api.patch("/api/admin/me/settings", patch);
-        const next = res.settings || {};
-        const ctx = store.get().admin || {};
-        if (ctx.admin) ctx.admin.settings = next;
-        const user = store.get().user;
-        if (user) {
-          user.settings = { ...user.settings, ...next, showMascot: next.mascot?.show !== false };
-          store.set({ user: { ...user }, admin: { ...ctx } });
-          applyAppearance(user.settings);
-          if (language) setLang(language, { persist: true });
-        }
-        Toast.success(t("个人外观设置已保存"));
-      } catch (err) {
-        Toast.error(err?.message || t("保存失败"));
-      } finally {
-        btn.disabled = false;
-      }
+        <section class="settings-card" data-card="personal-mascot">
+          <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-chat"/></svg>${t("看板娘设置")}</div>
+          <div class="settings-card__body">
+            <div class="setting-row">
+              <div class="setting-row__main">
+                <div class="setting-row__label">${t("显示看板娘")}</div>
+                <div class="setting-row__desc">${t("只影响当前管理员的后台界面；看板娘工具权限仍按当前管理员的实际权限生效")}</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" data-pf="showMascot" ${settings.mascot?.show !== false ? "checked" : ""}>
+                <span class="switch__track"><span class="switch__knob"></span></span>
+              </label>
+            </div>
+            ${
+              aiCfg
+                ? H`<div class="admin-form-grid">
+                    <label class="field field--wide">
+                      <span class="field__label">${t("API 地址")}</span>
+                      <span class="textbox"><input data-ai-cfg="baseUrl" spellcheck="false"
+                        value="${escapeHtml(aiCfg.baseUrl || "")}" placeholder="https://api.openai.com/v1"></span>
+                    </label>
+                    <label class="field">
+                      <span class="field__label">${t("模型名称")}</span>
+                      <span class="textbox"><input data-ai-cfg="model" spellcheck="false"
+                        value="${escapeHtml(aiCfg.model || "")}" placeholder="gpt-4o-mini"></span>
+                    </label>
+                    <label class="field">
+                      <span class="field__label">${t("API 密钥")}</span>
+                      <span class="textbox"><input data-ai-cfg="key" type="password" autocomplete="off"
+                        placeholder="${aiCfg.hasKey ? t("已保存，留空不改") : t("sk-...")}"></span>
+                    </label>
+                  </div>
+                  <div class="setting-row">
+                    <div class="setting-row__main">
+                      <div class="setting-row__label">${t("工具调用")}</div>
+                      <div class="setting-row__desc">${t("允许看板娘在权限范围内操作后台功能；未授权功能会自动隐藏并拒绝调用")}</div>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" data-ai-cfg="tools" ${aiCfg.tools !== false ? "checked" : ""}>
+                      <span class="switch__track"><span class="switch__knob"></span></span>
+                    </label>
+                  </div>
+                  <div class="admin-card__foot">
+                    <button class="btn" type="button" data-pf-save-ai>${t("保存看板娘 AI 配置")}</button>
+                    <span class="admin-count" data-pf-ai-status></span>
+                  </div>`
+                : H`<div class="admin-hint">${t("看板娘 AI 配置读取失败，刷新页面重试")}</div>`
+            }
+          </div>
+        </section>
+      </div>`;
+
+    const appearanceController = new AbortController();
+    const appearanceCleanup = renderAdminAppearance(panel.querySelector("[data-admin-appearance]"), {
+      settings,
+      signal: appearanceController.signal,
     });
+    personalCleanup = () => {
+      appearanceController.abort();
+      appearanceCleanup?.();
+    };
 
     panel.querySelector("[data-pf-save-ai]")?.addEventListener("click", async (event) => {
       const btn = event.currentTarget;
@@ -5954,6 +5858,10 @@ export function renderAdmin(root, { tab } = {}) {
   }
 
   function switchTab(name) {
+    if (name !== "personal") {
+      personalCleanup?.();
+      personalCleanup = null;
+    }
     state.tab = name;
     // 给面板留个页签标记：设置页的卡片要按阅读宽度收窄（见 admin.css 的 [data-tab="settings"]），
     // 只在系统设置这一页生效，用户/日志那些表格仍旧铺满

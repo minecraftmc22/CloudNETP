@@ -142,23 +142,77 @@ def main() -> int:
             check("超管导航包含管理员/个人设置", "管理员" in nav_text and "个人设置" in nav_text, nav_text[:80])
             check("超管导航包含超管专属页签", "邮箱服务" in nav_text and "第三方登录" in nav_text)
 
-            print("\n[2] 个人设置独立保存")
+            print("\n[2] 个人设置 · 外观（与普通用户外观一致）")
             page.click('.admin-nav__btn[data-tab="personal"]')
-            page.wait_for_timeout(700)
-            check("个人设置页渲染", page.locator('[data-card="personal-appearance"]').is_visible())
-            page.select_option('[data-pf="themeMode"]', "1")
-            page.select_option('[data-pf="fontScale"]', "140")
-            page.click("[data-pf-save-appearance]")
+            page.wait_for_timeout(800)
+            check("个人设置页渲染", page.locator('[data-card="admin-appearance"]').is_visible())
+            for label, sel in (
+                ("语言分段", "[data-lang-seg]"),
+                ("主题模式分段", "[data-theme-seg]"),
+                ("主题风格分段", "[data-style-seg]"),
+                ("字体大小分段", "[data-font-seg]"),
+                ("主题色编辑器", "[data-accent-editor]"),
+                ("从背景取色", '[data-act="pick-bg"]'),
+                ("AI 取色", '[data-act="pick-ai"]'),
+                ("壁纸选择", "[data-wallpapers]"),
+                ("自定义背景上传", "[data-bg-input]"),
+                ("模块不透明度", "[data-opacity-list]"),
+            ):
+                check(f"外观面板含{label}", page.locator(sel).count() >= 1)
+            page.click('[data-theme-seg] [data-mode="1"]')
+            page.click('[data-font-seg] [data-font-scale="140"]')
             page.wait_for_timeout(700)
             check("主题模式已即时应用", page.evaluate("document.documentElement.dataset.theme") == "dark")
+            fs = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()")
+            check("字号即时应用", fs == "1.4", fs)
+            page.click('[data-accent-mode-btn="gradient"]')
+            page.wait_for_timeout(250)
+            page.locator("[data-accent-preset]").first.click()
+            page.wait_for_timeout(600)
+            appearance = page.evaluate("JSON.parse(localStorage.getItem('cn:appearance') || '{}')")
+            check("渐变主题色生效", (appearance.get("accentStyle") or {}).get("mode") == "gradient",
+                  str(appearance.get("accentStyle")))
+            page.evaluate("""() => {
+                const input = document.querySelector('[data-opacity="card"]');
+                input.value = 55;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }""")
+            page.wait_for_timeout(500)
+            png = bytes.fromhex(
+                "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                "0000000d49444154789c6360f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"
+            )
+            page.locator("[data-bg-input]").set_input_files(
+                {"name": "bg-probe.png", "mimeType": "image/png", "buffer": png}
+            )
+            page.wait_for_timeout(1200)
+            check("自定义背景上传走管理员接口",
+                  any("/api/admin/me/background" in u for u in admin_reqs))
+            bg_style = page.locator("[data-bg-thumb]").evaluate("el => el.style.backgroundImage")
+            check("背景缩略图已更新", "/api/admin/me/background/" in bg_style, bg_style[:80])
             page.reload(wait_until="networkidle")
             page.wait_for_selector("#shell:not([hidden])", timeout=10000)
-            page.wait_for_timeout(700)
-            check("刷新后个人设置仍生效",
-                  page.evaluate("document.documentElement.dataset.theme") == "dark")
+            page.wait_for_timeout(800)
+            page.click('.admin-nav__btn[data-tab="personal"]')
+            page.wait_for_timeout(800)
+            check("刷新后个人外观仍生效",
+                  page.evaluate("document.documentElement.dataset.theme") == "dark"
+                  and page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()") == "1.4")
+            reloaded = page.evaluate("JSON.parse(localStorage.getItem('cn:appearance') || '{}')")
+            check("刷新后渐变主题色与不透明度仍在",
+                  (reloaded.get("accentStyle") or {}).get("mode") == "gradient"
+                  and reloaded.get("wallpaper") == "custom"
+                  and reloaded.get("surfaceOpacity", {}).get("card") == 55,
+                  str(reloaded.get("surfaceOpacity")))
             check("个人设置请求走 /api/admin/me/settings",
                   any("/api/admin/me/settings" in u for u in admin_reqs))
-
+            page.click('[data-act="bg-remove"]')
+            page.wait_for_selector('#dialog-host [data-act="ok"]')
+            page.click('#dialog-host [data-act="ok"]')
+            page.wait_for_timeout(700)
+            bg_after = page.locator("[data-bg-thumb]").evaluate("el => el.style.backgroundImage")
+            check("移除自定义背景成功", not bg_after, bg_after[:60])
             print("\n[3] 管理员页创建普通管理员并配置权限")
             page.click('.admin-nav__btn[data-tab="admins"]')
             page.wait_for_timeout(700)

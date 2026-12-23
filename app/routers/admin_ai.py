@@ -16,6 +16,7 @@ from ..db import get_db
 from ..deps import get_current_admin
 from ..models import AdminAccount
 from ..schemas import (
+    AiAccentIn,
     AiChatIn,
     AiConfigIn,
     AiHistoryIn,
@@ -207,6 +208,61 @@ def chat(payload: AiChatIn, request: Request, db: DbSession, admin: CurrentAdmin
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/accent")
+def pick_accent(
+    payload: AiAccentIn,
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+) -> dict:
+    """后台个人外观的 AI 取色：使用当前管理员自己的 AI 配置或系统默认接口。"""
+    check_origin(request)
+    if not admin_ai.ai_defaults.ai_enabled():
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "管理员已关闭 AI 功能")
+    cfg, source = admin_ai.effective_config(db, admin.id)
+    if source == "user":
+        try:
+            admin_ai.ai_service.ensure_safe_base(cfg["baseUrl"])
+        except admin_ai.ai_service.AiError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from None
+    if source == "none" or not (cfg["baseUrl"] and cfg["key"] and cfg["model"]):
+        raise HTTPException(status.HTTP_409_CONFLICT, "还没填写 AI 配置，暂不可用哦~")
+    if not payload.image.strip():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有背景图，取不了色")
+    try:
+        image = admin_ai.ai_service.normalize_accent_image(payload.image)
+    except admin_ai.ai_service.AiError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, exc.message) from None
+    _claim_slot(admin.id)
+    shell = SimpleNamespace(
+        id=admin.id,
+        username=admin.username,
+        display_name=admin.display_name or admin.username,
+        quota_bytes=0,
+        used_bytes=0,
+    )
+    try:
+        result = admin_ai.ai_service.suggest_accent(
+            shell,
+            cfg,
+            mode=payload.mode,
+            image=image,
+            candidates=payload.candidates,
+            lang=payload.lang,
+        )
+    except admin_ai.ai_service.AiError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, exc.message) from None
+    admin_auth.log_admin_action(
+        db,
+        "admin_ai_accent_pick",
+        admin.id,
+        {"mode": result["mode"], "colors": len(result["colors"]), "from": source},
+        request,
+    )
+    db.commit()
+    return result
 
 
 @router.get("/memories")

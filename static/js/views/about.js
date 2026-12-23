@@ -150,6 +150,15 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.7.2",
+    title: "后台个人设置外观面板与普通用户设置保持一致",
+    items: [
+      "后台个人设置「外观」改为完整复用普通用户「设置 → 外观」的界面与交互：界面语言、主题模式、主题风格、字体大小、主题色单色/渐变（2–5 色、预设色板、取色器、色值输入、从背景取色、AI 取色）、预设壁纸与自定义背景图上传/替换/移除、模块不透明度滑块与恢复默认；所有改动实时生效并只写入当前管理员的 /api/admin/me/settings 与 /api/admin/me/background",
+      "新增 /api/admin/me/ai/accent：后台外观使用当前管理员自己的 AI 配置或系统默认接口取色，并记录 admin_ai_accent_pick 审计；看板娘工具修改外观偏好后同步刷新个人设置中的外观控件",
+      "测试：admin_account_split_ui 扩展至 55 项，覆盖外观控件齐备性、主题/字号/渐变/不透明度/背景上传移除与刷新持久化；admin-appearance.js 加入 Service Worker 预缓存",
+    ],
+  },
+  {
     version: "0.7.1",
     title: "修复新版适配页宽屏布局与密码输入框挤压",
     items: [
