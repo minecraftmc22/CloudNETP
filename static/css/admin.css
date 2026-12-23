@@ -1547,9 +1547,12 @@
 .admin-access__card {
   width: min(460px, 100%);
 }
-.admin-access--wide .admin-access__card,
-.admin-access--wide {
+.admin-access--wide.auth-stage {
   width: min(880px, 100%);
+  grid-template-columns: minmax(0, 1fr);
+}
+.admin-access--wide .auth-card {
+  width: 100%;
 }
 .admin-access__links {
   margin-top: 12px;
@@ -1606,15 +1609,26 @@
   min-width: 0;
 }
 .admin-candidate__grid {
-  display: grid;
-  grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+  display: flex;
+  flex-direction: column;
   gap: 12px;
-  align-items: start;
+  align-items: stretch;
+}
+.admin-candidate__grid > .field {
+  width: 100%;
 }
 .admin-candidate__passwords {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
+}
+.admin-candidate__passwords .textbox {
+  width: 100%;
+}
+.admin-candidate__passwords input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 .admin-candidate__passwords[hidden] {
   display: none;
