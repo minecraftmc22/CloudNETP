@@ -26,6 +26,10 @@ function aiPath(suffix) {
 
 const GREETING = "嘀嘀——系统就绪！我是云奈，你的专属数据管家～ 管理员，今天有什么数据需要我帮你守护呀？";
 const SUGGESTIONS = ["我最近上传了什么？", "容量还剩多少？", "帮我看看文件夹乱不乱"];
+const ADMIN_GREETING = "嘀嘀——后台就绪！我是云奈，你的后台管理助手～ 管理员，今天需要我帮你处理什么？";
+const ADMIN_SUGGESTIONS = ["看看后台概览", "有哪些待审核申诉？", "查看最近的后台操作日志"];
+const greetingText = () => (isAdminChat() ? ADMIN_GREETING : GREETING);
+const suggestionsList = () => (isAdminChat() ? ADMIN_SUGGESTIONS : SUGGESTIONS);
 const HISTORY_LIMIT = 20;
 const MAX_IMAGES = 3;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -133,6 +137,7 @@ function ensurePanel() {
       <button class="btn btn--subtle btn--sm" type="button" data-mchat-settings>去设置</button>
     </div>
     <div class="mchat__history" data-mchat-history-panel hidden>
+      <div class="mchat__history-title">${t("任务列表")}</div>
       <div class="mchat__history-head">
         <div class="mchat__history-tabs" role="tablist">
           <button type="button" class="is-active" data-htab="chats">${t("历史对话")}</button>
@@ -634,9 +639,9 @@ function renderGreeting() {
   const wrap = document.createElement("div");
   wrap.className = "mchat__hello";
   wrap.innerHTML = H`
-    <p>${escapeHtml(t(GREETING))}</p>
+    <p>${escapeHtml(t(greetingText()))}</p>
     <div class="mchat__chips">
-      ${SUGGESTIONS.map((text) => {
+      ${suggestionsList().map((text) => {
         const label = t(text);
         return H`<button type="button" class="mchat__chip" data-say="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
       }).join("")}

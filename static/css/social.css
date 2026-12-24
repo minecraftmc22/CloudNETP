@@ -603,6 +603,17 @@
   background: color-mix(in srgb, var(--dialog-surface) 96%, transparent);
   backdrop-filter: blur(20px) saturate(1.2);
 }
+.mchat__history-title {
+  display: none;
+}
+.mchat.is-embedded.is-fullscreen .mchat__history-title {
+  display: block;
+  padding: 14px 14px 8px;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 700;
+  color: var(--text-1);
+  letter-spacing: 0.02em;
+}
 .mchat.is-embedded.is-fullscreen .mchat__feed {
   flex: 1;
   min-height: 0;
@@ -840,4 +851,96 @@
 /* 内联对话里的免责声明也要能点关闭：父级 pointer-events:none，子级要显式放开 */
 .mchat.is-embedded .mchat__disclaimer {
   pointer-events: auto;
+}
+
+/* 任意形态（浮层 / 内联）的全屏对话都采用 DeepSeek 式布局：
+   左侧「任务列表」历史会话，右侧居中欢迎语与底部输入框。 */
+.mchat.is-fullscreen {
+  display: flex;
+  flex-direction: column;
+  padding: 54px 0 0 264px;
+  background: var(--dialog-surface);
+  backdrop-filter: none;
+}
+.mchat.is-fullscreen .mchat__head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 54px;
+  display: flex;
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--dialog-surface) 94%, transparent);
+  backdrop-filter: blur(20px) saturate(1.3);
+}
+.mchat.is-fullscreen .mchat__history {
+  position: absolute;
+  top: 54px;
+  left: 0;
+  bottom: 0;
+  width: 264px;
+  height: auto;
+  flex: none;
+  display: flex;
+  border-right: 1px solid var(--stroke-hair);
+  background: color-mix(in srgb, var(--dialog-surface) 96%, transparent);
+  backdrop-filter: blur(20px) saturate(1.2);
+}
+.mchat.is-fullscreen .mchat__history-title {
+  display: block;
+  padding: 14px 14px 8px;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 700;
+  color: var(--text-1);
+  letter-spacing: 0.02em;
+}
+.mchat.is-fullscreen .mchat__feed {
+  flex: 1;
+  min-height: 0;
+  width: auto;
+  padding: 36px 22px 8px;
+  background-image: none;
+  pointer-events: auto;
+}
+.mchat.is-fullscreen .mchat__feed > :first-child {
+  margin-top: 0;
+}
+.mchat.is-fullscreen .mchat__hello {
+  margin: auto 0;
+  align-self: center;
+  width: 100%;
+  max-width: 560px;
+  text-align: center;
+}
+.mchat.is-fullscreen .mchat__hello .mchat__chips {
+  justify-content: center;
+}
+.mchat.is-fullscreen .mchat__banner {
+  order: 1;
+  margin: 0 auto 8px;
+  width: calc(100% - 40px);
+  max-width: 760px;
+}
+.mchat.is-fullscreen .mchat__compose {
+  order: 2;
+  margin: 0 auto 26px;
+  width: calc(100% - 40px);
+  max-width: 760px;
+}
+.mchat.is-fullscreen .mchat__disclaimer {
+  order: 3;
+  margin: 0 auto 10px;
+  width: calc(100% - 40px);
+  max-width: 760px;
+}
+@media (max-width: 720px) {
+  .mchat.is-fullscreen {
+    padding: 54px 0 0 0;
+  }
+  .mchat.is-fullscreen .mchat__history {
+    display: none;
+  }
+  .mchat.is-fullscreen .mchat__feed {
+    padding-top: 20px;
+  }
 }

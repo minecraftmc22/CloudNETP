@@ -1656,10 +1656,9 @@
   display: none !important;
 }
 
-/* 后台卡片铺满内容区（去掉 1000px 阅读宽度上限）；看板娘右侧留一个固定留白，
-   拖动 / 隐藏看板娘都不改变卡片宽度，按钮也不会被右下角看板娘挡住。 */
+/* 后台卡片铺满内容区：不再留看板娘右侧留白，拖动画板娘也不改变卡片宽度。 */
 :root[data-admin-mode="1"] .admin-layout {
-  padding-right: 236px;
+  padding-right: 0;
 }
 @media (max-width: 720px) {
   :root[data-admin-mode="1"] .admin-layout {

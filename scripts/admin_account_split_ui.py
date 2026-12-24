@@ -128,7 +128,8 @@ def main() -> int:
 
             print("\n[1] 全新安装创建站长")
             page.goto(base + "/#/admin", wait_until="networkidle")
-            page.wait_for_timeout(600)
+            page.wait_for_selector('#auth-root input[name="username"]', timeout=15000)
+            page.wait_for_timeout(300)
             check("显示独立站长创建页", "创建站长账号" in page.locator("#auth-root").inner_text())
             page.fill('#auth-root input[name="username"]', "boss")
             page.fill('#auth-root input[name="password"]', "BossPass123!")
@@ -266,6 +267,7 @@ def main() -> int:
             bg_after = page.locator("[data-bg-thumb]").evaluate("el => el.style.backgroundImage")
             check("移除自定义背景成功", not bg_after, bg_after[:60])
 
+            page.evaluate("() => { const m = document.getElementById('mascot'); if (m) m.style.pointerEvents = 'none'; }")
             print("\n[2b] 系统设置 · 人机验证方式")
             page.click('.admin-nav__btn[data-tab="settings"]')
             page.wait_for_timeout(900)
@@ -387,6 +389,7 @@ def main() -> int:
                 and page.locator('[data-admin-field="displayName"]').count() == 1,
             )
 
+            page.evaluate("() => { const m = document.getElementById('mascot'); if (m) m.style.pointerEvents = ''; }")
             print("\n[5] 看板娘后台模式")
             page.click('.admin-nav__btn[data-tab="personal"]')
             page.wait_for_timeout(700)
@@ -444,6 +447,12 @@ def main() -> int:
             page.click('[data-mascot-act="chat"]')
             page.wait_for_timeout(500)
             check("后台看板娘对话面板可打开", page.locator(".mchat.is-open").count() == 1)
+            chips = " ".join(page.locator("[data-mchat-feed] .mchat__chip").all_inner_texts())
+            check(
+                "后台云奈预选项是后台任务而非用户文件问题",
+                bool(chips) and "后台概览" in chips and "上传" not in chips and "容量" not in chips,
+                chips[:100],
+            )
             page.fill("[data-mchat-input]", "把后台换成暗色")
             page.click("[data-mchat-send]")
             page.wait_for_timeout(1000)
@@ -458,6 +467,18 @@ def main() -> int:
                   not any(u.endswith("/api/ai/chat") for u in admin_reqs))
             page.unroute("**/api/admin/me/ai/config")
             page.unroute("**/api/admin/me/ai/chat")
+            page.click("[data-mchat-fullscreen]")
+            page.wait_for_timeout(800)
+            history = page.locator(".mchat.is-fullscreen .mchat__history")
+            check(
+                "全屏左侧显示任务列表与历史对话列表",
+                history.is_visible()
+                and "任务列表" in (history.inner_text() or "")
+                and page.locator(".mchat.is-fullscreen [data-mchat-history-list]").count() == 1,
+                (history.inner_text() or "")[:80],
+            )
+            page.click("[data-mchat-fullscreen]")
+            page.wait_for_timeout(400)
             page.click('[data-mchat-close]')
             page.wait_for_timeout(200)
 
