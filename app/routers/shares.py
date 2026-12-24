@@ -81,6 +81,10 @@ def create_share(body: ShareIn, request: Request, db: DbSession, user: CurrentUs
     )
     db.commit()
     db.refresh(share)
+    from .. import task_service
+
+    task_service.record_event(db, user.id, "share_create", count=1)
+    db.commit()
     return {"share": ss.share_payload(db, share, nodes[0], {n.id: n for n in nodes})}
 
 
@@ -511,7 +515,7 @@ def save_share(
             total_add += int(node.size or 0)
     # MySQL 一致性读快照下先刷新并锁住 users 行，配额检查才看得到并发写入
     user = quota_service.lock_user_for_quota(db, user.id) or user
-    if int(user.used_bytes or 0) + total_add > int(user.quota_bytes or 0):
+    if int(user.used_bytes or 0) + total_add > quota_service.limit_bytes(user):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"网盘空间不足：还需 {format_bytes(total_add)}，请先清理或扩容",
@@ -541,6 +545,10 @@ def save_share(
         },
         request,
     )
+    db.commit()
+    from .. import task_service
+
+    task_service.record_event(db, user.id, "share_save", count=1)
     db.commit()
     first = clones[0]
     return {

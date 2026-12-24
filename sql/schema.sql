@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_super      TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '超级管理员：只有超管能调整成员角色',
   quota_bytes   BIGINT       NOT NULL DEFAULT 10737418240 COMMENT '默认 10 GiB',
   used_bytes    BIGINT       NOT NULL DEFAULT 0 COMMENT '冗余累加，配额判断 O(1)',
+  bonus_quota_bytes BIGINT   NOT NULL DEFAULT 0 COMMENT '任务奖励等额外空间，有效配额 = quota_bytes + bonus_quota_bytes',
   banned        TINYINT(1)   NOT NULL DEFAULT 0,
   ban_reason    VARCHAR(200) NULL COMMENT '封禁原因，展示给用户',
   banned_at     DATETIME     NULL COMMENT '本次封禁开始时间',
@@ -753,4 +754,85 @@ CREATE TABLE IF NOT EXISTS admin_notices (
   KEY idx_admin_notice (admin_id, id),
   CONSTRAINT fk_admin_notice_account FOREIGN KEY (admin_id)
     REFERENCES admin_accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS quota_requests (
+  id             BIGINT       NOT NULL AUTO_INCREMENT,
+  user_id        BIGINT       NOT NULL,
+  requested_bytes BIGINT      NOT NULL DEFAULT 0,
+  reason         VARCHAR(500) NOT NULL,
+  status         VARCHAR(16)  NOT NULL DEFAULT 'pending',
+  approved_bytes BIGINT       NULL,
+  reply          VARCHAR(500) NULL,
+  handled_by     BIGINT       NULL,
+  handled_at     DATETIME     NULL,
+  created_at     DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_quota_req_user (user_id, created_at),
+  KEY idx_quota_req_status (status, created_at),
+  CONSTRAINT fk_quota_request_user FOREIGN KEY (user_id)
+    REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS quota_grants (
+  id          BIGINT      NOT NULL AUTO_INCREMENT,
+  user_id     BIGINT      NOT NULL,
+  bytes       BIGINT      NOT NULL DEFAULT 0,
+  expires_at  DATETIME    NULL COMMENT 'NULL = 永久；到期后自动回收',
+  status      VARCHAR(12) NOT NULL DEFAULT 'active',
+  source_type VARCHAR(16) NOT NULL DEFAULT 'task',
+  source_id   BIGINT      NULL,
+  created_at  DATETIME    NOT NULL,
+  expired_at  DATETIME    NULL,
+  PRIMARY KEY (id),
+  KEY idx_quota_grant_user (user_id),
+  KEY idx_quota_grant_status (status, expires_at),
+  CONSTRAINT fk_quota_grant_user FOREIGN KEY (user_id)
+    REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id                 BIGINT       NOT NULL AUTO_INCREMENT,
+  title              VARCHAR(120) NOT NULL,
+  description        TEXT         NOT NULL,
+  task_type          VARCHAR(24)  NOT NULL DEFAULT 'simple',
+  condition_json     JSON         NOT NULL,
+  reward_bytes       BIGINT       NOT NULL DEFAULT 0,
+  reward_expire_days INT          NOT NULL DEFAULT 0,
+  repeat_type        VARCHAR(12)  NOT NULL DEFAULT 'once',
+  starts_at          DATETIME     NULL,
+  ends_at            DATETIME     NULL,
+  enabled            TINYINT(1)   NOT NULL DEFAULT 1,
+  sort_order         INT          NOT NULL DEFAULT 0,
+  created_by         BIGINT       NULL,
+  created_at         DATETIME     NOT NULL,
+  updated_at         DATETIME     NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_task_enabled (enabled, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS task_completions (
+  id                 BIGINT       NOT NULL AUTO_INCREMENT,
+  task_id            BIGINT       NOT NULL,
+  user_id            BIGINT       NOT NULL,
+  period_key         VARCHAR(16)  NOT NULL DEFAULT '',
+  status             VARCHAR(12)  NOT NULL DEFAULT 'in_progress',
+  progress           BIGINT       NOT NULL DEFAULT 0,
+  proof_text         TEXT         NULL,
+  reply              VARCHAR(500) NULL,
+  reward_bytes       BIGINT       NULL,
+  reward_expire_days INT          NULL,
+  grant_id           BIGINT       NULL,
+  reviewed_by        BIGINT       NULL,
+  reviewed_at        DATETIME     NULL,
+  created_at         DATETIME     NOT NULL,
+  completed_at       DATETIME     NULL,
+  PRIMARY KEY (id),
+  KEY idx_task_comp_cycle (task_id, user_id, period_key),
+  KEY idx_task_comp_user (user_id, created_at),
+  KEY idx_task_comp_status (status, created_at),
+  CONSTRAINT fk_task_comp_task FOREIGN KEY (task_id)
+    REFERENCES tasks (id) ON DELETE CASCADE,
+  CONSTRAINT fk_task_comp_user FOREIGN KEY (user_id)
+    REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

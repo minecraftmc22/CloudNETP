@@ -114,7 +114,7 @@ def reserve(
             )
             or 0
         )
-        free = int(row.quota_bytes or 0) - int(row.used_bytes or 0) - pending - reserved
+        free = quota_service.limit_bytes(row) - int(row.used_bytes or 0) - pending - reserved
         if size <= 0:
             amount = 0
         elif allow_partial:

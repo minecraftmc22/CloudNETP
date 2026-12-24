@@ -23,6 +23,10 @@ const KIND = {
   friend_accept: { icon: "i-users", label: "好友" },
   quick: { icon: "i-bolt", label: "快传" },
   chat: { icon: "i-chat", label: "聊天" },
+  quota: { icon: "i-database", label: "存储扩容" },
+  task: { icon: "i-star", label: "任务奖励" },
+  quota_request: { icon: "i-database", label: "扩容申请" },
+  task_submission: { icon: "i-star", label: "任务提交" },
   system: { icon: "i-bell", label: "系统" },
 };
 
@@ -30,6 +34,8 @@ const PENDING = [
   { key: "reports", icon: "i-alert", label: "待审核举报", link: "#/admin/reports" },
   { key: "appeals", icon: "i-shield", label: "待审核申诉", link: "#/admin/appeals" },
   { key: "feedback", icon: "i-mail", label: "待处理反馈", link: "#/admin/feedback" },
+  { key: "quotaRequests", icon: "i-database", label: "待审核扩容", link: "#/admin/quota" },
+  { key: "taskSubmissions", icon: "i-star", label: "待审核任务", link: "#/admin/tasks" },
   { key: "chatReports", icon: "i-chat", label: "聊天举报", link: "#/admin/chat" },
   { key: "friendRequests", icon: "i-user-plus", label: "好友申请", link: "#/friends/incoming" },
 ];

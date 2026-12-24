@@ -173,14 +173,61 @@ def main() -> int:
     snapshot_db(db_copy)
 
     con = sqlite3.connect(str(db_copy))
-    row = con.execute("select id, username from users where role = 1 order by id limit 1").fetchone()
+    # 0.7.0 起普通用户不再有后台角色；本脚本只测用户看板娘，取任一用户即可
+    row = con.execute("select id, username from users order by id limit 1").fetchone()
     if not row:
-        raise SystemExit("副本库里没有管理员")
+        raise SystemExit("副本库里没有用户")
     admin_id, admin_name = row
     con.execute("update users set password_hash=? where id=?", (hash_password(PASSWORD), admin_id))
     con.execute("update user_settings set ai_config=NULL where user_id=?", (admin_id,))
+    # 造两个待删除文件，供确认气泡点删除 / 取消使用
+    con.execute(
+        "insert into nodes (user_id, parent_id, type, name, blob_sha256, size, mime, created_at, updated_at,"
+        " deleted_at, restore_parent_id, quick_owned, pending_send_id)"
+        " values (?, NULL, 'file', ?, NULL, ?, 'text/plain', datetime('now'), datetime('now'), NULL, NULL, 0, NULL)",
+        (admin_id, f"确认删除样本A-{int(time.time())}.txt", 2048),
+    )
+    node_a = con.execute("select last_insert_rowid()").fetchone()[0]
+    con.execute(
+        "insert into nodes (user_id, parent_id, type, name, blob_sha256, size, mime, created_at, updated_at,"
+        " deleted_at, restore_parent_id, quick_owned, pending_send_id)"
+        " values (?, NULL, 'file', ?, NULL, ?, 'text/plain', datetime('now'), datetime('now'), NULL, NULL, 0, NULL)",
+        (admin_id, f"确认删除样本B-{int(time.time())}.txt", 4096),
+    )
+    node_b = con.execute("select last_insert_rowid()").fetchone()[0]
+    name_a = con.execute("select name from nodes where id=?", (node_a,)).fetchone()[0]
+    name_b = con.execute("select name from nodes where id=?", (node_b,)).fetchone()[0]
     con.commit()
     con.close()
+
+    delete_chat = sse(
+        ("meta", {"model": "fake-model"}),
+        (
+            "tool",
+            {
+                "id": "t1",
+                "name": "delete_item",
+                "label": "删除",
+                "status": "done",
+                "result": "已生成移入回收站确认气泡，请等用户在气泡里点击删除。",
+                "images": 0,
+                "settings": None,
+                "write": True,
+                "cards": [
+                    {
+                        "kind": "delete_confirm",
+                        "permanent": False,
+                        "items": [
+                            {"nodeId": node_a, "name": name_a, "type": "file", "size": 2048, "updatedAt": "2026-12-24T00:00:00Z"},
+                            {"nodeId": node_b, "name": name_b, "type": "file", "size": 4096, "updatedAt": "2026-12-24T00:00:00Z"},
+                        ],
+                    }
+                ],
+            },
+        ),
+        ("delta", {"text": "请确认要删除的文件，点击下方气泡里的删除或取消。"}),
+        ("done", {}),
+    )
 
     port = free_port()
     base = f"http://127.0.0.1:{port}"
@@ -257,8 +304,8 @@ def main() -> int:
             print("\n[B] 快传那一行带上「发给用户」")
             quick = page.locator("label.ai-line", has=page.locator('[data-ai-flag="quickTransfer"]'))
             qtext = quick.inner_text()
-            check("标题提到发给用户", "发给用户" in qtext, qtext[:30])
-            check("说明提到对方同意", "同意" in qtext, "")
+            check("说明提到发给站内用户", "发给站内用户" in qtext, qtext[:60])
+            check("说明提到会先确认文件与收件人", "发给谁" in qtext, "")
 
             print("\n[C] 点开删除权限就落库")
             label.locator(".switch").click()
@@ -287,7 +334,7 @@ def main() -> int:
             page.route(
                 "**/api/ai/chat",
                 lambda route: route.fulfill(
-                    status=200, headers={"content-type": "text/event-stream"}, body=DELETE_CHAT
+                    status=200, headers={"content-type": "text/event-stream"}, body=delete_chat
                 ),
             )
             page.wait_for_selector('[data-mascot-act="chat"]', timeout=20000)
@@ -304,7 +351,45 @@ def main() -> int:
             )
             check("工具条目显示「删除」", "删除" in tool_label, tool_label)
             bubble = page.locator(".mchat__msg.is-bot .mchat__bubble").last.inner_text()
-            check("回答提到回收站", "回收站" in bubble, bubble[:40])
+            check("回答提示等待确认", "确认" in bubble, bubble[:40])
+            confirm_card = page.locator(".mchat__card--confirm")
+            check(
+                "删除确认气泡列出文件名/大小/时间与按钮",
+                confirm_card.count() == 1
+                and name_a in confirm_card.inner_text()
+                and name_b in confirm_card.inner_text()
+                and confirm_card.locator("[data-confirm-delete]").count() == 1
+                and confirm_card.locator("[data-confirm-cancel]").count() == 1,
+                confirm_card.inner_text()[:120] if confirm_card.count() else "none",
+            )
+            # 取消一个：A 不删
+            confirm_card.locator('[data-confirm-cancel]').click()
+            page.wait_for_timeout(400)
+            confirm_card = page.locator(".mchat__card--confirm")
+            check(
+                "点取消后气泡变成已取消删除",
+                confirm_card.locator(".mchat__confirm-state").count() == 1,
+                confirm_card.inner_text()[:80],
+            )
+            con = sqlite3.connect(str(db_copy))
+            row_a = con.execute("select deleted_at from nodes where id=?", (node_a,)).fetchone()
+            con.close()
+            check("取消后文件 A 未被删除", row_a is not None and row_a[0] is None, str(row_a))
+            # 再弹一个确认气泡并点删除：B 进回收站
+            page.locator('[data-mchat-input]').fill("确认删除样本B")
+            page.press('[data-mchat-input]', "Enter")
+            page.wait_for_selector("[data-confirm-delete]", timeout=20000)
+            page.locator("[data-confirm-delete]").click()
+            page.wait_for_selector(".mchat__card--confirm.is-done", timeout=20000)
+            con = sqlite3.connect(str(db_copy))
+            row_b = con.execute("select deleted_at from nodes where id=?", (node_b,)).fetchone()
+            con.close()
+            check("点删除后文件 B 移入回收站", row_b is not None and row_b[0] is not None, str(row_b))
+            check(
+                "气泡显示删除结果",
+                "回收站" in page.locator(".mchat__card--confirm.is-done").inner_text(),
+                page.locator(".mchat__card--confirm.is-done").inner_text()[:80],
+            )
             page.screenshot(path=str(OUT / "ai_delete_tool.png"), full_page=False)
 
             print("\n[E] 390px：危险项那一行别撑破卡片")

@@ -6,11 +6,11 @@ import json
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import AdminAccount, AuditLog, User, UserSetting, utcnow
-from . import admin_entry
+from .models import AdminAccount, AuditLog, QuotaGrant, User, UserSetting, utcnow
+from . import admin_entry, quota_service
 from .config import settings
 from .security import client_ip
 from .settings_store import get_flag, get_value
@@ -133,7 +133,22 @@ def user_payload(db: Session, user: User) -> dict[str, Any]:
             seo.explicit_base(db) if (settings.admin_split and is_admin) else None
         ),
         "drivePort": settings.PORT if (settings.admin_split and is_admin) else None,
-        "quotaBytes": user.quota_bytes,
+        "quotaBytes": quota_service.limit_bytes(user),
+        "baseQuotaBytes": int(user.quota_bytes),
+        "bonusQuotaBytes": int(getattr(user, "bonus_quota_bytes", 0) or 0),
+        "bonusExpiresAt": (
+            iso(
+                db.scalar(
+                    select(func.min(QuotaGrant.expires_at)).where(
+                        QuotaGrant.user_id == user.id,
+                        QuotaGrant.status == "active",
+                        QuotaGrant.expires_at.is_not(None),
+                    )
+                )
+            )
+            if int(getattr(user, "bonus_quota_bytes", 0) or 0) > 0
+            else None
+        ),
         "usedBytes": user.used_bytes,
         "banned": bool(user.banned),
         "davReady": bool(user.dav_ha1),

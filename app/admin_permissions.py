@@ -26,6 +26,9 @@ _DEFS: list[tuple[str, str, str, bool, bool]] = [
     ("audit.reports", "audit", "处理分享举报", True, False),
     ("audit.chat_reports", "audit", "处理聊天举报", True, False),
     ("audit.appeals", "audit", "处理封禁申诉", True, False),
+    ("audit.quota_requests", "audit", "处理存储扩容申请", True, False),
+    ("tasks.view", "tasks", "查看任务中心", True, False),
+    ("tasks.manage", "tasks", "管理任务与审核提交", True, False),
     ("feedback.view", "feedback", "查看意见反馈", True, False),
     ("feedback.manage", "feedback", "处理/删除意见反馈", True, False),
     ("logs.view", "logs", "查看审计日志", True, False),
@@ -202,6 +205,12 @@ def permission_for(method: str, path: str) -> str | None:
         return "audit.reports"
     if sub == "/appeals" or sub.startswith("/appeals/"):
         return "audit.appeals"
+    if sub == "/quota-requests" or sub.startswith("/quota-requests/"):
+        return "audit.quota_requests"
+    if sub == "/tasks" or sub.startswith("/tasks/"):
+        return "tasks.view" if m == "GET" else "tasks.manage"
+    if sub == "/task-submissions" or sub.startswith("/task-submissions/"):
+        return "tasks.view" if m == "GET" else "tasks.manage"
     if sub == "/feedback" or sub.startswith("/feedback/"):
         return "feedback.view" if m == "GET" else "feedback.manage"
     if sub == "/jobs" or sub.startswith("/jobs/"):

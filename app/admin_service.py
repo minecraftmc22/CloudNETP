@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from . import audit, db_failover, node_service as ns, storage
+from . import audit, db_failover, node_service as ns, quota_service, storage
 from .config import settings
 from .fuzzy import matches as fuzzy_matches
 from .fuzzy import split_tokens as fuzzy_tokens
@@ -94,7 +94,7 @@ def overview(db: Session) -> dict:
             func.coalesce(func.sum(case((User.last_login_at >= today, 1), else_=0)), 0),
             func.coalesce(func.sum(case((User.created_at >= week_ago, 1), else_=0)), 0),
             func.coalesce(func.sum(User.used_bytes), 0),
-            func.coalesce(func.max(User.quota_bytes), 0),
+            func.coalesce(func.max(User.quota_bytes + User.bonus_quota_bytes), 0),
         )
     ).one()
     admin_total = int(
@@ -138,7 +138,12 @@ def overview(db: Session) -> dict:
     ).one()
 
     top = db.execute(
-        select(User.id, User.username, User.used_bytes, User.quota_bytes)
+        select(
+            User.id,
+            User.username,
+            User.used_bytes,
+            User.quota_bytes + User.bonus_quota_bytes,
+        )
         .order_by(User.used_bytes.desc())
         .limit(5)
     ).all()
@@ -325,7 +330,9 @@ def list_users(
                 "avatarUrl": f"/api/avatar/{user.avatar}" if user.avatar else None,
                 "role": 0,
                 "isSuper": False,
-                "quotaBytes": int(user.quota_bytes),
+                "quotaBytes": quota_service.limit_bytes(user),
+                "baseQuotaBytes": int(user.quota_bytes),
+                "bonusQuotaBytes": int(getattr(user, "bonus_quota_bytes", 0) or 0),
                 "usedBytes": int(user.used_bytes),
                 "liveBytes": stat.get("liveBytes", 0),
                 "fileCount": stat.get("fileCount", 0),
@@ -384,7 +391,9 @@ def user_row(db: Session, user: User) -> dict:
         "avatarUrl": f"/api/avatar/{user.avatar}" if user.avatar else None,
         "role": 0,
         "isSuper": False,
-        "quotaBytes": int(user.quota_bytes),
+        "quotaBytes": quota_service.limit_bytes(user),
+        "baseQuotaBytes": int(user.quota_bytes),
+        "bonusQuotaBytes": int(getattr(user, "bonus_quota_bytes", 0) or 0),
         "usedBytes": int(user.used_bytes),
         "liveBytes": int(user.used_bytes),
         "fileCount": files,
@@ -457,6 +466,10 @@ def settings_payload(db: Session) -> dict:
         "chatGroupMaxMembers": num("chat_group_max_members") or 200,
         # 每个群的群文件配额（GB）
         "groupFileQuotaGb": num("group_file_quota_gb") or 10,
+        # 用户扩容申请：开关 / 单次最大 GB / 每日次数
+        "quotaRequestEnabled": flag("quota_request_enabled"),
+        "quotaRequestMaxGb": num("quota_request_max_gb") or 100,
+        "quotaRequestPerDay": num("quota_request_per_day") or 3,
         # 封禁申诉：24 小时内最多提交几条
         "appealPerDay": num("appeal_per_day") or 3,
         # 申诉附件：三类开关与单文件大小上限（MB）

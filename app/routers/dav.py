@@ -545,6 +545,10 @@ async def _put(request: Request, db: Session, user: User, segments: list[str]) -
         log_action(db, "dav_upload", user.id, {"name": name, "size": size}, request)
         db.commit()
         committed = True
+        from .. import task_service
+
+        task_service.record_event(db, user.id, "upload", count=1, bytes=int(size or 0))
+        db.commit()
 
         code = status.HTTP_201_CREATED if existing is None else status.HTTP_204_NO_CONTENT
         stamp = utcnow()
@@ -700,7 +704,7 @@ async def _copy(request: Request, db: Session, user: User, segments: list[str]) 
         )
     else:
         add = int(source.size or 0)
-    if int(user.used_bytes or 0) + add > int(user.quota_bytes or 0):
+    if int(user.used_bytes or 0) + add > quota_service.limit_bytes(user):
         raise HTTPException(status.HTTP_507_INSUFFICIENT_STORAGE, "存储空间不足，请清理或联系管理员扩容")
     dest_parent_id, target = _prepare_destination(request, db, user, source, segments, dest)
     # CaseDir -> casedir 在大小写不敏感解析里是同一个节点；不能拿它当空目标再复制一份

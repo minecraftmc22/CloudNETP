@@ -246,7 +246,7 @@ def copy_node(node_id: int, request: Request, db: DbSession, user: CurrentUser) 
         )
     else:
         total_add = int(node.size or 0)
-    if int(user.used_bytes or 0) + total_add > int(user.quota_bytes or 0):
+    if int(user.used_bytes or 0) + total_add > quota_service.limit_bytes(user):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"网盘空间不足：还需 {_fmt_bytes(total_add)}，请先清理或扩容",
@@ -775,6 +775,10 @@ async def upload(
         )
         db.commit()
         committed = True
+        from .. import task_service
+
+        task_service.record_event(db, user.id, "upload", count=1, bytes=int(written or 0))
+        db.commit()
         db.refresh(node)
         # 返回体在 finally 之前求值；预留只覆盖「正在写入」的窗口
         return {"node": ns.node_payload(node, is_admin=user.role == 1), "deduplicated": dedup}

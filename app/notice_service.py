@@ -21,13 +21,16 @@ from .models import (
     Feedback,
     Friendship,
     Notice,
+    QuotaRequest,
     ShareReport,
+    Task,
+    TaskCompletion,
     User,
     utcnow,
 )
 from .user_service import iso
 
-ADMIN_KINDS = ("report", "appeal", "feedback")
+ADMIN_KINDS = ("report", "appeal", "feedback", "quota_request", "task_submission")
 LIST_LIMIT = 60
 SCOPES = ("user", "admin")
 
@@ -220,4 +223,19 @@ def pending_for_admin(db: Session, admin: AdminAccount) -> dict[str, int]:
         data["appeals"] = count(BanAppeal, BanAppeal.status == "pending")
     if allowed("feedback.view"):
         data["feedback"] = count(Feedback, Feedback.status == 0)
+    if allowed("audit.quota_requests"):
+        data["quotaRequests"] = count(QuotaRequest, QuotaRequest.status == "pending")
+    if allowed("tasks.view") or allowed("tasks.manage"):
+        data["taskSubmissions"] = int(
+            db.scalar(
+                select(func.count())
+                .select_from(TaskCompletion)
+                .join(Task, Task.id == TaskCompletion.task_id)
+                .where(
+                    Task.task_type == "manual",
+                    TaskCompletion.status == "pending",
+                )
+            )
+            or 0
+        )
     return data

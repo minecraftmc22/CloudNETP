@@ -1723,7 +1723,7 @@ def save_files(db: Session, me: User, message_id: int) -> dict[str, Any]:
             )
         else:
             add_plan += int(node.size or 0)
-    if int(me.used_bytes or 0) + add_plan > int(me.quota_bytes or 0):
+    if int(me.used_bytes or 0) + add_plan > quota_service.limit_bytes(me):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "空间不足，先清理一下再保存")
 
     folder = _inbox_folder(db, me)

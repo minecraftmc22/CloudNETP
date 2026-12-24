@@ -335,6 +335,8 @@ def meta(db: Session = Depends(get_db)) -> dict:
         "contactQq": settings_store.get_value(db, "contact_qq"),
         # 管理员开启后，前端登录时自动查一次新版本（只提示）
         "autoUpdateCheck": settings_store.get_flag(db, "auto_update_check"),
+        # 用户自助申请扩容入口是否开放
+        "quotaRequestEnabled": settings_store.get_flag(db, "quota_request_enabled"),
         "preview": {
             "chromecast": settings.PREVIEW_CHROMECAST,
             "vastTag": settings.PREVIEW_VAST_TAG,
@@ -1466,6 +1468,11 @@ def activate_dav(
 
 @router.get("/me")
 def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    from .. import quota_service
+
+    # 先把到期的限时奖励空间回收掉，页面/侧栏配额才是最新的
+    quota_service.expire_due_grants(db, user.id)
+    db.commit()
     return {"user": user_payload(db, user)}
 
 

@@ -5050,6 +5050,58 @@ a.appeal-file:hover {
 .mchat__card-actions button.mchat__card-act span {
   line-height: 1;
 }
+/* 看板娘删除确认气泡：左侧文件/文件夹信息，右侧「删除 / 取消」 */
+.mchat__card--confirm {
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  flex-wrap: wrap;
+}
+.mchat__confirm-list {
+  flex: 1 1 150px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.mchat__confirm-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.mchat__confirm-main {
+  flex: 1;
+  min-width: 0;
+}
+.mchat__confirm-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.mchat__confirm-actions .btn {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: calc(11.5px * var(--font-scale));
+}
+.mchat__confirm-state,
+.mchat__confirm-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+}
+.mchat__confirm-done {
+  width: 100%;
+  color: var(--success);
+  line-height: 1.5;
+}
+.mchat__card--confirm.is-done {
+  align-items: flex-start;
+}
 .tile.is-focus,
 .frow.is-focus {
   outline: 2px solid var(--accent-user);
@@ -5065,4 +5117,238 @@ a.appeal-file:hover {
   50% {
     box-shadow: 0 0 0 9px transparent;
   }
+}
+
+/* ------------------------------------------------------------
+   任务中心 / 存储扩容
+   ------------------------------------------------------------ */
+.nav__storage-links {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: calc(11px * var(--font-scale));
+}
+.nav__storage-link {
+  color: var(--accent-user);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.nav__storage-link:hover {
+  text-decoration: underline;
+}
+.tasks-page,
+.quota-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 920px;
+  margin: 0 auto;
+  padding-bottom: 24px;
+}
+.task-summary {
+  padding: 0 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-summary__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: calc(12.5px * var(--font-scale));
+  color: var(--text-2);
+}
+.task-summary__sub {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+}
+.task-list {
+  padding: 0 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.task-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--stroke-hair);
+  background: var(--fill-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-card__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.task-card__title {
+  font-size: calc(13.5px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text-1);
+  min-width: 0;
+  word-break: break-word;
+}
+.task-card__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: calc(11px * var(--font-scale));
+}
+.task-reward {
+  color: var(--accent-user);
+  font-weight: 600;
+}
+.task-chip {
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text-1) 7%, transparent);
+  color: var(--text-3);
+}
+.task-card__desc {
+  margin: 0;
+  font-size: calc(12.5px * var(--font-scale));
+  line-height: 1.75;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.task-status {
+  flex-shrink: 0;
+  font-size: calc(11px * var(--font-scale));
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+}
+.task-status.is-available,
+.task-status.is-in_progress,
+.task-status.is-pending {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+.task-status.is-completed,
+.task-status.is-approved {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+}
+.task-status.is-rejected {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.task-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.task-progress__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.task-progress__text {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+}
+.task-profile__hint {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+  margin-bottom: 4px;
+}
+.task-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.task-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+}
+.task-check .icon {
+  color: var(--text-3);
+  opacity: 0.6;
+}
+.task-check.is-done {
+  color: var(--success);
+}
+.task-check.is-done .icon {
+  color: var(--success);
+  opacity: 1;
+}
+.task-reply {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--text-1) 5%, transparent);
+  word-break: break-word;
+}
+.task-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.task-done-note {
+  font-size: calc(11.5px * var(--font-scale));
+  color: var(--text-3);
+}
+.task-submit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-proof {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+}
+.task-recent {
+  padding: 0 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.task-recent__item {
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--stroke-hair);
+  background: var(--fill-subtle);
+}
+.task-recent__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.task-recent__title {
+  font-size: calc(12.5px * var(--font-scale));
+  font-weight: 600;
+  color: var(--text-1);
+}
+.task-recent__meta {
+  margin-top: 4px;
+  font-size: calc(11px * var(--font-scale));
+  color: var(--text-3);
+  word-break: break-word;
+}
+.quota-form {
+  padding: 0 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.quota-page .settings-card__note:empty {
+  display: none;
+}
+.quota-page .settings-card__note {
+  padding: 0 18px 10px;
 }

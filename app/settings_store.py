@@ -69,6 +69,10 @@ DEFAULTS: dict[str, str] = {
     "sticker_gif_max_mb": "6",
     # 每个群的群文件配额（GB）：不占个人配额，只算进群的这一份
     "group_file_quota_gb": "10",
+    # 用户申请扩容：开关 / 单次最多申请多少 GB / 24 小时最多提交几次
+    "quota_request_enabled": "1",
+    "quota_request_max_gb": "100",
+    "quota_request_per_day": "3",
     # 封禁申诉：同一账号 24 小时内最多提交几条，防止刷后台
     "appeal_per_day": "3",
     # 申诉附件：三类各一个开关 + 单文件大小上限（MB）。

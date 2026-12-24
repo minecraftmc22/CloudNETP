@@ -292,7 +292,7 @@ def apply_update(
     trigger: str = "manual",
     root: Path | None = None,
 ) -> dict:
-    """git fetch + merge --ff-only origin/main；不 clean 不动手。"""
+    """git fetch + merge --ff-only origin/main；工作区有未提交改动时强制丢弃后更新。"""
     base = Path(root or BASE_DIR)
     if not (base / ".git").exists():
         return {"ok": False, "updated": False, "error": "当前目录不是 git 仓库，无法自动更新"}
@@ -307,17 +307,6 @@ def apply_update(
                     "error": f"当前分支是 {branch or '未知'}，只支持在 main 分支自动更新",
                 }
 
-            dirty = _git(base, ["status", "--porcelain", "--untracked-files=no"], timeout=20).stdout.strip()
-            if dirty:
-                files = [line.strip() for line in dirty.splitlines()[:8]]
-                return {
-                    "ok": False,
-                    "updated": False,
-                    "code": "dirty",
-                    "error": "工作区有未提交改动，请先提交或还原后再更新",
-                    "files": files,
-                }
-
             fetch = _git(base, ["fetch", "--quiet", "origin", "main"], timeout=180)
             if fetch.returncode != 0:
                 return {"ok": False, "updated": False, "error": f"拉取失败：{_git_error(fetch)}"}
@@ -326,7 +315,37 @@ def apply_update(
             remote = _git(base, ["rev-parse", "origin/main"], timeout=20).stdout.strip()
             if not remote:
                 return {"ok": False, "updated": False, "error": "读不到 origin/main，请检查远端配置"}
+
+            # 工作区有未提交改动时不再拦更新：先丢弃本地改动，再继续快进/对齐远端。
+            dirty = _git(base, ["status", "--porcelain", "--untracked-files=no"], timeout=20).stdout.strip()
+            forced = False
+            forced_files: list[str] = []
+            forced_reasons: list[str] = []
+            if dirty:
+                forced_files = [line.strip() for line in dirty.splitlines()[:8]]
+                forced = True
+                forced_reasons.append("dirty")
+                reset = _git(base, ["reset", "--hard", "HEAD"], timeout=120)
+                if reset.returncode != 0:
+                    return {
+                        "ok": False,
+                        "updated": False,
+                        "error": f"强制还原本地改动失败：{_git_error(reset)}",
+                    }
+
             if local == remote:
+                if forced:
+                    return {
+                        "ok": True,
+                        "updated": False,
+                        "forced": True,
+                        "forcedReasons": forced_reasons,
+                        "files": forced_files,
+                        "fromVersion": _read_local_version(base),
+                        "toVersion": _read_local_version(base),
+                        "commit": remote[:12],
+                        "message": "已强制丢弃未提交改动，当前已经是最新版本",
+                    }
                 return {
                     "ok": True,
                     "updated": False,
@@ -340,7 +359,16 @@ def apply_update(
             req_before = _file_hash(base / "requirements.txt")
             merge = _git(base, ["merge", "--ff-only", "origin/main"], timeout=120)
             if merge.returncode != 0:
-                return {"ok": False, "updated": False, "error": f"合并失败：{_git_error(merge)}"}
+                # 本地提交与远端分叉时也按「强制更新」处理：直接对齐到远端 main
+                reset = _git(base, ["reset", "--hard", "origin/main"], timeout=120)
+                if reset.returncode != 0:
+                    return {
+                        "ok": False,
+                        "updated": False,
+                        "error": f"合并失败：{_git_error(merge)}；强制更新也失败：{_git_error(reset)}",
+                    }
+                forced = True
+                forced_reasons.append("diverged")
 
             to_version = _read_local_version(base)
             deps = "unchanged"
@@ -370,7 +398,12 @@ def apply_update(
             if restart and restart_state in {"spawn", "reload"}:
                 _exit_after(2.0)
 
-            return {
+            message = "更新完成" + ("，服务正在重启" if restart_state in {"spawn", "reload"} else "，请手动重启服务")
+            if forced:
+                message = "已强制更新到最新版本" + (
+                    "，服务正在重启" if restart_state in {"spawn", "reload"} else "，请手动重启服务"
+                )
+            result = {
                 "ok": True,
                 "updated": True,
                 "trigger": trigger,
@@ -379,8 +412,13 @@ def apply_update(
                 "commit": remote[:12],
                 "deps": deps,
                 "restart": restart_state,
-                "message": "更新完成" + ("，服务正在重启" if restart_state in {"spawn", "reload"} else "，请手动重启服务"),
+                "message": message,
             }
+            if forced:
+                result["forced"] = True
+                result["forcedReasons"] = forced_reasons
+                result["files"] = forced_files
+            return result
         except subprocess.TimeoutExpired:
             return {"ok": False, "updated": False, "error": "git 操作超时，请检查网络后重试"}
         except Exception as exc:  # noqa: BLE001

@@ -127,6 +127,8 @@ _ADMIN_BLOCK_PREFIXES = (
     "/api/profile",
     "/api/social",
     "/api/feedback",
+    "/api/quota",
+    "/api/tasks",
     "/dav",
 )
 
@@ -540,6 +542,8 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     from .routers import collab as collab_router  # noqa: E402
     from .routers import dav as dav_router  # noqa: E402
     from .routers import feedback as feedback_router  # noqa: E402
+    from .routers import quota as quota_router  # noqa: E402
+    from .routers import tasks as tasks_router  # noqa: E402
     from .routers import social as social_router  # noqa: E402
     from .routers import live2d as live2d_router  # noqa: E402
     from .routers import nodes as nodes_router  # noqa: E402
@@ -569,6 +573,8 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
     app.include_router(dav_router.router)
     app.include_router(live2d_router.router)
     app.include_router(feedback_router.router)
+    app.include_router(quota_router.router)
+    app.include_router(tasks_router.router)
     app.include_router(social_router.router)
     app.include_router(chat_router.router)
     app.include_router(chat_ws_router.router)
@@ -618,6 +624,8 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
             "settings",
             "about",
             "feedback",
+            "quota",
+            "tasks",
             "admin",
             "appeal",
             "profile",

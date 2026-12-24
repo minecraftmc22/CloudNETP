@@ -580,7 +580,9 @@ def valid_name(name: str) -> str:
 
 
 def quota_of(user: User) -> tuple[int, int]:
-    return user.quota_bytes - user.used_bytes, user.used_bytes
+    from . import quota_service
+
+    return quota_service.limit_bytes(user) - int(user.used_bytes or 0), int(user.used_bytes or 0)
 
 
 def make_file(

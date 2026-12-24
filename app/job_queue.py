@@ -308,6 +308,16 @@ def _handle_attach_gc(db: Session, payload: dict) -> dict:
     return {"dropped": int(appeal_attach_service.purge_expired(db) or 0)}
 
 
+def _handle_quota_grant_expire(db: Session, payload: dict) -> dict:
+    from . import quota_service
+    from .user_service import log_action
+
+    expired_bytes = int(quota_service.expire_due_grants(db) or 0)
+    if expired_bytes:
+        log_action(db, "quota_grant_expire", None, {"bytes": expired_bytes})
+    return {"expiredBytes": expired_bytes}
+
+
 register("account_delete", _handle_account_delete)
 register("cleanup_auto", _handle_cleanup_auto)
 register("orphan_gc", _handle_orphan_gc)
@@ -315,6 +325,7 @@ register("quick_cleanup", _handle_quick_cleanup)
 register("trash_purge", _handle_trash_purge)
 register("upload_gc", _handle_upload_gc)
 register("attach_gc", _handle_attach_gc)
+register("quota_grant_expire", _handle_quota_grant_expire)
 
 
 def account_delete_workload(db: Session, user_id: int) -> int:

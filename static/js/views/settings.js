@@ -742,6 +742,10 @@ export function renderSettings(root, { tab } = {}) {
                     quota: formatBytes(user?.quotaBytes || 0),
                   })}</span>
                   <span style="flex:1"></span>
+                  <a class="btn btn--subtle" href="#/tasks">${t("任务中心")}</a>
+                  ${store.get().meta?.quotaRequestEnabled === false
+                    ? ""
+                    : H`<a class="btn btn--subtle" href="#/quota">${t("申请扩容")}</a>`}
                   <button class="btn btn--subtle" type="button" data-act="open-profile">${t("个人主页")}</button>
                   <button class="btn btn--subtle" type="button" data-act="tutorial">${t("新手教程")}</button>
                   <button class="btn btn--subtle" type="button" data-act="avatar-clear"

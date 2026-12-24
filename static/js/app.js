@@ -38,6 +38,8 @@ import { renderAbout } from "./views/about.js";
 import { disposeFilesView, renderFiles } from "./views/files.js";
 import { renderSettings } from "./views/settings.js";
 import { renderFeedback } from "./views/feedback.js";
+import { renderQuotaRequests } from "./views/quota.js";
+import { renderTasks } from "./views/tasks.js";
 import { renderFriends } from "./views/friends.js";
 import { renderMascotPage, unmountMascotPage } from "./views/mascot.js";
 import { renderNotices } from "./views/notices.js";
@@ -227,6 +229,8 @@ const NAV_ITEMS = [
   { route: "mascot", label: "云奈", icon: "i-spark", mobileOnly: true },
   { group: "系统" },
   // 手机底部栏只放得下六个入口，个人主页在手机走右上角头像菜单
+  { route: "tasks", label: "任务中心", icon: "i-star", desktopOnly: true },
+  { route: "quota", label: "存储扩容", icon: "i-database", desktopOnly: true },
   { route: "profile", label: "个人主页", icon: "i-user", desktopOnly: true },
   { route: "settings", label: "设置", icon: "i-settings" },
   { route: "about", label: "关于", icon: "i-info", desktopOnly: true },
@@ -246,6 +250,8 @@ const TITLES = {
   notices: "消息中心",
   settings: "设置",
   feedback: "意见反馈",
+  tasks: "任务中心",
+  quota: "存储扩容",
   about: "关于",
   admin: "管理后台",
   appeal: "账号申诉",
@@ -952,7 +958,7 @@ function paintUserChip(user) {
 /* ------------------------------------------------------------------ */
 function renderNav() {
   const nav = el("nav");
-  const { user, route: current } = store.get();
+  const { user, meta, route: current } = store.get();
   const quota = user?.quotaBytes || 0;
   const used = user?.usedBytes || 0;
   const pct = quota ? Math.min(100, Math.round((used / quota) * 100)) : 0;
@@ -961,6 +967,8 @@ function renderNav() {
     ${NAV_ITEMS.map((item) => {
       // 后台端口只留「管理后台」一项，网盘那些入口在这里点了也没意义
       if (ADMIN_EDITION && !item.adminOnly) return "";
+      // 管理员关闭自助扩容申请时，侧栏入口一并隐藏（页面内仍会给停用提示）
+      if (item.route === "quota" && meta?.quotaRequestEnabled === false) return "";
       if (item.group) return H`<div class="nav__group">${t(item.group)}</div>`;
       // 前台把后台分出去了（NO_ADMIN）时只有站长仍能看到入口（点击后交接跳转）
       if (item.adminOnly && !isAdminUser(user)) return "";
@@ -995,6 +1003,10 @@ function renderNav() {
       <div class="nav__storage-title" style="margin:8px 0 0">
         <span class="nav__storage-num">${formatBytes(used)}</span>
         <span class="nav__storage-num">${formatBytes(quota)}</span>
+      </div>
+      <div class="nav__storage-links">
+        <a class="nav__storage-link" href="#/tasks">${t("任务中心")}</a>
+        ${meta?.quotaRequestEnabled === false ? "" : H`<a class="nav__storage-link" href="#/quota">${t("申请扩容")}</a>`}
       </div>
     </div>`;
 }
@@ -1149,6 +1161,8 @@ function route() {
   else if (name === "notices") renderNotices(root, { user });
   else if (name === "settings") renderSettings(root, { tab: sub });
   else if (name === "feedback") renderFeedback(root);
+  else if (name === "tasks") renderTasks(root);
+  else if (name === "quota") renderQuotaRequests(root);
   else if (name === "about") renderAbout(root);
   else if (name === "admin") renderAdmin(root, { tab: sub });
   else renderPlaceholder(root, PLACEHOLDERS.admin);

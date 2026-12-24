@@ -47,6 +47,11 @@ def init_upload(payload: UploadInitIn, request: Request, db: DbSession, user: Cu
             request,
         )
     db.commit()
+    if result.get("instant") and not payload.quick:
+        from .. import task_service
+
+        task_service.record_event(db, user.id, "upload", count=1, bytes=int(payload.size or 0))
+        db.commit()
     return result
 
 
@@ -101,6 +106,13 @@ def complete_upload(
         request,
     )
     db.commit()
+    if not session.quick_owned:
+        from .. import task_service
+
+        task_service.record_event(
+            db, user.id, "upload", count=1, bytes=int(result.get("size") or 0)
+        )
+        db.commit()
     return result
 
 

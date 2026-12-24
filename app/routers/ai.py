@@ -27,6 +27,7 @@ from ..schemas import (
     AiAccentIn,
     AiChatIn,
     AiConfigIn,
+    AiDeleteConfirmIn,
     AiHistoryIn,
     AiMemoriesIn,
     AiProbeIn,
@@ -239,6 +240,23 @@ def chat(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/delete/confirm")
+def confirm_delete(
+    payload: AiDeleteConfirmIn,
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+) -> dict:
+    """删除确认气泡：用户明确点击「删除」后真正移入回收站 / 彻底删除。"""
+    check_origin(request)
+    try:
+        return ai.confirm_delete_nodes(
+            db, user, payload.node_ids, permanent=bool(payload.permanent)
+        )
+    except ai.ToolError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
 
 
 @router.get("/prompt")

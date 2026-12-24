@@ -44,9 +44,10 @@ export function applyResultHtml(data) {
   }
   const version = data.toVersion ? `v${escapeHtml(data.toVersion)}` : t("最新代码");
   const commit = data.commit ? ` · ${escapeHtml(data.commit)}` : "";
+  const forced = data.forced ? t("（已强制丢弃本地未提交改动）") : "";
   const restart =
     data.restart === "spawn" || data.restart === "reload" ? t("，服务正在重启") : t("，请手动重启服务");
   return H`<span class="update-state is-new">${t("已更新到 {version}", {
-    version: `${version}${commit}${restart}`,
+    version: `${version}${commit}${forced}${restart}`,
   })}</span>`;
 }

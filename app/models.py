@@ -73,6 +73,8 @@ class User(Base):
     is_super: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     quota_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=10 * 1024**3)
     used_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # 任务奖励等额外空间缓存；有效配额 = quota_bytes + bonus_quota_bytes
+    bonus_quota_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     banned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # 封禁详情：原因 / 何时封的 / 到期时间（NULL = 永久）/ 谁封的
     ban_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -589,6 +591,121 @@ class Feedback(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
     __table_args__ = (Index("idx_feedback_status", "status", "created_at"),)
+
+
+class QuotaRequest(Base):
+    """用户扩容申请：填写期望增加的容量与理由，管理员在后台审批。"""
+
+    __tablename__ = "quota_requests"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    requested_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    # pending / approved / rejected
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    approved_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reply: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    handled_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (
+        Index("idx_quota_req_user", "user_id", "created_at"),
+        Index("idx_quota_req_status", "status", "created_at"),
+    )
+
+
+class QuotaGrant(Base):
+    """一次额外的配额授予（任务奖励 / 限时空间）。
+
+    ``expires_at`` 为 NULL 表示永久；到期后由后台任务（以及配额锁懒检查）
+    把状态改成 expired 并从 users.bonus_quota_bytes 中扣回。
+    """
+
+    __tablename__ = "quota_grants"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # active / expired
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="active")
+    source_type: Mapped[str] = mapped_column(String(16), nullable=False, default="task")
+    source_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    expired_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("idx_quota_grant_user", "user_id"),
+        Index("idx_quota_grant_status", "status", "expires_at"),
+    )
+
+
+class Task(Base):
+    """管理员配置的扩容任务：完成条件、奖励、时效、周期与有效期都可编辑。"""
+
+    __tablename__ = "tasks"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # checkin / upload / share / profile / reading / manual / simple
+    task_type: Mapped[str] = mapped_column(String(24), nullable=False, default="simple")
+    # 条件参数（JSON）；物理列名避开 MySQL 保留字 CONDITION
+    condition: Mapped[dict] = mapped_column("condition_json", JSON, nullable=False, default=dict)
+    reward_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # 0 = 永久；>0 = 完成/通过后多少天内有效
+    reward_expire_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # once / daily / weekly / unlimited
+    repeat_type: Mapped[str] = mapped_column(String(12), nullable=False, default="once")
+    starts_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    __table_args__ = (Index("idx_task_enabled", "enabled", "sort_order"),)
+
+
+class TaskCompletion(Base):
+    """用户的任务进度 / 提交 / 完成记录；每个周期一行。"""
+
+    __tablename__ = "task_completions"
+
+    id: Mapped[int] = mapped_column(AutoPK, primary_key=True, autoincrement=True)
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    period_key: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    # in_progress / pending / completed / rejected
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="in_progress")
+    progress: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    proof_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reply: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # 完成时快照任务奖励，之后编辑/删除任务不影响已发奖励
+    reward_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reward_expire_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    grant_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("idx_task_comp_cycle", "task_id", "user_id", "period_key"),
+        Index("idx_task_comp_user", "user_id", "created_at"),
+        Index("idx_task_comp_status", "status", "created_at"),
+    )
 
 
 class BanAppeal(Base):

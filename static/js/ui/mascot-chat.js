@@ -1237,6 +1237,76 @@ function renderCards(target, cards, autoActions) {
       box.appendChild(row);
       continue;
     }
+    if (card.kind === "delete_confirm") {
+      const items = Array.isArray(card.items) ? card.items.filter((x) => x && x.nodeId) : [];
+      if (!items.length) continue;
+      const permanent = Boolean(card.permanent);
+      const row = document.createElement("div");
+      row.className = "mchat__card mchat__card--confirm";
+      row.dataset.deleteConfirm = "1";
+      row.innerHTML = H`
+        <div class="mchat__confirm-list">
+          ${items
+            .map(
+              (it) => H`
+            <div class="mchat__confirm-item">
+              <span class="mchat__card-icon"><svg class="icon"><use href="#${it.type === "folder" ? "i-folder" : "i-file"}"/></svg></span>
+              <span class="mchat__confirm-main">
+                <span class="mchat__card-name">${escapeHtml(it.name || it.path || "")}</span>
+                <span class="mchat__card-meta">${
+                  it.type === "folder" ? t("文件夹") : formatBytes(it.size || 0)
+                }${it.updatedAt ? ` · ${escapeHtml(formatTime(it.updatedAt))}` : ""}</span>
+              </span>
+            </div>`
+            )
+            .join("")}
+        </div>
+        <div class="mchat__confirm-actions">
+          <button class="btn btn--danger btn--sm" type="button" data-confirm-delete>${
+            permanent ? t("彻底删除") : t("删除")
+          }</button>
+          <button class="btn btn--subtle btn--sm" type="button" data-confirm-cancel>${t("取消")}</button>
+        </div>`;
+      const delBtn = row.querySelector("[data-confirm-delete]");
+      const cancelBtn = row.querySelector("[data-confirm-cancel]");
+      const label = permanent ? t("彻底删除") : t("删除");
+      cancelBtn?.addEventListener("click", () => {
+        if (delBtn) delBtn.disabled = true;
+        if (cancelBtn) cancelBtn.disabled = true;
+        row.classList.add("is-cancelled");
+        const actions = row.querySelector(".mchat__confirm-actions");
+        if (actions) actions.innerHTML = H`<span class="mchat__confirm-state">${t("已取消删除")}</span>`;
+      });
+      delBtn?.addEventListener("click", async () => {
+        if (!delBtn || delBtn.disabled) return;
+        delBtn.disabled = true;
+        if (cancelBtn) cancelBtn.disabled = true;
+        delBtn.textContent = t("正在删除…");
+        try {
+          const res = await api.post("/api/ai/delete/confirm", {
+            nodeIds: items.map((it) => Number(it.nodeId)).filter(Boolean),
+            permanent,
+          });
+          row.classList.add("is-done");
+          row.classList.remove("is-cancelled");
+          row.innerHTML = H`<span class="mchat__confirm-done">
+            <svg class="icon icon--s"><use href="#i-check"/></svg>
+            <span>${escapeHtml(res?.message || t("已删除"))}</span>
+          </span>`;
+          window.dispatchEvent(new CustomEvent("files:changed", { detail: { tool: "delete_item" } }));
+          Toast.success(permanent ? t("已彻底删除") : t("已移入回收站"));
+          scrollFeed();
+        } catch (err) {
+          delBtn.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+          delBtn.textContent = label;
+          Toast.error(err?.message || t("删除失败"));
+        }
+      });
+      box.appendChild(row);
+      scrollFeed();
+      continue;
+    }
     const folder = card.type === "folder";
     const row = document.createElement("div");
     row.className = "mchat__card";

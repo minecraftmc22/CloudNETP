@@ -188,7 +188,7 @@ def _check_quota(
     if quick:
         # 快传文件不占网盘配额，但不能变成「无限暂存」：按账号配额再算一道总账，
         # 否则任何登录用户都能用 quick=true 把服务器磁盘写满。
-        if quick_bytes(db, row.id) + pending + size > row.quota_bytes:
+        if quick_bytes(db, row.id) + pending + size > quota_service.limit_bytes(row):
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                 "快传暂存空间已满，请先清理过期的取件码或稍后再试",
@@ -196,7 +196,7 @@ def _check_quota(
         return
     # 直传没有会话，靠 upload_reservations 记「正在写入」的字节
     reserved = upload_reserve.reserved_bytes(db, row.id)
-    if int(row.used_bytes or 0) + pending + reserved + size > row.quota_bytes:
+    if int(row.used_bytes or 0) + pending + reserved + size > quota_service.limit_bytes(row):
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"
         )
@@ -384,14 +384,14 @@ def complete_upload(
     # init 到 complete 之间可能又传了别的文件：落库前按当前用量再查一次。
     # 这时会话的分片已经全在盘上，配额不够就作废并清掉，不能留下没人收的分片。
     if session.quick_owned:
-        if quick_bytes(db, row.id) + int(session.size or 0) > row.quota_bytes:
+        if quick_bytes(db, row.id) + int(session.size or 0) > quota_service.limit_bytes(row):
             _discard_session(db, session)
             raise HTTPException(
                 status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "快传暂存空间已满，请先清理后再试"
             )
     elif int(row.used_bytes or 0) + upload_reserve.reserved_bytes(db, row.id) + int(
         session.size or 0
-    ) > row.quota_bytes:
+    ) > quota_service.limit_bytes(row):
         _discard_session(db, session)
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "存储空间不足，请清理回收站或联系管理员扩容"

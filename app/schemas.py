@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -314,6 +315,13 @@ class AiChatIn(CamelModel):
     lang: Literal["zh-CN", "en-US"] | None = None
 
 
+class AiDeleteConfirmIn(CamelModel):
+    """删除确认气泡点击「删除」后提交的节点 id 列表。"""
+
+    node_ids: list[int] = Field(default_factory=list, max_length=200)
+    permanent: bool = False
+
+
 class AiPromptIn(CamelModel):
     prompt: str = Field(default="", max_length=8000)
 
@@ -576,6 +584,10 @@ class AdminSettingsIn(CamelModel):
     chat_group_max_members: int | None = Field(default=None, ge=2, le=2000)
     # 每个群的群文件配额（GB）
     group_file_quota_gb: int | None = Field(default=None, ge=1, le=1024)
+    # 用户扩容申请：开关 / 单次最多申请多少 GB / 24 小时最多提交几次
+    quota_request_enabled: bool | None = None
+    quota_request_max_gb: int | None = Field(default=None, ge=1, le=102400)
+    quota_request_per_day: int | None = Field(default=None, ge=1, le=50)
     # 封禁申诉：同一账号 24 小时内最多提交几条
     appeal_per_day: int | None = Field(default=None, ge=1, le=50)
     # 申诉附件：三类开关 + 单文件大小上限（MB，1–1024）
@@ -686,6 +698,60 @@ class FeedbackIn(CamelModel):
 
 class FeedbackStatusIn(CamelModel):
     status: Literal[0, 1]
+
+
+class QuotaRequestIn(CamelModel):
+    increase_bytes: int = Field(ge=1024**3, le=1024**5)
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class AdminQuotaRequestReviewIn(CamelModel):
+    approve: bool
+    # 管理员可以修改批准额度；通过时必填（字节）
+    approved_bytes: int | None = Field(default=None, ge=1024**3, le=1024**5)
+    reply: str = Field(default="", max_length=500)
+
+
+class TaskSubmitIn(CamelModel):
+    proof_text: str = Field(min_length=1, max_length=500)
+
+
+class AdminTaskIn(CamelModel):
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=4000)
+    task_type: Literal[
+        "checkin", "upload", "share", "profile", "reading", "manual", "simple"
+    ] = "simple"
+    condition: dict = Field(default_factory=dict)
+    reward_bytes: int = Field(ge=1, le=1024**5)
+    reward_expire_days: int = Field(default=0, ge=0, le=3650)
+    repeat_type: Literal["once", "daily", "weekly", "unlimited"] = "once"
+    starts_at: "datetime | None" = None
+    ends_at: "datetime | None" = None
+    enabled: bool = True
+    sort_order: int = Field(default=0, ge=-100000, le=100000)
+
+
+class AdminTaskPatchIn(CamelModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=4000)
+    task_type: (
+        Literal["checkin", "upload", "share", "profile", "reading", "manual", "simple"]
+        | None
+    ) = None
+    condition: dict | None = None
+    reward_bytes: int | None = Field(default=None, ge=1, le=1024**5)
+    reward_expire_days: int | None = Field(default=None, ge=0, le=3650)
+    repeat_type: Literal["once", "daily", "weekly", "unlimited"] | None = None
+    starts_at: "datetime | None" = None
+    ends_at: "datetime | None" = None
+    enabled: bool | None = None
+    sort_order: int | None = Field(default=None, ge=-100000, le=100000)
+
+
+class AdminTaskReviewIn(CamelModel):
+    approve: bool
+    reply: str = Field(default="", max_length=500)
 
 
 class UpdateApplyIn(CamelModel):

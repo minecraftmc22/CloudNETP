@@ -42,6 +42,8 @@ _lock = threading.Lock()
 _attach_purged_at = 0.0
 # 上传会话 GC：以前只在启动时跑，过配额被 413 的会话分片会一直躺在盘上
 _uploads_gc_at = 0.0
+# 限时任务奖励空间到期回收
+_grants_expired_at = 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -361,6 +363,24 @@ def tick(*, enqueue: bool = False) -> None:
                 except Exception:  # noqa: BLE001
                     session.rollback()
                     log.exception("回收上传预留失败")
+        # 限时任务奖励空间到期回收；配额写入路径也有懒回收兜底
+        global _grants_expired_at
+        if time.time() - _grants_expired_at >= 3600:
+            _grants_expired_at = time.time()
+            if queue is not None:
+                if queue.enqueue_unique(session, "quota_grant_expire", {}, max_attempts=2, priority=10):
+                    session.commit()
+            else:
+                from . import quota_service
+
+                try:
+                    expired_bytes = quota_service.expire_due_grants(session)
+                    session.commit()
+                    if expired_bytes:
+                        log.info("回收到期限时空间 %s 字节", expired_bytes)
+                except Exception:  # noqa: BLE001
+                    session.rollback()
+                    log.exception("回收到期限时空间失败")
         cfg = config(session)
         if not cfg["enabled"]:
             return

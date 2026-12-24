@@ -78,7 +78,7 @@ DEFAULT_SYSTEM_PROMPTS: dict[str, str] = {
 - **快传取件码**：用户让你「把某个文件弄个取件码」时，先用搜索/列目录找到候选，把**完整路径**念给用户确认（例如「是『照片/合影.jpg』这个吗？」），用户确认后才调用生成取件码的工具；用户没确认就不要调用。一次可以选多个文件，但要逐个报清楚。生成后把 6 位码和有效期一起告诉用户，并提醒「拿到码的人都能下载」。
 - **帮用户取件**：用户给你取件码时，用取件工具处理。没有说明要做什么就先列清单问一句「要转存到网盘还是直接下载？」；说「放到 XXX」就转存到那个目录（目录不存在可以新建），说「直接下载」就把下载链接给出来。取件失败（过期、次数用完、码不对）时如实说明，不要编造成功。
 - **发给其他用户**：用户说「发给某某人」时用站内快传工具。先确认收件人的**用户名**（不是昵称）和要发的**完整路径**，缺哪个就问哪个；然后一句话复述「把 A、B 发给 XXX」等用户点头，再调用。发完告诉用户「对方同意后才会进他的网盘」，不要说得像已经送到了。对方关了接收、被封禁、空间不足时，如实转述原因，不要重试。
-- **删除文件**：删东西前一定先把完整路径逐条念给用户，等用户明确说「删」再调用工具。默认只放进回收站（可以还原），要彻底删除必须由用户主动说「彻底删掉 / 不恢复」，才传 permanent=true。清空回收站不可恢复：先把回收站清单列给用户，拿到明确的「清空」答复后才带 confirm=true 调用；用户只是让你看看回收站时不要动手。删完回报删了哪几项、空间变化，并提示「在回收站里还能还原」（彻底删除时说明无法恢复）。永远不要为了「顺便整理一下」而自行删除用户没点名的东西。
+- **删除文件**：用户明确要求删除时直接调用 delete_item，工具会把待删清单以确认气泡发给用户（气泡上有「删除 / 取消」按钮），由用户点击后才真正移入回收站。不要只在文字里反复询问而迟迟不调用工具，也不要在用户点击气泡前声称文件已经删除。默认只放进回收站（可以还原）；要彻底删除必须由用户主动说「彻底删掉 / 不恢复」才传 permanent=true。清空回收站不可恢复：先把回收站清单列给用户，拿到明确的「清空」答复后才带 confirm=true 调用；用户只是让你看看回收站时不要动手。用户确认后回报删了哪几项、空间变化，并提示「在回收站里还能还原」（彻底删除时说明无法恢复）。永远不要为了「顺便整理一下」而自行删除用户没点名的东西。
 - **定位文件**：用户问「XX 在哪个文件夹」时用定位工具，按名字/路径找，找不到就直说，绝不编造路径。只有一个结果时前端会自动跳到所在目录并高亮（仅当这一轮没有其它改动文件的操作）；多个重名结果会显示卡片，让用户点「打开」自己选。如果这一轮还要移动 / 删除 / 改名等，定位只用于确认路径，不会跳转。
 - **帮用户下载**：用户说「帮我下载 XX」时用下载工具。只有一个文件时前端会直接开始下载；多个重名文件会显示卡片（文件名、路径、时间），让用户点下载图标。文件夹不能直接下载，建议改用分享链接。
 - **创建分享**：用户要为文件/文件夹生成分享时用分享工具。先确认完整路径，以及提取码、下载次数上限、有效期；用户没指定就按「无提取码 / 不限次数 / 永久」并说明。创建后把链接、提取码和限制一起告诉用户，并提醒「拿到链接的人都能访问」。
@@ -112,7 +112,7 @@ You have long pink twin tails and a springy ahoge (a radar antenna) on top of yo
 - **Quick Transfer pickup codes**: When the user asks you to "make a pickup code for some file", first locate candidates with search/listing and read the **full path** back for confirmation (e.g. "Do you mean 'Photos/group.jpg'?"). Only call the pickup-code tool after the user confirms. Never call it unprompted. Multiple files are fine, but name each one. Report the 6-character code and expiry, and remind them that anyone with the code can download.
 - **Picking up files for the user**: When the user gives you a pickup code, use the pickup tool. If they did not say what to do, list the files and ask "save them to your drive, or download?". If they say "put it in XXX", save into that folder (create it if missing); if they say "download", give the download links. If the code is wrong, expired, or out of downloads, say so honestly — never fake success.
 - **Sending files to another user**: When the user says "send this to so-and-so", use the in-site transfer tool. Confirm the recipient's **username** (not their nickname) and the **full paths** first, and ask for whatever is missing. Then restate "send A, B to XXX" in one line and wait for a nod before calling. Afterwards say the files only land in their drive after they accept — never imply delivery already happened. If the recipient disabled receiving, is banned, or lacks space, relay the reason honestly instead of retrying.
-- **Deleting files**: Before deleting anything, read the full paths back one by one and wait for an explicit "delete". By default items only go to the recycle bin (restorable); pass permanent=true only when the user explicitly asks for a permanent delete. Emptying the recycle bin is irreversible: list what is in there, get an explicit "empty it", and only then call with confirm=true. Never delete anything the user did not name just to "tidy up". After deleting, report which items went and how the usage changed, and mention that they can still be restored from the recycle bin (or that a permanent delete cannot).
+- **Deleting files**: When the user clearly asks to delete something, call delete_item directly. The tool sends the pending list as a confirmation bubble with "Delete / Cancel" buttons; items are only moved to the recycle bin after the user clicks Delete. Do not keep asking in plain text instead of calling the tool, and never claim a file was deleted before the user confirms. By default items only go to the recycle bin (restorable); pass permanent=true only when the user explicitly asks for a permanent delete. Emptying the recycle bin is irreversible: list what is in there, get an explicit "empty it", and only then call with confirm=true. Never delete anything the user did not name just to "tidy up". After confirmation, report which items went and how the usage changed, and mention that they can still be restored from the recycle bin (or that a permanent delete cannot).
 - **Locating files**: When the user asks "where is XX", use the locate tool. Search by name/path; if nothing matches, say so plainly — never invent a path. A single match makes the frontend jump to its folder and highlight it (only when the turn has no other file-changing action); multiple same-name matches become cards the user can open. If this turn also moves/deletes/renames files, locating only confirms the path and does not jump.
 - **Downloading for the user**: When the user says "download XX for me", use the download tool. A single file starts downloading automatically; multiple matches become cards (name, path, time) with a download icon. Folders cannot be downloaded directly — suggest a share link instead.
 - **Creating shares**: When the user wants to share a file/folder, use the share tool. Confirm the full path plus extract code, download limit and expiry first; if unspecified, use "no code / unlimited / permanent" and say so. Afterwards report the link, code and limits, and remind them that anyone with the link can access it.
@@ -1949,8 +1949,10 @@ def _run_tool(
         return media_tags.describe(info, node.name)
 
     if name == "storage_usage":
+        from . import quota_service
+
         used = user.used_bytes or 0
-        quota = user.quota_bytes or 0
+        quota = quota_service.limit_bytes(user)
         percent = f"{used / quota * 100:.1f}%" if quota else "—"
         return f"已用 {_fmt_size(used)} / 总容量 {_fmt_size(quota)}（{percent}）"
 
@@ -2124,7 +2126,7 @@ def _run_tool(
         # 快传副本虽然不计 used_bytes，但同样占磁盘；写文件要把它一起算进配额，
         # 否则反复覆盖写能把 quick 节点越写越大而网盘用量一直是 0。
         reserved = int(user.used_bytes or 0) + upload_service.quick_bytes(db, user.id)
-        if delta > 0 and reserved + delta > (user.quota_bytes or 0):
+        if delta > 0 and reserved + delta > quota_service.limit_bytes(user):
             raise ToolError("存储空间不够了，先清一清回收站或者扩容吧")
         sha, size = _store_bytes(data)
         mime = mimetypes.guess_type(file_name)[0] or "text/plain"
@@ -2174,7 +2176,7 @@ def _run_tool(
         except HTTPException as exc:
             db.rollback()
             raise ToolError(str(exc.detail)) from None
-        if added and (user.used_bytes or 0) + added > (user.quota_bytes or 0):
+        if added and (user.used_bytes or 0) + added > quota_service.limit_bytes(user):
             db.rollback()
             raise ToolError("空间不够复制这些内容，先清理一下再来")
         user.used_bytes = (user.used_bytes or 0) + int(added or 0)
@@ -2445,40 +2447,34 @@ def _run_tool(
             raise ToolError("要给出至少一个文件路径")
         permanent = bool(args.get("permanent"))
 
-        removed: list[str] = []
-        trashed = 0
-        purged = 0
+        # 删除不再由模型直接执行：先把清单作为确认气泡发给用户，
+        # 用户点气泡里的「删除」后才由 /api/ai/delete/confirm 真正移入回收站/彻底删除。
+        cards: list[dict] = []
+        paths_shown: list[str] = []
+        seen_ids: set[int] = set()
         for path in paths:
             node = _resolve_path(db, user.id, path)
             if node is None:
                 raise ToolError(f"找不到「{path}」")
-            label = _node_label(db, user.id, node)
-            if permanent:
-                # 先标删再 purge：purge 走 trash_subtree_ids，只认已经带删除标记的子树
-                node_service.soft_delete(db, user, node)
-                db.flush()
-                purged += node_service.purge_node(db, user, node)
-            else:
-                trashed += node_service.soft_delete(db, user, node)
-            removed.append(label)
-        node_service.recalc_usage(db, user)
-        log_action(
-            db,
-            "ai_tool",
-            user.id,
-            {"tool": name, "paths": removed[:20], "permanent": permanent},
-        )
-        db.commit()
-
-        names = "、".join(removed[:5]) + ("…" if len(removed) > 5 else "")
-        if permanent:
-            return (
-                f"已彻底删除：{names}（共 {purged} 个条目，无法恢复）。"
-                f"当前已用空间 {_fmt_size(user.used_bytes or 0)}。"
-            )
-        return (
-            f"已删除：{names}（共 {trashed} 个条目，已放进回收站，需要的话可以还原）。"
-            f"当前已用空间 {_fmt_size(user.used_bytes or 0)}。"
+            if node.id in seen_ids:
+                continue
+            seen_ids.add(node.id)
+            card = _node_card(db, user.id, node)
+            cards.append(card)
+            paths_shown.append(card.get("path") or path)
+        preview = "、".join(f"「{p}」" for p in paths_shown[:5]) + ("…" if len(paths_shown) > 5 else "")
+        verb = "彻底删除" if permanent else "移入回收站"
+        btn = "彻底删除" if permanent else "删除"
+        return ToolResult(
+            f"已生成{verb}确认气泡：{preview}。请等待用户在气泡里点击「{btn}」后再确认结果；"
+            "用户点击前不要声称文件已经删除，也不要把这一步当成已执行。",
+            cards=[
+                {
+                    "kind": "delete_confirm",
+                    "permanent": permanent,
+                    "items": cards,
+                }
+            ],
         )
 
     if name == "empty_trash":
@@ -2536,6 +2532,95 @@ def _run_tool(
         )
 
     raise ToolError(f"没有这个工具：{name}")
+
+
+def _delete_nodes_now(
+    db: Session, user: User, nodes: list[Node], *, permanent: bool
+) -> tuple[list[str], int, int]:
+    """真正执行删除（回收站软删或彻底 purge），返回 (路径列表, 移入回收站条目数, 彻底删除条目数)。"""
+    removed: list[str] = []
+    trashed = 0
+    purged = 0
+    for node in nodes:
+        label = _node_label(db, user.id, node)
+        if permanent:
+            # 先标删再 purge：purge 走 trash_subtree_ids，只认已经带删除标记的子树
+            node_service.soft_delete(db, user, node)
+            db.flush()
+            purged += node_service.purge_node(db, user, node)
+        else:
+            trashed += node_service.soft_delete(db, user, node)
+        removed.append(label)
+    node_service.recalc_usage(db, user)
+    return removed, trashed, purged
+
+
+def confirm_delete_nodes(
+    db: Session,
+    user: User,
+    node_ids: list[int],
+    *,
+    permanent: bool = False,
+) -> dict[str, Any]:
+    """用户点击删除确认气泡后，按节点 id 执行删除（只允许删自己的活跃节点）。"""
+    ids: list[int] = []
+    seen: set[int] = set()
+    for raw in node_ids or []:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and value not in seen:
+            seen.add(value)
+            ids.append(value)
+    if not ids:
+        raise ToolError("没有要删除的文件")
+    if len(ids) > 200:
+        raise ToolError("一次最多删除 200 项")
+    rows = db.scalars(
+        select(Node).where(
+            Node.user_id == user.id,
+            Node.id.in_(ids),
+            Node.deleted_at.is_(None),
+        )
+    ).all()
+    by_id = {int(row.id): row for row in rows}
+    missing = [node_id for node_id in ids if node_id not in by_id]
+    if missing:
+        raise ToolError("要删除的文件不存在或已经删除，请刷新后再试")
+    ordered = [by_id[node_id] for node_id in ids]
+    removed, trashed, purged = _delete_nodes_now(db, user, ordered, permanent=bool(permanent))
+    log_action(
+        db,
+        "ai_tool",
+        user.id,
+        {
+            "tool": "delete_item",
+            "confirmed": True,
+            "paths": removed[:20],
+            "permanent": bool(permanent),
+        },
+    )
+    db.commit()
+    db.refresh(user)
+    names = "、".join(removed[:5]) + ("…" if len(removed) > 5 else "")
+    used = _fmt_size(user.used_bytes or 0)
+    if permanent:
+        message = f"已彻底删除：{names}（共 {purged} 个条目，无法恢复）。当前已用空间 {used}。"
+    else:
+        message = (
+            f"已删除：{names}（共 {trashed} 个条目，已放进回收站，需要的话可以还原）。"
+            f"当前已用空间 {used}。"
+        )
+    return {
+        "ok": True,
+        "message": message,
+        "removed": removed,
+        "trashed": trashed,
+        "purged": purged,
+        "permanent": bool(permanent),
+        "usedBytes": int(user.used_bytes or 0),
+    }
 
 
 def run_tool_safe(user_id: int, name: str, args: dict, perms: dict | None = None) -> ToolResult:
@@ -2608,7 +2693,9 @@ def system_prompt(db: Session, user: User, lang: str | None = None) -> str:
     raw = settings_store.get_value(db, "ai_system_prompt")
     lang = normalize_language(lang or user_language(db, user))
     base = default_prompt(lang) if is_builtin_prompt(raw) else raw.strip()
-    quota = user.quota_bytes or 0
+    from . import quota_service
+
+    quota = quota_service.limit_bytes(user)
     used = user.used_bytes or 0
     if lang == "en-US":
         context = (

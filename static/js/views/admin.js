@@ -52,6 +52,8 @@ const TABS = [
   { id: "users", label: "用户", icon: "i-user", perm: "users.view" },
   { id: "audit", label: "审核", icon: "i-shield", perm: "audit.view" },
   { id: "feedback", label: "意见反馈", icon: "i-mail", perm: "feedback.view" },
+  { id: "quota", label: "扩容申请", icon: "i-database", perm: "audit.quota_requests" },
+  { id: "tasks", label: "任务中心", icon: "i-star", perm: "tasks.view" },
   { id: "logs", label: "审计日志", icon: "i-clock", perm: "logs.view" },
   { id: "storage", label: "存储", icon: "i-database", perm: "storage.view" },
   { id: "mail", label: "邮箱服务", icon: "i-mail", superOnly: true },
@@ -850,6 +852,9 @@ export function renderAdmin(root, { tab } = {}) {
     chatReports: { page: 1, filter: "pending", total: 0 },
     appeals: { page: 1, filter: "pending", total: 0 },
     feedback: { page: 1, filter: "pending", total: 0 },
+    quota: { page: 1, filter: "pending", total: 0 },
+    tasksView: "list",
+    taskSubs: { page: 1, filter: "pending", total: 0 },
     logs: { page: 1, query: "", action: "", userId: null, username: "", total: 0 },
   };
 
@@ -1274,17 +1279,25 @@ export function renderAdmin(root, { tab } = {}) {
   }
 
   async function changeQuota(user, reload) {
-    const current = user.quotaBytes / GB;
+    const baseBytes = user.baseQuotaBytes ?? user.quotaBytes ?? 0;
+    const bonusBytes = user.bonusQuotaBytes ?? 0;
+    const current = baseBytes / GB;
+    const bonusNote =
+      bonusBytes > 0
+        ? t("另有任务奖励空间 {bonus} 不计入基础配额，修改基础配额不会影响任务奖励。", {
+            bonus: formatBytes(bonusBytes),
+          })
+        : "";
     const result = await Dialog.form({
       title: t("调整配额 · {name}", { name: user.username }),
       message: t("当前已用 {used}。配额低于已用空间时，该用户将无法继续上传。", {
         used: formatBytes(user.usedBytes),
-      }),
+      }) + (bonusNote ? ` ${bonusNote}` : ""),
       confirmText: "保存",
       fields: [
         {
           name: "gb",
-          label: "配额（GB）",
+          label: "基础配额（GB）",
           type: "number",
           value: String(Math.round(current * 100) / 100),
           validate: (value) => {
@@ -1301,7 +1314,7 @@ export function renderAdmin(root, { tab } = {}) {
       await api.patch(`/api/admin/users/${user.id}`, {
         quotaBytes: Math.round(Number(result.gb) * GB),
       });
-      Toast.success(t("已将 {name} 的配额调整为 {gb} GB", { name: user.username, gb: result.gb }));
+      Toast.success(t("已将 {name} 的基础配额调整为 {gb} GB", { name: user.username, gb: result.gb }));
       reload();
     } catch (err) {
       Toast.error(err.message);
@@ -2152,6 +2165,763 @@ export function renderAdmin(root, { tab } = {}) {
     }
 
     loadFeedback();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 扩容申请                                                          */
+  /* ---------------------------------------------------------------- */
+  const QUOTA_FILTERS = [
+    { id: "pending", label: "待审核" },
+    { id: "approved", label: "已通过" },
+    { id: "rejected", label: "已拒绝" },
+    { id: "all", label: "全部" },
+  ];
+  const QUOTA_STATUS = {
+    pending: { label: "待审核", cls: "is-pending" },
+    approved: { label: "已通过", cls: "is-approved" },
+    rejected: { label: "已拒绝", cls: "is-rejected" },
+  };
+
+  async function showQuotaRequests() {
+    panel.innerHTML = H`
+      <div class="admin-toolbar">
+        <div class="admin-chips">
+          ${QUOTA_FILTERS.map(
+            (f) =>
+              H`<button class="admin-chip ${state.quota.filter === f.id ? "is-active" : ""}" type="button" data-filter="${f.id}">${t(f.label)}</button>`
+          ).join("")}
+        </div>
+        <div class="grow"></div>
+        <span class="admin-count" data-count></span>
+      </div>
+      <div data-list>${loading()}</div>
+      <div class="admin-pager" data-pager></div>`;
+
+    const listEl = panel.querySelector("[data-list]");
+    const countEl = panel.querySelector("[data-count]");
+    const pagerEl = panel.querySelector("[data-pager]");
+
+    panel.querySelectorAll("[data-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.quota.filter = btn.dataset.filter;
+        state.quota.page = 1;
+        panel.querySelectorAll("[data-filter]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        loadQuota();
+      });
+    });
+
+    async function loadQuota() {
+      listEl.innerHTML = loading();
+      const params = new URLSearchParams({
+        status: state.quota.filter,
+        page: String(state.quota.page),
+        pageSize: String(PAGE_SIZE),
+      });
+      let data;
+      try {
+        data = await api.get(`/api/admin/quota-requests?${params}`);
+      } catch (err) {
+        if (state.tab === "quota") {
+          listEl.innerHTML = errorBlock(err.message);
+          pagerEl.innerHTML = "";
+        }
+        return;
+      }
+      if (state.tab !== "quota") return;
+      countEl.textContent = t("{n} 条申请", { n: data.total });
+      setSub(
+        `${t("{n} 条申请", { n: data.total })} · ${t(
+          QUOTA_FILTERS.find((f) => f.id === state.quota.filter)?.label || "全部"
+        )}`
+      );
+      if (!data.items.length) {
+        listEl.innerHTML = H`
+          <div class="empty">
+            <div class="empty__art"><svg class="icon"><use href="#i-database"/></svg></div>
+            <div class="empty__title">暂无扩容申请</div>
+            <div class="empty__desc">用户在「存储扩容」页提交后会出现在这里。</div>
+          </div>`;
+        pagerEl.innerHTML = "";
+        return;
+      }
+      listEl.innerHTML = H`<div class="feedback-list admin-feedback">${data.items
+        .map((item) => {
+          const st = QUOTA_STATUS[item.status] || QUOTA_STATUS.pending;
+          return H`
+          <article class="fb-item" data-qr="${item.id}">
+            <div class="fb-item__top">
+              <span class="fb-item__user">${escapeHtml(item.displayName || item.username || t("未知用户"))}${
+                item.displayName && item.displayName !== item.username
+                  ? H` <span class="muted">@${escapeHtml(item.username)}</span>`
+                  : ""
+              }</span>
+              <span class="fb-tag">${t("申请增加 {amount}", { amount: formatBytes(item.requestedBytes) })}</span>
+              <span class="task-status ${st.cls}">${t(st.label)}</span>
+              <span class="fb-item__time">${escapeHtml(formatTime(item.createdAt))}</span>
+            </div>
+            <p class="fb-item__content">${escapeHtml(item.reason)}</p>
+            <div class="fb-item__meta">${t("当前已用 {used} / 有效配额 {quota}", {
+              used: formatBytes(item.usedBytes || 0),
+              quota: formatBytes(item.quotaBytes || 0),
+            })}</div>
+            ${item.approvedBytes != null
+              ? H`<div class="fb-item__meta">${t("批准增加：{amount}", { amount: formatBytes(item.approvedBytes) })}</div>`
+              : ""}
+            ${item.reply ? H`<div class="fb-item__meta">${t("管理员回复：{reply}", { reply: escapeHtml(item.reply) })}</div>` : ""}
+            ${item.status === "pending"
+              ? H`<div class="fb-item__actions">
+                  <button class="btn btn--accent btn--sm" type="button" data-quota-approve>${t("通过")}</button>
+                  <button class="btn btn--subtle btn--sm" type="button" data-quota-reject>${t("拒绝")}</button>
+                </div>`
+              : ""}
+          </article>`;
+        })
+        .join("")}</div>`;
+
+      listEl.querySelectorAll("[data-qr]").forEach((card) => {
+        const id = Number(card.dataset.qr);
+        const item = data.items.find((entry) => entry.id === id);
+        if (!item) return;
+        card.querySelector("[data-quota-approve]")?.addEventListener("click", () => reviewQuota(item, true));
+        card.querySelector("[data-quota-reject]")?.addEventListener("click", () => reviewQuota(item, false));
+      });
+      pagerEl.innerHTML = pagerHtml(state.quota.page, data.total, PAGE_SIZE);
+      pagerEl.querySelectorAll("[data-page]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const page = Number(btn.dataset.page);
+          if (!page || page === state.quota.page) return;
+          state.quota.page = page;
+          loadQuota();
+        });
+      });
+    }
+
+    async function reviewQuota(item, approve) {
+      const who = item.displayName || item.username || t("用户");
+      let payload;
+      if (approve) {
+        const requestedGb = Math.round((item.requestedBytes / GB) * 100) / 100;
+        const result = await Dialog.form({
+          title: t("通过扩容申请 · {name}", { name: who }),
+          message: t("当前已用 {used}，有效配额 {quota}。可以修改批准增加的容量。", {
+            used: formatBytes(item.usedBytes || 0),
+            quota: formatBytes(item.quotaBytes || 0),
+          }),
+          confirmText: t("通过并增加配额"),
+          fields: [
+            {
+              name: "gb",
+              label: t("批准增加（GB）"),
+              type: "number",
+              value: String(requestedGb),
+              validate: (value) => {
+                const num = Number(value);
+                if (!String(value).trim() || !Number.isFinite(num) || num <= 0) return t("请输入大于 0 的数字");
+                if (num > 102400) return t("配额不能超过 102400 GB");
+                return null;
+              },
+            },
+            { name: "reply", label: t("管理员回复（选填）"), type: "textarea", rows: 3, maxlength: 500, value: "" },
+          ],
+        });
+        if (!result) return;
+        payload = {
+          approve: true,
+          approvedBytes: Math.round(Number(result.gb) * GB),
+          reply: result.reply || "",
+        };
+      } else {
+        const result = await Dialog.form({
+          title: t("拒绝扩容申请 · {name}", { name: who }),
+          confirmText: t("确认拒绝"),
+          danger: true,
+          fields: [
+            { name: "reply", label: t("拒绝原因（选填）"), type: "textarea", rows: 3, maxlength: 500, value: "" },
+          ],
+        });
+        if (!result) return;
+        payload = { approve: false, reply: result.reply || "" };
+      }
+      try {
+        await api.post(`/api/admin/quota-requests/${item.id}/review`, payload);
+        Toast.success(approve ? t("已通过扩容申请") : t("已拒绝扩容申请"));
+        void refreshNoticeBadge();
+        loadQuota();
+      } catch (err) {
+        Toast.error(err.message);
+      }
+    }
+
+    loadQuota();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 任务中心                                                          */
+  /* ---------------------------------------------------------------- */
+  const TASK_VIEWS = [
+    { id: "list", label: "任务列表" },
+    { id: "submissions", label: "提交审核" },
+  ];
+  const TASK_SUB_FILTERS = [
+    { id: "pending", label: "待审核" },
+    { id: "completed", label: "已通过" },
+    { id: "rejected", label: "未通过" },
+    { id: "all", label: "全部" },
+  ];
+  const TASK_TYPE_LABELS = {
+    checkin: "每日签到",
+    upload: "上传文件",
+    share: "分享文件",
+    profile: "完善资料",
+    reading: "阅读确认",
+    manual: "管理员审核",
+    simple: "一键完成",
+  };
+  const TASK_REPEAT_LABELS = {
+    once: "一次性",
+    daily: "每日可做",
+    weekly: "每周可做",
+    unlimited: "可重复",
+  };
+  const TASK_SUB_STATUS = {
+    pending: { label: "待审核", cls: "is-pending" },
+    completed: { label: "已通过", cls: "is-approved" },
+    rejected: { label: "未通过", cls: "is-rejected" },
+  };
+  const PROFILE_LABELS = {
+    email: "绑定邮箱",
+    avatar: "设置头像",
+    bio: "填写简介",
+    password: "设置登录密码",
+    two_factor: "开启两步验证",
+  };
+
+  function toLocalInput(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function taskConditionText(task) {
+    const cond = task.condition || {};
+    if (task.taskType === "upload") {
+      return cond.metric === "bytes"
+        ? t("累计上传 {size}", { size: formatBytes(cond.target || 0) })
+        : t("上传 {n} 个文件", { n: cond.target || 0 });
+    }
+    if (task.taskType === "share") {
+      return cond.action === "save"
+        ? t("转存他人分享 {n} 次", { n: cond.target || 0 })
+        : t("创建分享 {n} 次", { n: cond.target || 0 });
+    }
+    if (task.taskType === "profile") {
+      const names = (cond.items || []).map((key) => t(PROFILE_LABELS[key] || key)).join(t("、"));
+      return t("完成资料项：{items}", { items: names });
+    }
+    return t("按任务说明完成");
+  }
+
+  function taskFormHtml(task, open) {
+    const current = task || {};
+    const type = current.taskType || "simple";
+    const cond = current.condition || {};
+    const repeat = current.repeatType || "once";
+    const rewardGb = task ? Math.round((task.rewardBytes / GB) * 100) / 100 : 1;
+    const expireDays = task?.rewardExpireDays ?? 0;
+    const uploadMetric = cond.metric || "count";
+    const uploadTarget =
+      uploadMetric === "bytes"
+        ? Math.round((Number(cond.target || 0) / MB) * 100) / 100
+        : Number(cond.target || 10);
+    const shareAction = cond.action || "create";
+    const shareTarget = Number(cond.target || 1);
+    const profileItems = cond.items || [];
+    const option = (value, label, selected) =>
+      `<option value="${escapeHtml(value)}" ${value === selected ? "selected" : ""}>${escapeHtml(t(label))}</option>`;
+    return H`
+      <section class="settings-card" data-task-editor ${open ? "" : "hidden"}>
+        <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-star"/></svg>${task ? t("编辑任务") : t("新建任务")}</div>
+        <div class="admin-form-grid">
+          <label class="field">
+            <span class="field__label">${t("任务标题")}</span>
+            <span class="textbox"><input data-task-field="title" maxlength="120" value="${escapeHtml(current.title || "")}"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("任务类型")}</span>
+            <select class="selectbox" data-task-field="taskType">
+              ${Object.entries(TASK_TYPE_LABELS).map(([value, label]) => option(value, label, type)).join("")}
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("奖励容量（GB）")}</span>
+            <span class="textbox admin-unit">
+              <input type="number" min="0.01" step="0.01" data-task-field="rewardGb" value="${rewardGb}">
+              <span class="admin-unit__suffix">GB</span>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("奖励时效（天，0=永久）")}</span>
+            <span class="textbox admin-unit">
+              <input type="number" min="0" max="3650" step="1" data-task-field="rewardExpireDays" value="${expireDays}">
+              <span class="admin-unit__suffix">${t("天")}</span>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("重复周期")}</span>
+            <select class="selectbox" data-task-field="repeatType">
+              ${Object.entries(TASK_REPEAT_LABELS).map(([value, label]) => option(value, label, repeat)).join("")}
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("排序（小的在前）")}</span>
+            <span class="textbox"><input type="number" step="1" data-task-field="sortOrder" value="${current.sortOrder ?? 0}"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("开始时间（选填）")}</span>
+            <span class="textbox"><input type="datetime-local" data-task-field="startsAt" value="${toLocalInput(current.startsAt)}"></span>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("结束时间（选填）")}</span>
+            <span class="textbox"><input type="datetime-local" data-task-field="endsAt" value="${toLocalInput(current.endsAt)}"></span>
+          </label>
+          <label class="field" style="grid-column:1/-1">
+            <span class="field__label">${t("任务内容 / 说明")}</span>
+            <textarea class="feedback-textarea" data-task-field="description" rows="4" maxlength="4000"
+              placeholder="${t("用户在任务卡片里看到的具体要求或阅读内容")}">${escapeHtml(current.description || "")}</textarea>
+          </label>
+        </div>
+        <div class="admin-form-grid" data-cond-group="upload" ${type === "upload" ? "" : "hidden"}>
+          <label class="field">
+            <span class="field__label">${t("上传条件")}</span>
+            <select class="selectbox" data-cond="metric">
+              ${option("count", "上传文件数", uploadMetric)}
+              ${option("bytes", "累计上传大小（MB）", uploadMetric)}
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label" data-cond-target-label>${uploadMetric === "bytes" ? t("目标大小（MB）") : t("目标文件数")}</span>
+            <span class="textbox"><input type="number" min="1" step="1" data-cond="targetNum" value="${uploadTarget}"></span>
+          </label>
+        </div>
+        <div class="admin-form-grid" data-cond-group="share" ${type === "share" ? "" : "hidden"}>
+          <label class="field">
+            <span class="field__label">${t("分享行为")}</span>
+            <select class="selectbox" data-cond="action">
+              ${option("create", "创建分享", shareAction)}
+              ${option("save", "转存他人分享", shareAction)}
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">${t("目标次数")}</span>
+            <span class="textbox"><input type="number" min="1" step="1" data-cond="targetNum" value="${shareTarget}"></span>
+          </label>
+        </div>
+        <div class="admin-form-grid" data-cond-group="profile" ${type === "profile" ? "" : "hidden"}>
+          <div class="field" style="grid-column:1/-1">
+            <span class="field__label">${t("需要完成的资料项")}</span>
+            <div class="task-checks">
+              ${Object.entries(PROFILE_LABELS)
+                .map(
+                  ([key, label]) =>
+                    H`<label class="task-check">
+                      <input type="checkbox" data-cond="profileItem" value="${key}" ${profileItems.includes(key) ? "checked" : ""}>
+                      <span>${escapeHtml(t(label))}</span>
+                    </label>`
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row__main">
+            <div class="setting-row__label">${t("启用任务")}</div>
+            <div class="setting-row__desc">${t("停用后用户看不到该任务，已发放的奖励不受影响")}</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" data-task-field="enabled" ${task ? (task.enabled ? "checked" : "") : "checked"}>
+            <span class="switch__track"><span class="switch__knob"></span></span>
+          </label>
+        </div>
+        <div class="admin-card__foot">
+          <button class="btn btn--subtle" type="button" data-task-cancel>${t("取消")}</button>
+          <button class="btn btn--accent" type="button" data-task-save>${t("保存任务")}</button>
+        </div>
+      </section>`;
+  }
+
+  function collectTaskForm(editor) {
+    const val = (name) => editor.querySelector(`[data-task-field="${name}"]`)?.value ?? "";
+    const title = val("title").trim();
+    if (!title) throw new Error(t("请填写任务标题"));
+    const taskType = val("taskType");
+    const condition = {};
+    if (taskType === "upload") {
+      const metric = editor.querySelector('[data-cond="metric"]').value;
+      const raw = Number(editor.querySelector('[data-cond="targetNum"]').value);
+      if (!Number.isFinite(raw) || raw <= 0) throw new Error(t("请填写大于 0 的目标值"));
+      condition.metric = metric;
+      condition.target = metric === "bytes" ? Math.round(raw * MB) : Math.round(raw);
+    } else if (taskType === "share") {
+      const action = editor.querySelector('[data-cond="action"]').value;
+      const raw = Number(editor.querySelector('[data-cond="targetNum"]').value);
+      if (!Number.isFinite(raw) || raw <= 0) throw new Error(t("请填写大于 0 的目标次数"));
+      condition.action = action;
+      condition.target = Math.round(raw);
+    } else if (taskType === "profile") {
+      const items = [...editor.querySelectorAll('[data-cond="profileItem"]:checked')].map((x) => x.value);
+      if (!items.length) throw new Error(t("至少选择一个资料项"));
+      condition.items = items;
+    }
+    const gb = Number(val("rewardGb"));
+    if (!Number.isFinite(gb) || gb <= 0) throw new Error(t("请输入大于 0 的奖励容量"));
+    const expireDays = Number(val("rewardExpireDays") || 0);
+    if (!Number.isInteger(expireDays) || expireDays < 0 || expireDays > 3650) {
+      throw new Error(t("奖励时效须在 0–3650 天之间"));
+    }
+    const startsAt = val("startsAt") ? new Date(val("startsAt")).toISOString() : null;
+    const endsAt = val("endsAt") ? new Date(val("endsAt")).toISOString() : null;
+    if (startsAt && endsAt && new Date(endsAt) <= new Date(startsAt)) {
+      throw new Error(t("结束时间必须晚于开始时间"));
+    }
+    return {
+      title,
+      description: val("description").trim(),
+      taskType,
+      condition,
+      rewardBytes: Math.round(gb * GB),
+      rewardExpireDays: expireDays,
+      repeatType: val("repeatType"),
+      startsAt,
+      endsAt,
+      enabled: Boolean(editor.querySelector('[data-task-field="enabled"]')?.checked),
+      sortOrder: Math.round(Number(val("sortOrder") || 0)) || 0,
+    };
+  }
+
+  async function showTasks() {
+    panel.innerHTML = H`
+      <div class="admin-toolbar">
+        <div class="admin-chips">
+          ${TASK_VIEWS.map(
+            (v) =>
+              H`<button class="admin-chip ${state.tasksView === v.id ? "is-active" : ""}" type="button" data-task-view="${v.id}">${t(v.label)}</button>`
+          ).join("")}
+        </div>
+        <div class="grow"></div>
+        <span class="admin-count" data-count></span>
+      </div>
+      <div data-body>${loading()}</div>`;
+
+    const bodyEl = panel.querySelector("[data-body]");
+    const countEl = panel.querySelector("[data-count]");
+    let taskItems = [];
+    let editing = null;
+    let formOpen = false;
+
+    panel.querySelectorAll("[data-task-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.tasksView = btn.dataset.taskView;
+        panel.querySelectorAll("[data-task-view]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        if (state.tasksView === "submissions") loadSubmissions();
+        else loadTasks();
+      });
+    });
+
+    function rowHtml(task) {
+      const stats = task.stats || { total: 0, completed: 0, pending: 0, rejected: 0 };
+      const valid = task.rewardExpireDays > 0 ? t("限 {days} 天", { days: task.rewardExpireDays }) : t("永久");
+      const windowText =
+        task.startsAt || task.endsAt
+          ? `${task.startsAt ? t("开始：{time}", { time: formatTime(task.startsAt) }) : ""} ${
+              task.endsAt ? t("截止：{time}", { time: formatTime(task.endsAt) }) : ""
+            }`.trim()
+          : t("长期有效");
+      return H`<article class="fb-item" data-task="${task.id}">
+        <div class="fb-item__top">
+          <span class="fb-item__title">${escapeHtml(task.title)}</span>
+          <span class="fb-tag">${escapeHtml(t(TASK_TYPE_LABELS[task.taskType] || task.taskType))}</span>
+          <span class="task-status ${task.enabled ? "is-approved" : "is-rejected"}">${task.enabled ? t("启用中") : t("已停用")}</span>
+          <span class="fb-item__time">${escapeHtml(windowText)}</span>
+        </div>
+        ${task.description ? H`<p class="fb-item__content">${escapeHtml(task.description)}</p>` : ""}
+        <div class="fb-item__meta">${t("奖励 {amount}（{valid}） · {repeat} · 已完成 {done} 次", {
+          amount: formatBytes(task.rewardBytes || 0),
+          valid,
+          repeat: t(TASK_REPEAT_LABELS[task.repeatType] || task.repeatType),
+          done: stats.completed || 0,
+        })}${stats.pending ? ` · ${t("待审核 {n} 次", { n: stats.pending })}` : ""}</div>
+        <div class="fb-item__meta">${t("条件：{cond}", { cond: taskConditionText(task) })}</div>
+        <div class="fb-item__actions">
+          <button class="btn btn--subtle btn--sm" type="button" data-task-edit>${t("编辑")}</button>
+          <button class="btn btn--subtle btn--sm" type="button" data-task-toggle>${task.enabled ? t("停用") : t("启用")}</button>
+          <button class="btn btn--subtle btn--sm" type="button" data-task-del>${t("删除")}</button>
+        </div>
+      </article>`;
+    }
+
+    function paintTaskList() {
+      bodyEl.innerHTML = H`
+        <div class="admin-toolbar">
+          <button class="btn btn--accent btn--sm" type="button" data-task-new>${t("新建任务")}</button>
+          <div class="grow"></div>
+          <span class="admin-count">${t("共 {n} 个任务", { n: taskItems.length })}</span>
+        </div>
+        ${taskFormHtml(editing, formOpen)}
+        <div class="feedback-list admin-feedback">
+          ${taskItems.length
+            ? taskItems.map(rowHtml).join("")
+            : H`<div class="empty">
+                <div class="empty__art"><svg class="icon"><use href="#i-star"/></svg></div>
+                <div class="empty__title">${t("还没有配置任务")}</div>
+                <div class="empty__desc">${t("点击「新建任务」配置签到、上传、分享、资料、阅读或人工审核任务")}</div>
+              </div>`}
+        </div>`;
+      countEl.textContent = t("共 {n} 个任务", { n: taskItems.length });
+      setSub(t("{n} 个任务", { n: taskItems.length }));
+
+      const editor = bodyEl.querySelector("[data-task-editor]");
+      if (editor && formOpen) {
+        const typeSel = editor.querySelector('[data-task-field="taskType"]');
+        const syncCond = () => {
+          const type = typeSel.value;
+          editor.querySelectorAll("[data-cond-group]").forEach((group) => {
+            group.hidden = group.dataset.condGroup !== type;
+          });
+        };
+        typeSel.addEventListener("change", syncCond);
+        syncCond();
+        editor.querySelector('[data-cond="metric"]')?.addEventListener("change", (event) => {
+          const label = editor.querySelector("[data-cond-target-label]");
+          if (label) label.textContent = event.target.value === "bytes" ? t("目标大小（MB）") : t("目标文件数");
+        });
+        editor.querySelector("[data-task-cancel]")?.addEventListener("click", () => {
+          formOpen = false;
+          editing = null;
+          paintTaskList();
+        });
+        editor.querySelector("[data-task-save]")?.addEventListener("click", async () => {
+          let payload;
+          try {
+            payload = collectTaskForm(editor);
+          } catch (err) {
+            Toast.error(err.message);
+            return;
+          }
+          const btn = editor.querySelector("[data-task-save]");
+          btn.disabled = true;
+          try {
+            if (editing) await api.patch(`/api/admin/tasks/${editing.id}`, payload);
+            else await api.post("/api/admin/tasks", payload);
+            Toast.success(editing ? t("任务已更新") : t("任务已创建"));
+            formOpen = false;
+            editing = null;
+            await loadTasks();
+          } catch (err) {
+            Toast.error(err.message);
+            btn.disabled = false;
+          }
+        });
+      }
+
+      bodyEl.querySelector("[data-task-new]")?.addEventListener("click", () => {
+        editing = null;
+        formOpen = true;
+        paintTaskList();
+      });
+
+      bodyEl.querySelectorAll("[data-task]").forEach((card) => {
+        const id = Number(card.dataset.task);
+        const task = taskItems.find((entry) => entry.id === id);
+        if (!task) return;
+        card.querySelector("[data-task-edit]")?.addEventListener("click", () => {
+          editing = task;
+          formOpen = true;
+          paintTaskList();
+        });
+        card.querySelector("[data-task-toggle]")?.addEventListener("click", async () => {
+          try {
+            await api.patch(`/api/admin/tasks/${task.id}`, { enabled: !task.enabled });
+            Toast.success(task.enabled ? t("任务已停用") : t("任务已启用"));
+            await loadTasks();
+          } catch (err) {
+            Toast.error(err.message);
+          }
+        });
+        card.querySelector("[data-task-del]")?.addEventListener("click", async () => {
+          const ok = await Dialog.confirm({
+            title: t("删除任务"),
+            message: t("将删除任务「{title}」及其未完成记录；已发放的存储奖励不会被回收。", {
+              title: `<b>${escapeHtml(task.title)}</b>`,
+            }),
+            confirmText: t("删除"),
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await api.del(`/api/admin/tasks/${task.id}`);
+            Toast.success(t("任务已删除"));
+            await loadTasks();
+          } catch (err) {
+            Toast.error(err.message);
+          }
+        });
+      });
+    }
+
+    async function loadTasks() {
+      bodyEl.innerHTML = loading();
+      try {
+        const data = await api.get("/api/admin/tasks");
+        if (state.tab !== "tasks" || state.tasksView !== "list") return;
+        taskItems = data.items || [];
+        editing = null;
+        formOpen = false;
+        paintTaskList();
+      } catch (err) {
+        if (state.tab === "tasks") bodyEl.innerHTML = errorBlock(err.message);
+      }
+    }
+
+    async function loadSubmissions() {
+      bodyEl.innerHTML = H`
+        <div class="admin-toolbar">
+          <div class="admin-chips">
+            ${TASK_SUB_FILTERS.map(
+              (f) =>
+                H`<button class="admin-chip ${state.taskSubs.filter === f.id ? "is-active" : ""}" type="button" data-sub-filter="${f.id}">${t(f.label)}</button>`
+            ).join("")}
+          </div>
+          <div class="grow"></div>
+          <span class="admin-count" data-sub-count></span>
+        </div>
+        <div data-sub-list>${loading()}</div>
+        <div class="admin-pager" data-sub-pager></div>`;
+      const listEl = bodyEl.querySelector("[data-sub-list]");
+      const subCountEl = bodyEl.querySelector("[data-sub-count]");
+      const pagerEl = bodyEl.querySelector("[data-sub-pager]");
+
+      bodyEl.querySelectorAll("[data-sub-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.taskSubs.filter = btn.dataset.subFilter;
+          state.taskSubs.page = 1;
+          bodyEl.querySelectorAll("[data-sub-filter]").forEach((b) => b.classList.toggle("is-active", b === btn));
+          fetchSubs();
+        });
+      });
+
+      async function fetchSubs() {
+        listEl.innerHTML = loading();
+        const params = new URLSearchParams({
+          status: state.taskSubs.filter,
+          page: String(state.taskSubs.page),
+          pageSize: String(PAGE_SIZE),
+        });
+        let data;
+        try {
+          data = await api.get(`/api/admin/task-submissions?${params}`);
+        } catch (err) {
+          if (state.tab === "tasks" && state.tasksView === "submissions") {
+            listEl.innerHTML = errorBlock(err.message);
+            pagerEl.innerHTML = "";
+          }
+          return;
+        }
+        if (state.tab !== "tasks" || state.tasksView !== "submissions") return;
+        subCountEl.textContent = t("{n} 条提交", { n: data.total });
+        countEl.textContent = "";
+        setSub(
+          `${t("{n} 条提交", { n: data.total })} · ${t(
+            TASK_SUB_FILTERS.find((f) => f.id === state.taskSubs.filter)?.label || "全部"
+          )}`
+        );
+        if (!data.items.length) {
+          listEl.innerHTML = H`
+            <div class="empty">
+              <div class="empty__art"><svg class="icon"><use href="#i-star"/></svg></div>
+              <div class="empty__title">${t("暂无任务提交")}</div>
+              <div class="empty__desc">${t("用户提交管理员审核任务后会出现在这里")}</div>
+            </div>`;
+          pagerEl.innerHTML = "";
+          return;
+        }
+        listEl.innerHTML = H`<div class="feedback-list admin-feedback">${data.items
+          .map((item) => {
+            const st = TASK_SUB_STATUS[item.status] || TASK_SUB_STATUS.pending;
+            const valid = item.rewardExpireDays > 0 ? t("限 {days} 天", { days: item.rewardExpireDays }) : t("永久");
+            return H`<article class="fb-item" data-sub="${item.id}">
+              <div class="fb-item__top">
+                <span class="fb-item__user">${escapeHtml(item.displayName || item.username || t("未知用户"))}</span>
+                <span class="fb-tag">${escapeHtml(item.taskTitle)}</span>
+                <span class="task-status ${st.cls}">${t(st.label)}</span>
+                <span class="fb-item__time">${escapeHtml(formatTime(item.createdAt))}</span>
+              </div>
+              <p class="fb-item__content">${escapeHtml(item.proofText || "")}</p>
+              <div class="fb-item__meta">${t("奖励 {amount}（{valid}）", { amount: formatBytes(item.rewardBytes || 0), valid })}</div>
+              ${item.reply ? H`<div class="fb-item__meta">${t("管理员回复：{reply}", { reply: escapeHtml(item.reply) })}</div>` : ""}
+              ${item.status === "pending"
+                ? H`<div class="fb-item__actions">
+                    <button class="btn btn--accent btn--sm" type="button" data-sub-approve>${t("通过并发放")}</button>
+                    <button class="btn btn--subtle btn--sm" type="button" data-sub-reject>${t("驳回")}</button>
+                  </div>`
+                : ""}
+            </article>`;
+          })
+          .join("")}</div>`;
+        listEl.querySelectorAll("[data-sub]").forEach((card) => {
+          const id = Number(card.dataset.sub);
+          const item = data.items.find((entry) => entry.id === id);
+          if (!item) return;
+          card.querySelector("[data-sub-approve]")?.addEventListener("click", () => reviewSub(item, true));
+          card.querySelector("[data-sub-reject]")?.addEventListener("click", () => reviewSub(item, false));
+        });
+        pagerEl.innerHTML = pagerHtml(state.taskSubs.page, data.total, PAGE_SIZE);
+        pagerEl.querySelectorAll("[data-page]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const page = Number(btn.dataset.page);
+            if (!page || page === state.taskSubs.page) return;
+            state.taskSubs.page = page;
+            fetchSubs();
+          });
+        });
+      }
+
+      async function reviewSub(item, approve) {
+        const who = item.displayName || item.username || t("用户");
+        const result = await Dialog.form({
+          title: approve ? t("通过任务提交 · {name}", { name: who }) : t("驳回任务提交 · {name}", { name: who }),
+          message: approve
+            ? t("将向该用户发放任务奖励：{amount}（{valid}）。", {
+                amount: formatBytes(item.rewardBytes || 0),
+                valid: item.rewardExpireDays > 0 ? t("限 {days} 天", { days: item.rewardExpireDays }) : t("永久"),
+              })
+            : t("驳回后用户可以修改说明重新提交。"),
+          confirmText: approve ? t("通过并发放") : t("确认驳回"),
+          danger: !approve,
+          fields: [
+            { name: "reply", label: t("管理员回复（选填）"), type: "textarea", rows: 3, maxlength: 500, value: "" },
+          ],
+        });
+        if (!result) return;
+        try {
+          await api.post(`/api/admin/task-submissions/${item.id}/review`, {
+            approve,
+            reply: result.reply || "",
+          });
+          Toast.success(approve ? t("已通过并发放奖励") : t("已驳回任务提交"));
+          void refreshNoticeBadge();
+          fetchSubs();
+        } catch (err) {
+          Toast.error(err.message);
+        }
+      }
+
+      fetchSubs();
+    }
+
+    if (state.tasksView === "submissions") loadSubmissions();
+    else loadTasks();
   }
 
   const APPEAL_FILTERS = [
@@ -3174,6 +3944,32 @@ export function renderAdmin(root, { tab } = {}) {
                      value="${settings.trashRetentionDays}">
               <span class="admin-unit__suffix">天</span>
             </span>
+          </label>
+          <label class="field">
+            <span class="field__label">单次申请扩容上限</span>
+            <span class="textbox admin-unit">
+              <input data-key="quotaRequestMaxGb" data-kind="number" data-multiplier="1" type="number" min="1" max="102400" step="1"
+                     value="${settings.quotaRequestMaxGb ?? 100}">
+              <span class="admin-unit__suffix">GB</span>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field__label">每日申请次数上限</span>
+            <span class="textbox admin-unit">
+              <input data-key="quotaRequestPerDay" data-kind="number" data-multiplier="1" type="number" min="1" max="50" step="1"
+                     value="${settings.quotaRequestPerDay ?? 3}">
+              <span class="admin-unit__suffix">次</span>
+            </span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-row__main">
+            <div class="setting-row__label">开放用户自助申请扩容</div>
+            <div class="setting-row__desc">开启后用户可在「存储扩容」页提交申请，由管理员在「扩容申请」页审核；通过后永久增加其基础配额</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" data-key="quotaRequestEnabled" ${settings.quotaRequestEnabled ? "checked" : ""}>
+            <span class="switch__track"><span class="switch__knob"></span></span>
           </label>
         </div>
         <div class="admin-hint">分片大小只影响新上传；回收站填 0 表示不自动清理（仍可手动清空）。</div>
@@ -4278,6 +5074,7 @@ export function renderAdmin(root, { tab } = {}) {
           await refreshMeta();
         }
         if (payload.autoUpdateCheck !== undefined) await refreshMeta();
+        if (payload.quotaRequestEnabled !== undefined) await refreshMeta();
         void res;
       } catch (err) {
         Toast.error(err.message);
@@ -6287,6 +7084,8 @@ export function renderAdmin(root, { tab } = {}) {
     else if (name === "users") showUsers();
     else if (name === "audit") showAudit(state.auditSection);
     else if (name === "feedback") showFeedback();
+    else if (name === "quota") showQuotaRequests();
+    else if (name === "tasks") showTasks();
     else if (name === "logs") showLogs();
     else if (name === "storage") showStorage();
     else if (name === "mail") showMail();

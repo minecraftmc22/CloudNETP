@@ -594,7 +594,7 @@ def send_files(
         )
         or 0
     )
-    if (receiver.used_bytes or 0) + staged_other + total > (receiver.quota_bytes or 0):
+    if (receiver.used_bytes or 0) + staged_other + total > quota_service.limit_bytes(receiver):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "对方空间不足，先让他清理一下")
 
     name, _, count = _summary(nodes)
@@ -737,7 +737,7 @@ def accept_send(db: Session, user: User, qt: QuickTransfer) -> list[Node]:
                 ).all()
             )
         )
-    if (user.used_bytes or 0) + total > (user.quota_bytes or 0):
+    if (user.used_bytes or 0) + total > quota_service.limit_bytes(user):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "你的空间不够存放这些文件，先清理一下")
 
     parent = inbox_folder(db, user)
@@ -1448,7 +1448,7 @@ def pickup_save(
     if not entries:
         raise HTTPException(status.HTTP_410_GONE, "这条取件码里没有可取的文件了")
     total = sum(int(entry["node"].size or 0) for entry in entries)
-    if (user.used_bytes or 0) + total > (user.quota_bytes or 0):
+    if (user.used_bytes or 0) + total > quota_service.limit_bytes(user):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "你的空间不够存放这些文件，先清理一下")
 
     created: list[Node] = []

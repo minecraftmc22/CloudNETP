@@ -75,13 +75,14 @@ def main() -> int:
 
     init_db()
     db = SessionLocal()
-    admin = db.query(User).filter(User.role == 1).order_by(User.id).first()
+    # 0.7.0 起普通用户不再有后台角色；本脚本只直接调 AI 工具，任选一个普通账号即可
+    admin = db.query(User).order_by(User.id).first()
     if admin is None:
-        raise SystemExit("库里没有管理员")
+        raise SystemExit("库里没有用户")
 
     stamp = str(int(time.time()))
     # 收件人：没有第二个用户就造一个（只在这个临时库里）
-    receiver = db.query(User).filter(User.role != 1, User.id != admin.id).first()
+    receiver = db.query(User).filter(User.id != admin.id).first()
     if receiver is None:
         from app.security import hash_password
 
@@ -109,6 +110,11 @@ def main() -> int:
         db.commit()
         return node
 
+    def confirm(ids: list[int], permanent: bool = False) -> dict:
+        db.expire_all()
+        user = db.get(User, admin_id)
+        return ai_service.confirm_delete_nodes(db, user, ids, permanent=permanent)
+
     f1 = make_file(f"AI删除样本-{stamp}.txt")
     folder = ns.create_folder(db, admin, None, f"AI删除目录-{stamp}")
     db.commit()
@@ -133,11 +139,21 @@ def main() -> int:
     still = db.query(Node).filter(Node.id == f1_id).first()
     check("文件没被动", still is not None and still.deleted_at is None, "")
 
-    print("\n[B] 默认进回收站")
+    print("\n[B] 默认进回收站（先确认气泡再执行）")
     out = ai_service.run_tool_safe(
         admin.id, "delete_item", {"paths": [f1.name]}, {"delete": True}
     )
-    check("回报已放进回收站", "回收站" in out.text and "还原" in out.text, out.text[:80])
+    card = (out.cards or [{}])[0] if out.cards else {}
+    check(
+        "删除工具返回确认气泡而不是立刻删除",
+        card.get("kind") == "delete_confirm" and bool(card.get("items")),
+        out.text[:90],
+    )
+    db.expire_all()
+    row = db.query(Node).filter(Node.id == f1_id).first()
+    check("用户确认前文件没有被删", row is not None and row.deleted_at is None, "")
+    res = confirm([f1_id])
+    check("点击删除后放进回收站", "回收站" in res["message"] and "还原" in res["message"], res["message"][:80])
     db.expire_all()
     row = db.query(Node).filter(Node.id == f1_id).first()
     check("节点还在、带删除标记", row is not None and row.deleted_at is not None, "")
@@ -148,6 +164,8 @@ def main() -> int:
     out = ai_service.run_tool_safe(
         admin.id, "delete_item", {"paths": [folder.name]}, {"delete": True}
     )
+    check("文件夹也走确认气泡", bool(out.cards and out.cards[0].get("items")), out.text[:80])
+    confirm([folder_id])
     db.expire_all()
     kids = db.query(Node).filter(Node.parent_id == folder_id).all()
     check("父目录进回收站", db.get(Node, folder_id).deleted_at is not None, "")
@@ -160,7 +178,9 @@ def main() -> int:
     out = ai_service.run_tool_safe(
         admin.id, "delete_item", {"paths": [f3.name], "permanent": True}, {"delete": True}
     )
-    check("回报无法恢复", "无法恢复" in out.text, out.text[:70])
+    check("彻底删除同样先确认", bool(out.cards and out.cards[0].get("permanent") is True), out.text[:80])
+    res = confirm([f3_id], permanent=True)
+    check("确认后回报无法恢复", "无法恢复" in res["message"], res["message"][:70])
     db.expire_all()
     check("节点行被删掉", db.query(Node).filter(Node.id == f3_id).first() is None, "")
     blob_after = db.query(Blob).filter(Blob.sha256 == f3_sha).first()
@@ -195,6 +215,8 @@ def main() -> int:
     out = ai_service.run_tool_safe(
         admin.id, "delete_item", {"paths": [f4.name]}, {"delete": True}
     )
+    res = confirm([f4_id])
+    check("样本已确认移入回收站", res.get("trashed", 0) >= 1, str(res)[:80])
     out = ai_service.run_tool_safe(admin.id, "empty_trash", {"confirm": True}, {"delete": True})
     check("回报已彻底删除", "彻底删除" in out.text, out.text[:70])
     db.expire_all()

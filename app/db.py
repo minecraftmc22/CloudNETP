@@ -264,6 +264,8 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "oauth_google": "VARCHAR(128) NULL",
         "oauth_github": "VARCHAR(64) NULL",
         "oauth_microsoft": "VARCHAR(255) NULL",
+        # 任务奖励等额外空间；老库补列后为 0（有效配额 = quota_bytes + bonus_quota_bytes）
+        "bonus_quota_bytes": "BIGINT NOT NULL DEFAULT 0",
         # 放最后：backfill 要用上面的 oauth_* 列，老库必须先把它们补齐
         "password_set": "BOOLEAN NOT NULL DEFAULT 1",
     },
