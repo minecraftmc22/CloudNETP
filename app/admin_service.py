@@ -82,6 +82,9 @@ def actor_names(db: Session, ids) -> dict[int, str]:
 # 概览
 # --------------------------------------------------------------------------- #
 def overview(db: Session) -> dict:
+    # 顶上展示的全站配额要用最新有效值：先回收到期的限时奖励再统计
+    quota_service.expire_due_grants(db)
+    db.commit()
     now = utcnow()
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     week_ago = now - timedelta(days=7)
@@ -238,6 +241,9 @@ def _clamp_page(page: int, page_size: int) -> tuple[int, int]:
 def list_users(
     db: Session, *, query: str = "", state: str = "all", page: int = 1, page_size: int = 20
 ) -> dict:
+    # 列表里的 quotaBytes / bonusQuotaBytes 必须是回收过期奖励后的值
+    quota_service.expire_due_grants(db)
+    db.commit()
     page, page_size = _clamp_page(page, page_size)
     text = (query or "").strip()
     conds = []
@@ -356,6 +362,9 @@ def list_users(
 
 def user_row(db: Session, user: User) -> dict:
     """单个用户的完整行数据（改配额后回传给前端，省一次列表请求）。"""
+    quota_service.expire_due_grants(db, user.id)
+    db.commit()
+    user = db.get(User, user.id, populate_existing=True) or user
     files = int(
         db.scalar(
             select(func.count())

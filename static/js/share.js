@@ -9,6 +9,11 @@ import { registerPwa } from "./pwa.js";
 import { H, getLang, initI18n, langTag, normalizeLang, setLang, t } from "./i18n.js";
 import { renderMarkdown } from "./ui/markdown.js";
 import { mountOffice, OFFICE_KINDS } from "./ui/office.js";
+import {
+  applySiteAppearance,
+  applyUserAppearance,
+  bootstrapPublicTheme,
+} from "./public-theme.js";
 
 registerPwa();
 initI18n();
@@ -20,23 +25,8 @@ let code = codeFromUrl;
 let meta = null;
 let trail = []; // 文件夹导航栈 [{id, name}]
 
-/* ---------------- 主题 ---------------- */
-(function applyTheme() {
-  const el = document.documentElement;
-  let cached = null;
-  try {
-    cached = JSON.parse(localStorage.getItem("cn:appearance") || "null");
-  } catch {
-    cached = null;
-  }
-  const preferDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const mode = cached?.themeMode ?? 2;
-  const theme = mode === 0 ? "light" : mode === 1 ? "dark" : preferDark ? "dark" : "light";
-  el.dataset.theme = theme;
-  el.dataset.wallpaper = cached?.wallpaper || "sakura";
-  if (cached?.accentColor) el.style.setProperty("--accent-user", cached.accentColor);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#150f21" : "#fdf4fa");
-})();
+/* ---------------- 主题（与主应用共用同一套外观规则） ---------------- */
+bootstrapPublicTheme();
 
 /* ---------------- 工具 ---------------- */
 const esc = (v) =>
@@ -168,11 +158,28 @@ function loadMe() {
     .then((res) => (res.ok ? res.json() : null))
     .then((data) => {
       me = data || null;
+      // 登录用户按账号设置上色，和主应用一致
+      applyUserAppearance(me?.user?.settings);
     })
     .catch(() => {
       me = null;
     });
   return mePromise;
+}
+
+/** 站点默认外观（管理员在后台「默认外观」里配的）；匿名访客与主应用登录页一致 */
+let siteMetaLoaded = false;
+async function loadSiteAppearance() {
+  if (siteMetaLoaded) return;
+  siteMetaLoaded = true;
+  try {
+    const res = await fetch("/api/meta", { credentials: "include" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!me?.user?.settings) applySiteAppearance(data);
+  } catch {
+    /* 站点外观拉不到就保持默认深色纯底 */
+  }
 }
 
 /** 登录后回到当前分享页（带提取码的链接也要原样带回来） */
@@ -456,7 +463,8 @@ function previewMarkup(share, nodeId = null) {
   switch (share.previewKind) {
     case "image":
       return `<div class="share-preview share-preview--image">
-          <img src="${src}" alt="${esc(share.name)}">
+          <span class="share-preview__fallback" aria-hidden="true">${icon("i-file")}</span>
+          <img src="${src}" alt="${esc(share.name)}" data-preview-img>
         </div>`;
     case "video":
       return `<div class="share-preview share-preview--video">
@@ -503,6 +511,20 @@ function previewMarkup(share, nodeId = null) {
 /** 文本 / Markdown / Office 需要额外拉数据，单文件页与列表预览弹层共用 */
 function hydratePreview(container, share, nodeId = null) {
   const params = nodeId ? { nodeId } : {};
+
+  if (share.previewKind === "image") {
+    // 图片挂了（假数据 / 链接失效 / 格式不对）别摆破图图标：整个换成文件图标占位
+    const img = container.querySelector("[data-preview-img]");
+    if (img) {
+      const fallback = () => {
+        img.closest(".share-preview")?.classList.add("is-img-broken");
+        img.remove();
+      };
+      img.addEventListener("error", fallback, { once: true });
+      // 缓存里的失败图不会补发 error 事件，绑定完主动查一次
+      if (img.complete && img.naturalWidth === 0) fallback();
+    }
+  }
 
   if (share.previewKind === "text") {
     const pre = container.querySelector("[data-text]");
@@ -886,14 +908,15 @@ async function syncAccountLang() {
 
 async function boot() {
   const langTask = syncAccountLang(); // 与首个请求并行，别为语言多等一个来回
+  const metaTask = loadSiteAppearance();
   if (!token) {
-    await langTask;
+    await Promise.all([langTask, metaTask]);
     renderError("链接不完整", "请确认分享链接是否复制完整。");
     return;
   }
   try {
     const data = await request("");
-    await langTask;
+    await Promise.all([langTask, metaTask]);
     meta = data.share;
     document.title = t("{name} · 分享", { name: shareName(meta) });
     document.querySelector("[data-brand]").textContent = t("CloudNETP 分享");
@@ -915,7 +938,7 @@ async function boot() {
     }
     await enter();
   } catch (err) {
-    await langTask;
+    await Promise.all([langTask, metaTask]);
     if (err.status === 403) renderError("分享已被禁止访问", err.message || "该文件因违规被管理员禁止分享。");
     else if (err.status === 410) renderError("分享已失效", err.message);
     else if (err.status === 404) renderError("分享不存在", "链接可能输入有误，或者分享者已取消分享。");

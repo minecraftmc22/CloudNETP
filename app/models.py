@@ -702,7 +702,7 @@ class TaskCompletion(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
-        Index("idx_task_comp_cycle", "task_id", "user_id", "period_key"),
+        UniqueConstraint("task_id", "user_id", "period_key", name="uq_task_completion_cycle"),
         Index("idx_task_comp_user", "user_id", "created_at"),
         Index("idx_task_comp_status", "status", "created_at"),
     )

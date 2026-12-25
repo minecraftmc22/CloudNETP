@@ -3,7 +3,7 @@
  */
 import { api, ApiError, formatBytes } from "./api.js";
 import { H } from "./i18n.js";
-import { applyStatic, initI18n, setLang, t, watchI18n } from "./i18n.js";
+import { applyStatic, getLang, initI18n, setLang, t, watchI18n } from "./i18n.js";
 import { appVersion, store } from "./store.js";
 import {
   applyAppearance,
@@ -221,7 +221,7 @@ const NAV_ITEMS = [
   { group: "空间" },
   { route: "files", label: "我的文件", icon: "i-folder" },
   { route: "shares", label: "我的分享", icon: "i-share", desktopOnly: true },
-  { route: "quick", label: "快传", icon: "i-bolt" },
+  { route: "quick", label: "快传", icon: "i-bolt", shortEn: "Quick" },
   { route: "trash", label: "回收站", icon: "i-trash", desktopOnly: true },
   { group: "互动" },
   { route: "chat", label: "聊天", icon: "i-chat", badge: true },
@@ -555,7 +555,9 @@ async function bootAdminFlow() {
 function enterAdminApp(ctx) {
   const admin = ctx?.admin || {};
   const settings = admin.settings || {};
-  const showMascot = settings.mascot?.show !== false;
+  // 后台卡片铺满整宽、右侧不留看板娘留白（0.8.2 起的约定），她的右下角
+  // 悬浮位正好压在卡片保存按钮上 —— 后台默认收起，个人设置里可再打开
+  const showMascot = settings.mascot?.show === true;
   const adminUser = {
     id: admin.id,
     username: admin.username,
@@ -620,8 +622,8 @@ function enterAdminApp(ctx) {
   }
   setupMascot(adminUser);
   route();
-  syncAdminMascotGutter();
-  window.setTimeout(syncAdminMascotGutter, 500);
+  scheduleMascotGuard();
+  window.setTimeout(scheduleMascotGuard, 500);
   stopPetals();
   startPetals();
   updateThemeIcon();
@@ -836,7 +838,6 @@ function enterApp(user) {
   }
   delete document.documentElement.dataset.adminMode;
   delete document.documentElement.dataset.adminEdition;
-  document.documentElement.style.removeProperty("--admin-mascot-gutter");
   hideBanNotice();
   store.set({ user, admin: null, navCollapsed: !!user.settings?.navCollapsed });
   // 账号里存的语言优先于本机设置（换设备也能跟上）
@@ -976,6 +977,9 @@ function renderNav() {
       // 高亮只认「自己的那一页」，翻别人主页时侧栏不该亮着
       const href = item.route === "profile" && user ? `#/profile/${user.id}` : `#/${item.route}`;
       const active = item.route === "profile" ? Boolean(href) && location.hash === href : current === item.route;
+      // 手机底部栏一格只有 ~60px：英文「Quick Transfer」整词放不下，
+      // 底部标签换短词（侧栏 / 悬浮提示仍是全文）
+      const navLabel = getLang() === "en-US" && item.shortEn ? item.shortEn : t(item.label);
       const cls = [
         "nav-item",
         active ? "is-active" : "",
@@ -987,9 +991,9 @@ function renderNav() {
       return H`
         <a class="${cls}"
            href="${href}" data-route="${item.route}" data-tip="${t(item.label)}"
-           aria-label="${t(item.label)}" ${active ? 'aria-current="page"' : ""}>
+           aria-label="${navLabel}" ${active ? 'aria-current="page"' : ""}>
           <svg class="icon"><use href="#${item.icon}"/></svg>
-          <span class="nav-item__label">${t(item.label)}</span>
+          <span class="nav-item__label">${navLabel}</span>
           ${item.badge ? H`<span class="nav-item__badge" data-nav-badge hidden>0</span>` : ""}
         </a>`;
     }).join("")}
@@ -1170,7 +1174,7 @@ function route() {
   document.title = `${t(TITLES[name])} · ${siteTitle()}`;
   // 网盘 ↔ 管理后台页签切换时，铃铛角标要换成对应口径（user / admin）
   syncNoticeScope();
-  syncAdminMascotGutter();
+  scheduleMascotGuard();
   document.querySelectorAll(".nav-item").forEach((item) => {
     // 「个人主页」还带 id 子段：看别人的主页时不该亮成自己的
     const on =
@@ -1371,8 +1375,6 @@ function setupEmailTip() {
 let mascotTimer = 0;
 let bubbleTimer = 0;
 let mascotLive = null;
-let mascotGutterHooked = false;
-let mascotGutterObserver = null;
 
 function saySomething() {
   const bubble = el("mascot-bubble");
@@ -1383,25 +1385,63 @@ function saySomething() {
   bubbleTimer = window.setTimeout(() => bubble.classList.remove("is-on"), 5200);
 }
 
-/** 后台看板娘在右侧时按实际占位写入内容区安全留白；拖到左侧/隐藏时取消留白 */
-function syncAdminMascotGutter() {
-  const root = document.documentElement;
-  if (!isAdminContext() || window.innerWidth <= 720) {
-    root.style.removeProperty("--admin-mascot-gutter");
-    return;
-  }
+/**
+ * 看板娘遮挡保护：她压住内容区的主按钮 / 表单控件（.btn、输入框、下拉）
+ * 时自动收起，挪开后恢复。后台卡片 0.8.2 起铺满整宽、右侧不留白
+ * （admin.css「后台卡片铺满内容区」），所以后台默认不显示看板娘
+ * （个人设置里可重新打开），前台则靠这条遮挡规则兜底；
+ * 0.8.6 之前写在 :root 上的 --admin-mascot-gutter 没有 CSS 消费，已移除。
+ */
+const MASCOT_GUARD_SELECTOR =
+  ".btn, input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea, [role='button']";
+let mascotGuardRaf = 0;
+let mascotGuardHooked = false;
+let mascotGuardObserver = null;
+
+/** 遮挡判定每帧最多跑一次：拖动 / 缩放 / 视图重画都会连发 */
+function scheduleMascotGuard() {
+  if (mascotGuardRaf) return;
+  mascotGuardRaf = window.requestAnimationFrame(() => {
+    mascotGuardRaf = 0;
+    syncMascotGuard();
+  });
+}
+
+function syncMascotGuard() {
   const mascot = el("mascot");
-  if (!mascot || mascot.classList.contains("is-hidden")) {
-    root.style.setProperty("--admin-mascot-gutter", "0px");
+  if (!mascot) return;
+  if (
+    mascot.classList.contains("is-hidden") ||
+    mascot.classList.contains("is-embedded") || // 云奈 页里的看板娘站在自己的舞台内
+    mascot.classList.contains("is-locked") || // 锁定 = 用户主动要她穿透悬浮，别再收
+    window.innerWidth <= 720 // 手机上 CSS 直接 display:none
+  ) {
+    mascot.classList.remove("is-guarded");
     return;
   }
+  mascot.classList.toggle("is-guarded", mascotCoversControls(mascot));
+}
+
+/** 采样看板娘矩形内的点，看底下第一层是不是真的会被挡住的主按钮 / 输入控件 */
+function mascotCoversControls(mascot) {
   const rect = mascot.getBoundingClientRect();
-  if (!rect.width || !rect.height) {
-    root.style.setProperty("--admin-mascot-gutter", "0px");
-    return;
+  if (!rect.width || !rect.height) return false;
+  const stepX = Math.max(24, rect.width / 5);
+  const stepY = Math.max(28, rect.height / 6);
+  for (let x = rect.left + 6; x <= rect.right - 6; x += stepX) {
+    for (let y = rect.top + 6; y <= rect.bottom - 6; y += stepY) {
+      // 第一层才是用户看得到、点得到的元素；再往下的都被面板盖住了，不算
+      const under = document.elementsFromPoint(x, y).find((n) => n !== mascot && !mascot.contains(n));
+      if (!under) continue;
+      const hit = under.closest?.(MASCOT_GUARD_SELECTOR);
+      if (!hit || mascot.contains(hit)) continue;
+      const cs = getComputedStyle(hit);
+      // hover 才浮现的行内小按钮（tile__more / frow__more）平时是透明的，不算被挡
+      if (cs.pointerEvents === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.15) continue;
+      return true;
+    }
   }
-  const gutter = rect.left >= window.innerWidth / 2 ? window.innerWidth - rect.left + 12 : 0;
-  root.style.setProperty("--admin-mascot-gutter", `${Math.max(0, Math.round(gutter))}px`);
+  return false;
 }
 
 function setupMascot(user) {
@@ -1424,14 +1464,18 @@ function setupMascot(user) {
     onChat: () => toggleMascotChat(),
     onClose: () => hideMascot(),
   });
-  if (!mascotGutterHooked) {
-    mascotGutterHooked = true;
-    window.addEventListener("pointerup", () => syncAdminMascotGutter(), { passive: true });
-    if ("ResizeObserver" in window) {
-      mascotGutterObserver = new ResizeObserver(() => syncAdminMascotGutter());
-      mascotGutterObserver.observe(mascot);
+  if (!mascotGuardHooked) {
+    mascotGuardHooked = true;
+    window.addEventListener("pointerup", () => scheduleMascotGuard(), { passive: true });
+    // 滚轮 / 滑杆改大小、设置页开关切换都会广播这个事件
+    window.addEventListener("mascot:resize", scheduleMascotGuard);
+    // 视图重画（打开任务编辑器、扩容表单提交后收起…）后重新判定一次
+    if ("MutationObserver" in window) {
+      mascotGuardObserver = new MutationObserver(scheduleMascotGuard);
+      mascotGuardObserver.observe(document.body, { childList: true, subtree: true });
     }
   }
+  scheduleMascotGuard();
   // 先问一次 AI 总开关：关掉时把「对话」按钮收起来（拉不到就按开启处理）
   primeChatConfig();
 
@@ -1445,7 +1489,7 @@ function setupMascot(user) {
 /** 看板娘操作条上的「关闭」：收起并记进用户设置，下次登录也不再冒出来 */
 function hideMascot() {
   el("mascot")?.classList.add("is-hidden");
-  syncAdminMascotGutter();
+  scheduleMascotGuard();
   const user = store.get().user;
   if (user) {
     patchSettingsLocal({ showMascot: false });
@@ -1521,7 +1565,7 @@ window.addEventListener("hashchange", () => {
   route();
 });
 window.addEventListener("resize", () => {
-  syncAdminMascotGutter();
+  scheduleMascotGuard();
   const seg = document.querySelector(".segmented__thumb");
   if (seg) {
     const btn = seg.parentElement.querySelector(".segmented__btn.is-active");

@@ -43,6 +43,7 @@ import {
 import { getMascotScale, isMascotWheelZoom, setMascotScale, setMascotWheelZoom } from "../ui/live2d.js";
 import { askDesktopPermission, desktopPermission, resetNotifierCursor } from "../ui/notify.js";
 import { isMascotLocked, setMascotLocked } from "../ui/mascot-actions.js";
+import { bindScrollFade } from "../ui/scroll-fade.js";
 import { showTutorial } from "./tutorial.js";
 import { mountAiSettings } from "../ui/ai-config.js";
 import { fuzzyScore, highlight, splitTokens } from "../ui/fuzzy.js";
@@ -2520,6 +2521,13 @@ export function renderSettings(root, { tab } = {}) {
       if (key === "notifyInapp" || key === "notifyDesktop") resetNotifierCursor();
       if (key === "showMascot") {
         document.getElementById("mascot")?.classList.toggle("is-hidden", !input.checked);
+        // 遮挡保护重新判定：开着时如果正好压住主按钮，guard 会把她再收起并提示
+        window.dispatchEvent(new CustomEvent("mascot:resize"));
+        window.setTimeout(() => {
+          if (input.checked && document.getElementById("mascot")?.classList.contains("is-guarded")) {
+            Toast.info(t("看板娘正好压住了页面按钮，已自动避开；拖动她的位置或换个页面就能看到"));
+          }
+        }, 120);
       }
       if (key === "webdavEnabled") {
         // 关掉后地址与凭据先收起来，避免"关了还能复制"的错觉
@@ -2756,6 +2764,8 @@ export function renderSettings(root, { tab } = {}) {
   const tabSeg = root.querySelector("[data-settings-tabs]");
   const tabThumb = root.querySelector("[data-tab-thumb]");
   const panes = [...root.querySelectorAll("[data-settings-pane]")];
+  // 页签条横向滚动时两端渐隐提示（0.8.6 视觉修复 L6）；监听绑在元素上，随视图一起回收
+  bindScrollFade(tabSeg?.parentElement);
 
   function layoutTabs() {
     const active = tabBtns.find((b) => b.classList.contains("is-active"));

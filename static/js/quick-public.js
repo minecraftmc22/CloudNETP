@@ -8,6 +8,11 @@
  */
 import { registerPwa } from "./pwa.js";
 import { H, initI18n, langTag, t } from "./i18n.js";
+import {
+  applySiteAppearance,
+  applyUserAppearance,
+  bootstrapPublicTheme,
+} from "./public-theme.js";
 
 registerPwa();
 initI18n();
@@ -16,25 +21,8 @@ const root = document.getElementById("quick-root");
 const dropToken = (location.pathname.match(/\/drop\/([^/?#]+)/) || [])[1] || "";
 const mode = dropToken ? "drop" : "pickup";
 
-/* ---------------- 主题（与分享页同一套兜底） ---------------- */
-(function applyTheme() {
-  const el = document.documentElement;
-  let cached = null;
-  try {
-    cached = JSON.parse(localStorage.getItem("cn:appearance") || "null");
-  } catch {
-    cached = null;
-  }
-  const preferDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const themeMode = cached?.themeMode ?? 2;
-  const theme = themeMode === 0 ? "light" : themeMode === 1 ? "dark" : preferDark ? "dark" : "light";
-  el.dataset.theme = theme;
-  el.dataset.wallpaper = cached?.wallpaper || "sakura";
-  if (cached?.accentColor) el.style.setProperty("--accent-user", cached.accentColor);
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", theme === "dark" ? "#150f21" : "#fdf4fa");
-})();
+/* ---------------- 主题（与主应用共用同一套外观规则） ---------------- */
+bootstrapPublicTheme();
 
 /* ---------------- 工具 ---------------- */
 const esc = (v) =>
@@ -553,10 +541,15 @@ function renderDrop(data) {
 /* ================================================================== */
 async function boot() {
   document.documentElement.lang = langTag();
+  const metaPromise = fetch("/api/meta", { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null);
+  // 取件码页面也要知道当前登录用户：登录用户按自己的外观设置上色
+  const userPromise = currentUser();
+  const [brand, user] = await Promise.all([metaPromise, userPromise]);
+  if (user?.settings) applyUserAppearance(user.settings);
+  else applySiteAppearance(brand);
   try {
-    const brand = await fetch("/api/meta", { credentials: "same-origin" })
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null);
     const name = brand?.appName;
     if (name) {
       document.querySelectorAll("[data-brand]").forEach((el) => (el.textContent = name));
@@ -568,7 +561,6 @@ async function boot() {
 
   if (mode === "drop") {
     // 上传必须登录：先问一次当前账号，未登录直接给登录入口（带 next 跳回来）
-    const user = await currentUser();
     if (!user) {
       renderLoginGate("login");
       return;

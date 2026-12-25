@@ -15,6 +15,7 @@ import { Dialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
 import { copyText } from "../ui/share.js";
 import { refreshNoticeBadge } from "../ui/notice.js";
+import { bindScrollFade } from "../ui/scroll-fade.js";
 import { Toast } from "../ui/toast.js";
 import { passwordProblem } from "../password.js";
 import { checkForUpdates, updateResultHtml, applyResultHtml } from "../ui/update.js";
@@ -78,6 +79,18 @@ const AUDIT_TABS = [
   { id: "appeals", label: "申诉审核", icon: "i-shield" },
   { id: "ai", label: "AI 审核", icon: "i-spark" },
 ];
+
+/** 任务中心子视图：支持 #/admin/tasks/submissions 与 ?view=submissions 深链 */
+function adminTaskViewFromHash() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [path, query = ""] = raw.split("?");
+  const parts = path.split("/");
+  if (parts[0] === "admin" && parts[1] === "tasks") {
+    if (parts[2] === "submissions") return "submissions";
+    if (new URLSearchParams(query).get("view") === "submissions") return "submissions";
+  }
+  return "list";
+}
 
 const PAGE_SIZE = 20;
 const LOG_PAGE_SIZE = 30;
@@ -836,9 +849,10 @@ export function renderAdmin(root, { tab } = {}) {
     (item) => (!item.superOnly || isSuperAdmin()) && (!item.perm || adminCan(item.perm))
   );
   const fallbackTab = visibleTabs[0]?.id || "personal";
+  const resolvedTab = visibleTabs.some((x) => x.id === initialTab) ? initialTab : fallbackTab;
   const state = {
     // 消息中心的通知可以直达某个页签（#/admin/reports），未知值退回首个可用页签
-    tab: visibleTabs.some((x) => x.id === initialTab) ? initialTab : fallbackTab,
+    tab: resolvedTab,
     editingAdminId: null,
     admins: null,
     catalog: null,
@@ -853,7 +867,8 @@ export function renderAdmin(root, { tab } = {}) {
     appeals: { page: 1, filter: "pending", total: 0 },
     feedback: { page: 1, filter: "pending", total: 0 },
     quota: { page: 1, filter: "pending", total: 0 },
-    tasksView: "list",
+    // 待审核任务通知 / 磁贴直达「提交审核」子视图；旧链接 #/admin/tasks 仍是任务列表
+    tasksView: resolvedTab === "tasks" ? adminTaskViewFromHash() : "list",
     taskSubs: { page: 1, filter: "pending", total: 0 },
     logs: { page: 1, query: "", action: "", userId: null, username: "", total: 0 },
   };
@@ -885,6 +900,8 @@ export function renderAdmin(root, { tab } = {}) {
   const subEl = root.querySelector("[data-sub]");
   const nav = root.querySelector("[data-tabs]");
   const navBtns = [...nav.querySelectorAll("[data-tab]")];
+  // 窄屏分类栏横向滚动：两端渐隐提示还有更多分类（0.8.6 视觉修复 L3）
+  bindScrollFade(nav.parentElement);
   let personalCleanup = null;
 
   /* 二级标签行吸顶时才铺玻璃底色（设置页 / 审核页共用）：
@@ -2317,6 +2334,7 @@ export function renderAdmin(root, { tab } = {}) {
               validate: (value) => {
                 const num = Number(value);
                 if (!String(value).trim() || !Number.isFinite(num) || num <= 0) return t("请输入大于 0 的数字");
+                if (num < 1) return t("批准额度至少为 1 GB");
                 if (num > 102400) return t("配额不能超过 102400 GB");
                 return null;
               },
@@ -2430,14 +2448,18 @@ export function renderAdmin(root, { tab } = {}) {
     const repeat = current.repeatType || "once";
     const rewardGb = task ? Math.round((task.rewardBytes / GB) * 100) / 100 : 1;
     const expireDays = task?.rewardExpireDays ?? 0;
-    const uploadMetric = cond.metric || "count";
+    const stats = task?.stats || {};
+    const locked = Boolean(task && Number(stats.total || 0) > 0);
+    const uploadMetric = type === "upload" ? cond.metric || "count" : "count";
     const uploadTarget =
-      uploadMetric === "bytes"
-        ? Math.round((Number(cond.target || 0) / MB) * 100) / 100
-        : Number(cond.target || 10);
-    const shareAction = cond.action || "create";
-    const shareTarget = Number(cond.target || 1);
-    const profileItems = cond.items || [];
+      type === "upload"
+        ? uploadMetric === "bytes"
+          ? Math.round((Number(cond.target || 10 * MB) / MB) * 100) / 100
+          : Number(cond.target || 10)
+        : 10;
+    const shareAction = type === "share" ? cond.action || "create" : "create";
+    const shareTarget = type === "share" ? Number(cond.target || 1) : 1;
+    const profileItems = type === "profile" ? cond.items || [] : [];
     const option = (value, label, selected) =>
       `<option value="${escapeHtml(value)}" ${value === selected ? "selected" : ""}>${escapeHtml(t(label))}</option>`;
     return H`
@@ -2450,9 +2472,10 @@ export function renderAdmin(root, { tab } = {}) {
           </label>
           <label class="field">
             <span class="field__label">${t("任务类型")}</span>
-            <select class="selectbox" data-task-field="taskType">
+            <select class="selectbox" data-task-field="taskType" ${locked ? "disabled" : ""}>
               ${Object.entries(TASK_TYPE_LABELS).map(([value, label]) => option(value, label, type)).join("")}
             </select>
+            ${locked ? H`<span class="field__hint">${t("任务已有记录，任务类型与重复周期不可修改")}</span>` : ""}
           </label>
           <label class="field">
             <span class="field__label">${t("奖励容量（GB）")}</span>
@@ -2470,7 +2493,7 @@ export function renderAdmin(root, { tab } = {}) {
           </label>
           <label class="field">
             <span class="field__label">${t("重复周期")}</span>
-            <select class="selectbox" data-task-field="repeatType">
+            <select class="selectbox" data-task-field="repeatType" ${locked ? "disabled" : ""}>
               ${Object.entries(TASK_REPEAT_LABELS).map(([value, label]) => option(value, label, repeat)).join("")}
             </select>
           </label>
@@ -2492,47 +2515,52 @@ export function renderAdmin(root, { tab } = {}) {
               placeholder="${t("用户在任务卡片里看到的具体要求或阅读内容")}">${escapeHtml(current.description || "")}</textarea>
           </label>
         </div>
-        <div class="admin-form-grid" data-cond-group="upload" ${type === "upload" ? "" : "hidden"}>
-          <label class="field">
-            <span class="field__label">${t("上传条件")}</span>
-            <select class="selectbox" data-cond="metric">
-              ${option("count", "上传文件数", uploadMetric)}
-              ${option("bytes", "累计上传大小（MB）", uploadMetric)}
-            </select>
-          </label>
-          <label class="field">
-            <span class="field__label" data-cond-target-label>${uploadMetric === "bytes" ? t("目标大小（MB）") : t("目标文件数")}</span>
-            <span class="textbox"><input type="number" min="1" step="1" data-cond="targetNum" value="${uploadTarget}"></span>
-          </label>
-        </div>
-        <div class="admin-form-grid" data-cond-group="share" ${type === "share" ? "" : "hidden"}>
-          <label class="field">
-            <span class="field__label">${t("分享行为")}</span>
-            <select class="selectbox" data-cond="action">
-              ${option("create", "创建分享", shareAction)}
-              ${option("save", "转存他人分享", shareAction)}
-            </select>
-          </label>
-          <label class="field">
-            <span class="field__label">${t("目标次数")}</span>
-            <span class="textbox"><input type="number" min="1" step="1" data-cond="targetNum" value="${shareTarget}"></span>
-          </label>
-        </div>
-        <div class="admin-form-grid" data-cond-group="profile" ${type === "profile" ? "" : "hidden"}>
-          <div class="field" style="grid-column:1/-1">
-            <span class="field__label">${t("需要完成的资料项")}</span>
-            <div class="task-checks">
-              ${Object.entries(PROFILE_LABELS)
-                .map(
-                  ([key, label]) =>
-                    H`<label class="task-check">
-                      <input type="checkbox" data-cond="profileItem" value="${key}" ${profileItems.includes(key) ? "checked" : ""}>
-                      <span>${escapeHtml(t(label))}</span>
-                    </label>`
-                )
-                .join("")}
+        {/* 条件分组统一放在一个预留高度的容器里：切换任务类型时显隐分组
+            不会把下方的「启用任务 / 保存」顶得上下跳（0.8.6 视觉修复 M4） */}
+        <div class="admin-cond-zone" data-cond-zone>
+          <div class="admin-form-grid" data-cond-group="upload" ${type === "upload" ? "" : "hidden"}>
+            <label class="field">
+              <span class="field__label">${t("上传条件")}</span>
+              <select class="selectbox" data-cond="metric">
+                ${option("count", "上传文件数", uploadMetric)}
+                ${option("bytes", "累计上传大小（MB）", uploadMetric)}
+              </select>
+            </label>
+            <label class="field">
+              <span class="field__label" data-cond-target-label>${uploadMetric === "bytes" ? t("目标大小（MB）") : t("目标文件数")}</span>
+              <span class="textbox"><input type="number" min="1" step="1" data-cond="targetNum" value="${uploadTarget}"></span>
+            </label>
+          </div>
+          <div class="admin-form-grid" data-cond-group="share" ${type === "share" ? "" : "hidden"}>
+            <label class="field">
+              <span class="field__label">${t("分享行为")}</span>
+              <select class="selectbox" data-cond="action">
+                ${option("create", "创建分享", shareAction)}
+                ${option("save", "转存他人分享", shareAction)}
+              </select>
+            </label>
+            <label class="field">
+              <span class="field__label">${t("目标次数")}</span>
+              <span class="textbox"><input type="number" min="1" step="1" data-cond="targetNum" value="${shareTarget}"></span>
+            </label>
+          </div>
+          <div class="admin-form-grid" data-cond-group="profile" ${type === "profile" ? "" : "hidden"}>
+            <div class="field" style="grid-column:1/-1">
+              <span class="field__label">${t("需要完成的资料项")}</span>
+              <div class="task-checks">
+                ${Object.entries(PROFILE_LABELS)
+                  .map(
+                    ([key, label]) =>
+                      H`<label class="task-check">
+                        <input type="checkbox" data-cond="profileItem" value="${key}" ${profileItems.includes(key) ? "checked" : ""}>
+                        <span>${escapeHtml(t(label))}</span>
+                      </label>`
+                  )
+                  .join("")}
+              </div>
             </div>
           </div>
+          <p class="admin-cond-hint" data-cond-none hidden>${t("这类任务没有额外完成条件，用户直接点击完成即可")}</p>
         </div>
         <div class="setting-row">
           <div class="setting-row__main">
@@ -2558,14 +2586,16 @@ export function renderAdmin(root, { tab } = {}) {
     const taskType = val("taskType");
     const condition = {};
     if (taskType === "upload") {
-      const metric = editor.querySelector('[data-cond="metric"]').value;
-      const raw = Number(editor.querySelector('[data-cond="targetNum"]').value);
+      const group = editor.querySelector('[data-cond-group="upload"]');
+      const metric = group.querySelector('[data-cond="metric"]').value;
+      const raw = Number(group.querySelector('[data-cond="targetNum"]').value);
       if (!Number.isFinite(raw) || raw <= 0) throw new Error(t("请填写大于 0 的目标值"));
       condition.metric = metric;
       condition.target = metric === "bytes" ? Math.round(raw * MB) : Math.round(raw);
     } else if (taskType === "share") {
-      const action = editor.querySelector('[data-cond="action"]').value;
-      const raw = Number(editor.querySelector('[data-cond="targetNum"]').value);
+      const group = editor.querySelector('[data-cond-group="share"]');
+      const action = group.querySelector('[data-cond="action"]').value;
+      const raw = Number(group.querySelector('[data-cond="targetNum"]').value);
       if (!Number.isFinite(raw) || raw <= 0) throw new Error(t("请填写大于 0 的目标次数"));
       condition.action = action;
       condition.target = Math.round(raw);
@@ -2610,12 +2640,11 @@ export function renderAdmin(root, { tab } = {}) {
           ).join("")}
         </div>
         <div class="grow"></div>
-        <span class="admin-count" data-count></span>
       </div>
       <div data-body>${loading()}</div>`;
 
     const bodyEl = panel.querySelector("[data-body]");
-    const countEl = panel.querySelector("[data-count]");
+    const canManageTasks = adminCan("tasks.manage");
     let taskItems = [];
     let editing = null;
     let formOpen = false;
@@ -2624,6 +2653,11 @@ export function renderAdmin(root, { tab } = {}) {
       btn.addEventListener("click", () => {
         state.tasksView = btn.dataset.taskView;
         panel.querySelectorAll("[data-task-view]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        const targetHash =
+          state.tasksView === "submissions" ? "#/admin/tasks/submissions" : "#/admin/tasks";
+        if (location.hash !== targetHash) {
+          history.replaceState(null, "", `${location.pathname}${location.search}${targetHash}`);
+        }
         if (state.tasksView === "submissions") loadSubmissions();
         else loadTasks();
       });
@@ -2653,22 +2687,26 @@ export function renderAdmin(root, { tab } = {}) {
           done: stats.completed || 0,
         })}${stats.pending ? ` · ${t("待审核 {n} 次", { n: stats.pending })}` : ""}</div>
         <div class="fb-item__meta">${t("条件：{cond}", { cond: taskConditionText(task) })}</div>
-        <div class="fb-item__actions">
-          <button class="btn btn--subtle btn--sm" type="button" data-task-edit>${t("编辑")}</button>
-          <button class="btn btn--subtle btn--sm" type="button" data-task-toggle>${task.enabled ? t("停用") : t("启用")}</button>
-          <button class="btn btn--subtle btn--sm" type="button" data-task-del>${t("删除")}</button>
-        </div>
+        ${canManageTasks
+          ? H`<div class="fb-item__actions">
+              <button class="btn btn--subtle btn--sm" type="button" data-task-edit>${t("编辑")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-task-toggle>${task.enabled ? t("停用") : t("启用")}</button>
+              <button class="btn btn--subtle btn--sm" type="button" data-task-del>${t("删除")}</button>
+            </div>`
+          : ""}
       </article>`;
     }
 
     function paintTaskList() {
       bodyEl.innerHTML = H`
         <div class="admin-toolbar">
-          <button class="btn btn--accent btn--sm" type="button" data-task-new>${t("新建任务")}</button>
+          ${canManageTasks
+            ? H`<button class="btn btn--accent btn--sm" type="button" data-task-new>${t("新建任务")}</button>`
+            : ""}
           <div class="grow"></div>
           <span class="admin-count">${t("共 {n} 个任务", { n: taskItems.length })}</span>
         </div>
-        ${taskFormHtml(editing, formOpen)}
+        ${canManageTasks ? taskFormHtml(editing, formOpen) : ""}
         <div class="feedback-list admin-feedback">
           ${taskItems.length
             ? taskItems.map(rowHtml).join("")
@@ -2678,23 +2716,44 @@ export function renderAdmin(root, { tab } = {}) {
                 <div class="empty__desc">${t("点击「新建任务」配置签到、上传、分享、资料、阅读或人工审核任务")}</div>
               </div>`}
         </div>`;
-      countEl.textContent = t("共 {n} 个任务", { n: taskItems.length });
       setSub(t("{n} 个任务", { n: taskItems.length }));
-
       const editor = bodyEl.querySelector("[data-task-editor]");
       if (editor && formOpen) {
         const typeSel = editor.querySelector('[data-task-field="taskType"]');
+        const uploadGroup = editor.querySelector('[data-cond-group="upload"]');
+        const shareGroup = editor.querySelector('[data-cond-group="share"]');
+        const uploadMetricSel = uploadGroup.querySelector('[data-cond="metric"]');
+        const uploadTargetInput = uploadGroup.querySelector('[data-cond="targetNum"]');
+        const shareTargetInput = shareGroup.querySelector('[data-cond="targetNum"]');
+        const targetLabel = editor.querySelector("[data-cond-target-label]");
+        const condNone = editor.querySelector("[data-cond-none]");
         const syncCond = () => {
           const type = typeSel.value;
           editor.querySelectorAll("[data-cond-group]").forEach((group) => {
             group.hidden = group.dataset.condGroup !== type;
           });
+          // 签到 / 阅读 / 审核 / 一键完成没有条件分组，预留位上放一行说明
+          if (condNone) condNone.hidden = ["upload", "share", "profile"].includes(type);
         };
-        typeSel.addEventListener("change", syncCond);
+        typeSel.addEventListener("change", () => {
+          syncCond();
+          const type = typeSel.value;
+          // 切换任务类型时，条件目标使用新类型的默认值，避免残留旧类型数字/字节
+          if (type === "upload") {
+            uploadMetricSel.value = "count";
+            uploadTargetInput.value = "10";
+            if (targetLabel) targetLabel.textContent = t("目标文件数");
+          } else if (type === "share") {
+            shareGroup.querySelector('[data-cond="action"]').value = "create";
+            shareTargetInput.value = "1";
+          }
+        });
         syncCond();
-        editor.querySelector('[data-cond="metric"]')?.addEventListener("change", (event) => {
-          const label = editor.querySelector("[data-cond-target-label]");
-          if (label) label.textContent = event.target.value === "bytes" ? t("目标大小（MB）") : t("目标文件数");
+        uploadMetricSel?.addEventListener("change", (event) => {
+          const metric = event.target.value;
+          if (targetLabel) targetLabel.textContent = metric === "bytes" ? t("目标大小（MB）") : t("目标文件数");
+          // bytes 的输入单位是 MB，count 是文件个数，语义不同：切换时重置为合理默认值
+          if (uploadTargetInput) uploadTargetInput.value = "10";
         });
         editor.querySelector("[data-task-cancel]")?.addEventListener("click", () => {
           formOpen = false;
@@ -2830,7 +2889,6 @@ export function renderAdmin(root, { tab } = {}) {
         }
         if (state.tab !== "tasks" || state.tasksView !== "submissions") return;
         subCountEl.textContent = t("{n} 条提交", { n: data.total });
-        countEl.textContent = "";
         setSub(
           `${t("{n} 条提交", { n: data.total })} · ${t(
             TASK_SUB_FILTERS.find((f) => f.id === state.taskSubs.filter)?.label || "全部"
@@ -2860,7 +2918,7 @@ export function renderAdmin(root, { tab } = {}) {
               <p class="fb-item__content">${escapeHtml(item.proofText || "")}</p>
               <div class="fb-item__meta">${t("奖励 {amount}（{valid}）", { amount: formatBytes(item.rewardBytes || 0), valid })}</div>
               ${item.reply ? H`<div class="fb-item__meta">${t("管理员回复：{reply}", { reply: escapeHtml(item.reply) })}</div>` : ""}
-              ${item.status === "pending"
+              ${item.status === "pending" && canManageTasks
                 ? H`<div class="fb-item__actions">
                     <button class="btn btn--accent btn--sm" type="button" data-sub-approve>${t("通过并发放")}</button>
                     <button class="btn btn--subtle btn--sm" type="button" data-sub-reject>${t("驳回")}</button>
@@ -6586,10 +6644,10 @@ export function renderAdmin(root, { tab } = {}) {
             <div class="setting-row">
               <div class="setting-row__main">
                 <div class="setting-row__label">${t("显示看板娘")}</div>
-                <div class="setting-row__desc">${t("只影响当前管理员的后台界面；看板娘工具权限仍按当前管理员的实际权限生效")}</div>
+                <div class="setting-row__desc">${t("后台卡片铺满整宽，看板娘默认收起以免挡住保存按钮；打开后只影响当前管理员的后台界面")}</div>
               </div>
               <label class="switch">
-                <input type="checkbox" data-pf="showMascot" ${settings.mascot?.show !== false ? "checked" : ""}>
+                <input type="checkbox" data-pf="showMascot" ${settings.mascot?.show === true ? "checked" : ""}>
                 <span class="switch__track"><span class="switch__knob"></span></span>
               </label>
             </div>
@@ -6830,6 +6888,13 @@ export function renderAdmin(root, { tab } = {}) {
         if (user) user.settings = { ...user.settings, showMascot: checked };
         store.set({ user: { ...(user || {}) }, admin: { ...ctx } });
         document.getElementById("mascot")?.classList.toggle("is-hidden", !checked);
+        // 通知遮挡保护重新判定：打开后如果正好压住主按钮，guard 会再收起并提示
+        window.dispatchEvent(new CustomEvent("mascot:resize"));
+        window.setTimeout(() => {
+          if (checked && document.getElementById("mascot")?.classList.contains("is-guarded")) {
+            Toast.info(t("看板娘正好压住了页面按钮，已自动避开；拖动她的位置或换个页面就能看到"));
+          }
+        }, 120);
         Toast.success(checked ? t("已显示看板娘") : t("已隐藏看板娘"));
       } catch (err) {
         event.target.checked = !checked;

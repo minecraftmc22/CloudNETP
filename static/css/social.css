@@ -223,6 +223,7 @@
   background: var(--fill-hover);
 }
 .notice-item__icon {
+  position: relative;
   width: 34px;
   height: 34px;
   display: grid;
@@ -268,15 +269,18 @@
 .notice-item.is-unread .notice-item__icon {
   background: color-mix(in srgb, var(--accent-user) 18%, transparent);
 }
-.notice-item.is-unread .notice-item__title::after {
+/* 未读小圆点：钉在图标角上做角标，不再 inline 跟在标题后面 ——
+   长标题换行时圆点会掉到下一行行首，看着像正文的一部分（0.8.6 视觉修复 L2） */
+.notice-item.is-unread .notice-item__icon::after {
   content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 6px;
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--accent-user);
-  vertical-align: 1px;
+  box-shadow: 0 0 0 2px var(--panel-surface, var(--acrylic-strong));
 }
 
 .notice-foot {

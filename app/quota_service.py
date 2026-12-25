@@ -8,7 +8,7 @@ MySQL 默认 REPEATABLE READ：请求开头 ``get_current_user`` 的 ``db.get(Us
 
 * 所有「查配额 + 写入」的入口先调用 ``lock_user_for_quota``：没有未落库的 ORM 改动时
   先结束当前只读事务（丢掉旧快照），再用当前读锁住 users 行，让同一用户的配额操作
-  跨进程串行；
+  跨进程串行；SQLite 没有行锁，改用 ``BEGIN IMMEDIATE`` 拿写事务锁，效果等价；
 * 调用方必须把 ``lock_user_for_quota`` 放在任何写操作之前（包括建目录、插入预留等）；
   如果事务里已经有写操作，不再 rollback，只做当前读刷新，避免把刚 flush 的改动回滚掉。
 """
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text, update
 from sqlalchemy.orm import Session
 
 from .models import QuotaGrant, User, utcnow
@@ -72,6 +72,14 @@ def _lock_row(db: Session, user_id: int) -> User | None:
     stmt = select(User).where(User.id == user_id)
     if is_mysql(db):
         stmt = stmt.with_for_update()
+    elif not dirty:
+        # SQLite 没有 SELECT ... FOR UPDATE：用 BEGIN IMMEDIATE 拿写事务锁，
+        # 让同一数据库上的配额 / 任务 / 扩容写入跨连接、跨进程串行；之后普通
+        # SELECT 才能读到别的连接刚提交的记录。
+        try:
+            db.execute(text("BEGIN IMMEDIATE"))
+        except Exception:  # pragma: no cover - 已有事务时保持现状
+            pass
     return db.execute(
         stmt.execution_options(populate_existing=True)
     ).scalar_one_or_none()
@@ -108,12 +116,26 @@ def expire_grants_for_user(db: Session, user: User) -> int:
     )
     if not rows:
         return 0
-    total = sum(int(row.bytes or 0) for row in rows)
+    total = 0
+    claimed = 0
     for row in rows:
+        # 条件更新：并发懒回收 / 后台任务同时跑到这里时，只有真正把
+        # active 改成 expired 的那一方才扣 bonus 并发通知。
+        result = db.execute(
+            update(QuotaGrant)
+            .where(QuotaGrant.id == row.id, QuotaGrant.status == "active")
+            .values(status="expired", expired_at=now)
+        )
+        if int(result.rowcount or 0) != 1:
+            continue
         row.status = "expired"
         row.expired_at = now
-    user.bonus_quota_bytes = max(0, int(user.bonus_quota_bytes or 0) - total)
+        claimed += 1
+        total += int(row.bytes or 0)
+    if claimed == 0:
+        return 0
     if total > 0:
+        user.bonus_quota_bytes = max(0, int(user.bonus_quota_bytes or 0) - total)
         from . import notice_service
 
         limit = limit_bytes(user)

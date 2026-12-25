@@ -232,7 +232,7 @@ def pending_for_admin(db: Session, admin: AdminAccount) -> dict[str, int]:
                 .select_from(TaskCompletion)
                 .join(Task, Task.id == TaskCompletion.task_id)
                 .where(
-                    Task.task_type == "manual",
+                    or_(Task.task_type == "manual", TaskCompletion.status == "pending"),
                     TaskCompletion.status == "pending",
                 )
             )

@@ -185,7 +185,7 @@ export function renderTasks(root) {
     <div class="view-head">
       <div class="view-title"><svg class="icon"><use href="#i-star"/></svg>${t("任务中心")}</div>
       <span class="view-sub">${t("完成任务可以增加存储空间，奖励可能是永久或限时")}</span>
-      <a class="btn btn--subtle btn--sm" href="#/quota">${t("申请扩容")}</a>
+      <span data-quota-slot></span>
     </div>
     <div class="view-body">
       <div class="tasks-page">
@@ -205,7 +205,25 @@ export function renderTasks(root) {
   const listEl = root.querySelector("[data-list]");
   const recentEl = root.querySelector("[data-recent]");
   const totalEl = root.querySelector("[data-total]");
+  const quotaSlot = root.querySelector("[data-quota-slot]");
   let busy = false;
+
+  function syncQuotaEntry() {
+    if (!quotaSlot) return;
+    const enabled = store.get().meta?.quotaRequestEnabled !== false;
+    quotaSlot.innerHTML = enabled
+      ? H`<a class="btn btn--subtle btn--sm" href="#/quota">${t("申请扩容")}</a>`
+      : "";
+  }
+  syncQuotaEntry();
+  const onMetaChange = () => {
+    if (!root.isConnected) {
+      window.removeEventListener("meta:change", onMetaChange);
+      return;
+    }
+    syncQuotaEntry();
+  };
+  window.addEventListener("meta:change", onMetaChange);
 
   function syncQuota(data) {
     const { user } = store.get();

@@ -126,6 +126,9 @@ def list_mine(db: Session, user_id: int, limit: int = 30) -> list[dict]:
 
 
 def list_all(db: Session, *, status: str, page: int, page_size: int) -> dict:
+    # 后台展示用户当前配额前先回收到期的限时奖励，避免显示过期的 bonus
+    quota_service.expire_due_grants(db)
+    db.commit()
     stmt = select(QuotaRequest, User).join(User, User.id == QuotaRequest.user_id, isouter=True)
     count_stmt = select(func.count()).select_from(QuotaRequest)
     if status in {"pending", "approved", "rejected"}:

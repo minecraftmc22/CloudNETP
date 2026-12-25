@@ -389,10 +389,25 @@ def main() -> int:
                 and page.locator('[data-admin-field="displayName"]').count() == 1,
             )
 
-            page.evaluate("() => { const m = document.getElementById('mascot'); if (m) m.style.pointerEvents = ''; }")
             print("\n[5] 看板娘后台模式")
+            # 0.8.6 起后台默认收起看板娘（避免压住卡片保存按钮）：
+            # 这里先在个人设置里打开，再强制把她亮出来做对话回归
+            # （遮挡保护的行为断言见 scripts/visual_fixes_ui.py）
             page.click('.admin-nav__btn[data-tab="personal"]')
             page.wait_for_timeout(700)
+            page.wait_for_selector('[data-pf="showMascot"]', state="attached", timeout=15000)
+            if not page.evaluate("() => document.querySelector('[data-pf=\"showMascot\"]').checked"):
+                page.locator('label.switch:has(input[data-pf="showMascot"])').click()
+                page.wait_for_timeout(600)
+            page.evaluate(
+                """() => {
+                    const m = document.getElementById('mascot');
+                    if (!m) return;
+                    m.classList.remove('is-hidden', 'is-guarded');
+                    m.style.pointerEvents = 'auto';
+                }"""
+            )
+            page.wait_for_timeout(300)
             check("后台看板娘可见", page.locator("#mascot").is_visible())
             check("看板娘配置请求走后台独立接口",
                   any("/api/admin/me/ai/config" in u for u in admin_reqs),

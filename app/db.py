@@ -122,12 +122,14 @@ def ensure_schema(target_engine: Any) -> None:
             existing = set(inspect(conn).get_table_names())
         if expected <= existing:
             _sync_columns(target_engine)
+            _sync_unique_indexes(target_engine)
             _bootstrap_super_admin(target_engine)
             return
     except Exception:  # 检查失败就走正常 create_all
         pass
     Base.metadata.create_all(bind=target_engine)
     _sync_columns(target_engine)
+    _sync_unique_indexes(target_engine)
     _bootstrap_super_admin(target_engine)
 
 
@@ -357,6 +359,48 @@ def _sync_columns(target_engine: Any) -> None:
                     log.info("数据库改列：%s.%s → %s", table, name, ddl)
     except Exception as exc:  # 补列失败不阻断启动，但要在日志里暴露
         log.warning("数据库补列跳过：%s", exc)
+
+
+def _sync_unique_indexes(target_engine: Any) -> None:
+    """给老库补上后来新增的唯一索引（create_all / 补列都不会改已存在的表）。"""
+    log = logging.getLogger("uvicorn.error")
+    try:
+        with target_engine.connect() as conn:
+            insp = inspect(conn)
+            tables = set(insp.get_table_names())
+            if "task_completions" not in tables:
+                return
+            wanted = ["task_id", "user_id", "period_key"]
+            for item in insp.get_unique_constraints("task_completions"):
+                if [str(c).lower() for c in (item.get("column_names") or [])] == wanted:
+                    return
+            for item in insp.get_indexes("task_completions"):
+                if item.get("unique") and [str(c).lower() for c in (item.get("column_names") or [])] == wanted:
+                    return
+            with target_engine.begin() as tx:
+                rows = tx.execute(
+                    text("SELECT id, task_id, user_id, period_key FROM task_completions ORDER BY id")
+                ).all()
+                seen: set[tuple[int, int, str]] = set()
+                for rid, tid, uid, pk in rows:
+                    key = (int(tid), int(uid), str(pk or ""))
+                    if key in seen:
+                        # 旧版 unlimited 任务共用 period_key='repeat'，先给重复行换唯一键
+                        tx.execute(
+                            text("UPDATE task_completions SET period_key = :pk WHERE id = :id"),
+                            {"pk": f"r{int(rid)}"[:16], "id": int(rid)},
+                        )
+                    else:
+                        seen.add(key)
+                tx.execute(
+                    text(
+                        "CREATE UNIQUE INDEX uq_task_completion_cycle "
+                        "ON task_completions (task_id, user_id, period_key)"
+                    )
+                )
+            log.info("数据库补唯一索引：task_completions.uq_task_completion_cycle")
+    except Exception as exc:  # 补索引失败不阻断启动
+        log.warning("数据库补唯一索引跳过：%s", exc)
 
 
 def _bootstrap_super_admin(target_engine: Any) -> None:

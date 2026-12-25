@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -99,6 +100,23 @@ def call(base: str, method: str, path: str, cookie: str, body=None):
             return err.code, raw.decode("utf-8", errors="replace")
 
 
+def concurrent_call(method: str, base: str, path: str, cookie: str, body=None, n: int = 2):
+    """n 个线程同时发同一请求（用于 SQLite 并发回归）。"""
+    barrier = threading.Barrier(n)
+    results = [None] * n
+
+    def worker(i: int):
+        barrier.wait()
+        results[i] = call(base, method, path, cookie, body)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
 def main() -> int:
     from app.config import settings
     from app.db import SessionLocal, engine, ensure_schema
@@ -114,7 +132,28 @@ def main() -> int:
             token_version=1,
             created_at=utcnow(),
         )
-        db.add(alice)
+        bob = User(
+            username="bob",
+            password_hash=hash_password(PW),
+            quota_bytes=5 * GB,
+            token_version=1,
+            created_at=utcnow(),
+        )
+        carl = User(
+            username="carl",
+            password_hash=hash_password(PW),
+            quota_bytes=5 * GB,
+            token_version=1,
+            created_at=utcnow(),
+        )
+        dana = User(
+            username="dana",
+            password_hash=hash_password(PW),
+            quota_bytes=1024 ** 5 - GB,
+            token_version=1,
+            created_at=utcnow(),
+        )
+        db.add_all([alice, bob, carl, dana])
         db.flush()
         boss = AdminAccount(
             username="boss",
@@ -145,7 +184,11 @@ def main() -> int:
         db.add_all([boss, deny, allow])
         db.commit()
         alice_id = alice.id
+        bob_id, carl_id, dana_id = bob.id, carl.id, dana.id
         user_cookie = f"cloudnetp_session={create_token(alice.id, alice.token_version)}"
+        bob_cookie = f"cloudnetp_session={create_token(bob.id, bob.token_version)}"
+        carl_cookie = f"cloudnetp_session={create_token(carl.id, carl.token_version)}"
+        dana_cookie = f"cloudnetp_session={create_token(dana.id, dana.token_version)}"
         admin_cookie = f"cloudnetp_admin_session={create_admin_token(boss.id, boss.token_version)}"
         deny_cookie = f"cloudnetp_admin_session={create_admin_token(deny.id, deny.token_version)}"
         allow_cookie = f"cloudnetp_admin_session={create_admin_token(allow.id, allow.token_version)}"
@@ -346,6 +389,49 @@ def main() -> int:
         print("\n[H] 管理端口隔离")
         st, _ = call(base, "GET", "/api/quota/requests", user_cookie)
         check("前台接口仍正常", st == 200, str(st))
+
+        print("\n[I] B2 并发提交扩容申请：只允许一条 pending")
+        notices_before = int(db_row("select count(*) from admin_notices where kind='quota_request'")[0])
+        results = concurrent_call(
+            "POST", base, "/api/quota/requests", bob_cookie,
+            {"increaseBytes": 2 * GB, "reason": "并发提交扩容申请测试理由"},
+        )
+        codes = sorted(code for code, _ in results)
+        check("并发提交仅一个 201 一个 409", codes == [201, 409], str(codes))
+        row = db_row("select count(*) from quota_requests where user_id=? and status='pending'", (bob_id,))
+        check("并发提交只落一条 pending", row == (1,), str(row))
+        notices_after = int(db_row("select count(*) from admin_notices where kind='quota_request'")[0])
+        check("并发提交只发一组管理员通知", notices_after == notices_before + 3, f"{notices_before}->{notices_after}")
+
+        print("\n[J] B2 并发下的 24 小时次数限制与配额上限")
+        # carl 先有一条 24 小时内的被拒申请，再把每日次数收紧到 1
+        st, data = call(
+            base, "POST", "/api/quota/requests", carl_cookie,
+            {"increaseBytes": GB, "reason": "用于测试 24 小时次数限制的申请"},
+        )
+        check("carl 初始申请 201", st == 201, str(st))
+        carl_req = data.get("item", {}).get("id")
+        st, _ = call(base, "POST", f"/api/admin/quota-requests/{carl_req}/review", admin_cookie, {"approve": False, "reply": "测试拒绝"})
+        check("carl 申请被拒 200", st == 200, str(st))
+        call(base, "PATCH", "/api/admin/settings", admin_cookie, {"quotaRequestPerDay": 1})
+        results = concurrent_call(
+            "POST", base, "/api/quota/requests", carl_cookie,
+            {"increaseBytes": GB, "reason": "并发超过每日次数限制的申请"},
+        )
+        codes = sorted(code for code, _ in results)
+        check("并发超过每日次数均被拒 429", codes == [429, 429], str(codes))
+        row = db_row("select count(*) from quota_requests where user_id=?", (carl_id,))
+        check("并发超限未新增申请", row == (1,), str(row))
+        call(base, "PATCH", "/api/admin/settings", admin_cookie, {"quotaRequestPerDay": 3})
+
+        results = concurrent_call(
+            "POST", base, "/api/quota/requests", dana_cookie,
+            {"increaseBytes": 2 * GB, "reason": "并发触发系统配额上限的申请"},
+        )
+        codes = sorted(code for code, _ in results)
+        check("并发超过配额上限均被拒 400", codes == [400, 400], str(codes))
+        row = db_row("select count(*) from quota_requests where user_id=?", (dana_id,))
+        check("并发超过配额上限未落库", row == (0,), str(row))
 
     finally:
         proc.terminate()

@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -100,6 +101,23 @@ def call(base: str, method: str, path: str, cookie: str, body=None):
             return err.code, raw.decode("utf-8", errors="replace")
 
 
+def concurrent_call(method: str, base: str, path: str, cookie: str, body=None, n: int = 2):
+    """n 个线程同时发同一请求（用于 SQLite 并发回归）。"""
+    barrier = threading.Barrier(n)
+    results = [None] * n
+
+    def worker(i: int):
+        barrier.wait()
+        results[i] = call(base, method, path, cookie, body)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
 def upload_direct(base: str, cookie: str, name: str, content: bytes):
     q = urllib.parse.urlencode({"name": name})
     req = urllib.request.Request(f"{base}/api/nodes/upload?{q}", data=content, method="PUT")
@@ -151,7 +169,29 @@ def main() -> int:
             token_version=1,
             created_at=utcnow(),
         )
-        db.add_all([alice, bob, carol])
+        # 并发 / 限时回收 / 后台展示回归用的独立用户
+        dave = User(
+            username="dave",
+            password_hash=hash_password(PW),
+            quota_bytes=5 * GB,
+            token_version=1,
+            created_at=utcnow(),
+        )
+        erin = User(
+            username="erin",
+            password_hash=hash_password(PW),
+            quota_bytes=5 * GB,
+            token_version=1,
+            created_at=utcnow(),
+        )
+        grace = User(
+            username="grace",
+            password_hash=hash_password(PW),
+            quota_bytes=50 * GB,
+            token_version=1,
+            created_at=utcnow(),
+        )
+        db.add_all([alice, bob, carol, dave, erin, grace])
         db.flush()
         boss = AdminAccount(
             username="boss",
@@ -173,9 +213,12 @@ def main() -> int:
         db.add_all([boss, deny])
         db.commit()
         alice_id, bob_id, carol_id = alice.id, bob.id, carol.id
+        dave_id, erin_id, grace_id = dave.id, erin.id, grace.id
         alice_cookie = f"cloudnetp_session={create_token(alice.id, alice.token_version)}"
         bob_cookie = f"cloudnetp_session={create_token(bob.id, bob.token_version)}"
         carol_cookie = f"cloudnetp_session={create_token(carol.id, carol.token_version)}"
+        dave_cookie = f"cloudnetp_session={create_token(dave.id, dave.token_version)}"
+        erin_cookie = f"cloudnetp_session={create_token(erin.id, erin.token_version)}"
         admin_cookie = f"cloudnetp_admin_session={create_admin_token(boss.id, boss.token_version)}"
         deny_cookie = f"cloudnetp_admin_session={create_admin_token(deny.id, deny.token_version)}"
 
@@ -531,6 +574,157 @@ def main() -> int:
         st, data = call(base, "GET", "/api/tasks", alice_cookie)
         check("任务中心返回汇总", bool(data.get("quotaBytes") == 5 * GB + expected_bonus and data.get("bonusQuotaBytes") == expected_bonus), str(data.get("quotaBytes")))
         check("最近记录非空", len(data.get("recent") or []) > 0)
+
+        print("\n[J] B1 并发完成一次性任务：只成功一次、奖励只发一次")
+        st, tj, _ = create_task({
+            "title": "并发一次性任务", "description": "并发完成只应成功一次", "taskType": "simple",
+            "condition": {}, "rewardBytes": 1 * GB, "rewardExpireDays": 0, "repeatType": "once",
+        })
+        check("创建并发任务 201", st == 201, str(st))
+        results = concurrent_call("POST", base, f"/api/tasks/{tj['id']}/complete", dave_cookie, {})
+        codes = sorted(code for code, _ in results)
+        check("并发 complete 仅一个 200 一个 409", codes == [200, 409], str(codes))
+        row = db_row("select count(*) from task_completions where task_id=? and user_id=? and status='completed'", (tj["id"], dave_id))
+        check("并发完成只落一条 completed 记录", row == (1,), str(row))
+        row = db_row("select bonus_quota_bytes from users where id=?", (dave_id,))
+        check("并发完成奖励只发一次", row == (1 * GB,), str(row))
+        row = db_row("select count(*) from quota_grants where user_id=? and source_type='task'", (dave_id,))
+        check("并发完成只发一个 grant", row == (1,), str(row))
+        row = db_row("select count(*) from notices where user_id=? and kind='task'", (dave_id,))
+        check("并发完成只发一条任务通知", row == (1,), str(row))
+
+        print("\n[K] B1 并发提交人工任务 + 并发审批幂等")
+        st, tm, _ = create_task({
+            "title": "并发人工审核任务", "description": "并发提交只允许一条 pending", "taskType": "manual",
+            "condition": {}, "rewardBytes": 1 * GB, "rewardExpireDays": 0, "repeatType": "once",
+        })
+        check("创建并发人工任务 201", st == 201, str(st))
+        admin_notices_before = int(db_row("select count(*) from admin_notices where kind='task_submission'")[0])
+        results = concurrent_call("POST", base, f"/api/tasks/{tm['id']}/submit", dave_cookie, {"proofText": "并发提交的完成说明"})
+        codes = sorted(code for code, _ in results)
+        check("并发 submit 仅一个 201 一个 409", codes == [201, 409], str(codes))
+        row = db_row("select count(*) from task_completions where task_id=? and user_id=? and status='pending'", (tm["id"], dave_id))
+        check("并发提交只留一条 pending", row == (1,), str(row))
+        admin_notices_after = int(db_row("select count(*) from admin_notices where kind='task_submission'")[0])
+        check("并发提交只发一组管理员通知", admin_notices_after == admin_notices_before + 2, f"{admin_notices_before}->{admin_notices_after}")
+        sub_id = int(db_row("select id from task_completions where task_id=? and user_id=? and status='pending'", (tm["id"], dave_id))[0])
+        results = concurrent_call("POST", base, f"/api/admin/task-submissions/{sub_id}/review", admin_cookie, {"approve": True, "reply": "并发审批"})
+        codes = sorted(code for code, _ in results)
+        check("并发审批仅一个 200 一个 409", codes == [200, 409], str(codes))
+        row = db_row("select status from task_completions where id=?", (sub_id,))
+        check("审批后记录 completed", row == ("completed",), str(row))
+        row = db_row("select bonus_quota_bytes from users where id=?", (dave_id,))
+        check("并发审批奖励只发一次", row == (2 * GB,), str(row))
+        row = db_row("select count(*) from quota_grants where user_id=? and source_type='task'", (dave_id,))
+        check("并发审批只多一个 grant", row == (2,), str(row))
+        row = db_row("select count(*) from audit_logs where action='admin_task_review_approve'")
+        check("并发审批只写一条通过审计", row == (2,), str(row))
+
+        print("\n[L] B3 并发懒回收同一限时奖励：只通知一次、bonus 只扣一次")
+        db_exec(
+            "insert into quota_grants (user_id, bytes, expires_at, status, source_type, created_at) values (?, ?, ?, ?, ?, ?)",
+            (erin_id, GB, "2000-01-01 00:00:00", "active", "task", "2026-01-01 00:00:00"),
+        )
+        db_exec("update users set bonus_quota_bytes = bonus_quota_bytes + ? where id=?", (GB, erin_id))
+        results = concurrent_call("GET", base, "/api/me", erin_cookie)
+        codes = [code for code, _ in results]
+        check("并发懒回收请求均 200", codes == [200, 200], str(codes))
+        row = db_row("select bonus_quota_bytes from users where id=?", (erin_id,))
+        check("并发懒回收 bonus 只扣一次", row == (0,), str(row))
+        row = db_row("select status from quota_grants where user_id=?", (erin_id,))
+        check("grant 标记 expired", row == ("expired",), str(row))
+        row = db_row("select count(*) from notices where user_id=? and kind='task' and title like '%到期%'", (erin_id,))
+        check("到期通知只生成一条", row == (1,), str(row))
+
+        print("\n[M] B5 后台展示 / 审批前先回收到期奖励")
+        req_time = "2026-01-01 00:00:00"
+
+        def arm_grace_expired_grant():
+            db_exec(
+                "insert into quota_grants (user_id, bytes, expires_at, status, source_type, created_at) values (?, ?, ?, ?, ?, ?)",
+                (grace_id, GB, "2000-01-01 00:00:00", "active", "task", req_time),
+            )
+            db_exec("update users set bonus_quota_bytes = bonus_quota_bytes + ? where id=?", (GB, grace_id))
+
+        db_exec(
+            "insert into quota_requests (user_id, requested_bytes, reason, status, created_at) values (?, ?, ?, ?, ?)",
+            (grace_id, GB, "后台展示前应回收到期奖励", "pending", req_time),
+        )
+        arm_grace_expired_grant()
+        st, ov = call(base, "GET", "/api/admin/overview", admin_cookie)
+        check("后台概览触发回收且最大配额口径正确", st == 200 and ov.get("users", {}).get("quotaBytes") == 50 * GB, str(ov.get("users", {}).get("quotaBytes")))
+        row = db_row("select bonus_quota_bytes from users where id=?", (grace_id,))
+        check("概览后 bonus 已扣回", row == (0,), str(row))
+        row = db_row("select status from quota_grants where user_id=? order by id desc limit 1", (grace_id,))
+        check("概览后 grant 已过期", row == ("expired",), str(row))
+
+        arm_grace_expired_grant()
+        st, users_data = call(base, "GET", "/api/admin/users?query=grace", admin_cookie)
+        grace_item = next((x for x in (users_data.get("items") or []) if x.get("id") == grace_id), None)
+        check("后台用户列表显示最新配额", st == 200 and grace_item is not None and grace_item.get("quotaBytes") == 50 * GB and grace_item.get("bonusQuotaBytes") == 0, str(grace_item)[:120])
+
+        arm_grace_expired_grant()
+        st, admin_qr = call(base, "GET", "/api/admin/quota-requests?status=pending", admin_cookie)
+        grace_req = next((x for x in (admin_qr.get("items") or []) if x.get("userId") == grace_id), None)
+        check("后台扩容申请列表显示最新配额", st == 200 and grace_req is not None and grace_req.get("quotaBytes") == 50 * GB and grace_req.get("bonusQuotaBytes") == 0, str(grace_req)[:120])
+
+        arm_grace_expired_grant()
+        st, patched = call(base, "PATCH", f"/api/admin/users/{grace_id}", admin_cookie, {"bio": "后台展示测试"})
+        grace_row = patched.get("user", {}) if isinstance(patched, dict) else {}
+        check("后台改用户后返回最新配额", st == 200 and grace_row.get("quotaBytes") == 50 * GB and grace_row.get("bonusQuotaBytes") == 0, str(grace_row)[:120])
+
+        arm_grace_expired_grant()
+        req_id = int(db_row("select id from quota_requests where user_id=? and status='pending'", (grace_id,))[0])
+        st, approved = call(base, "POST", f"/api/admin/quota-requests/{req_id}/review", admin_cookie, {"approve": True, "approvedBytes": GB})
+        row = db_row("select quota_bytes, bonus_quota_bytes from users where id=?", (grace_id,))
+        check("审批扩容前先回收到期奖励", st == 200 and row == (51 * GB, 0), str(row))
+
+        print("\n[N] B4 人工审核任务有待审核提交时禁止修改任务类型")
+        st, tb, _ = create_task({
+            "title": "类型锁定任务", "description": "有 pending 时不能改类型", "taskType": "manual",
+            "condition": {}, "rewardBytes": 1 * GB, "rewardExpireDays": 0, "repeatType": "once",
+        })
+        check("创建类型锁定任务 201", st == 201, str(st))
+        st, _ = call(base, "POST", f"/api/tasks/{tb['id']}/submit", dave_cookie, {"proofText": "等待审核的类型锁定提交"})
+        check("类型锁定任务提交 201", st == 201, str(st))
+        st, data = call(base, "PATCH", f"/api/admin/tasks/{tb['id']}", admin_cookie, {"taskType": "simple"})
+        check("有 pending 时修改 taskType 被拒 400", st == 400 and "任务类型" in str(data), f"{st} {str(data)[:80]}")
+        st, tasks_data = call(base, "GET", "/api/admin/tasks", admin_cookie)
+        tb_now = next((x for x in (tasks_data.get("items") or []) if x.get("id") == tb["id"]), None)
+        check("任务类型仍为 manual", bool(tb_now and tb_now.get("taskType") == "manual"), str(tb_now and tb_now.get("taskType")))
+        st, subs = call(base, "GET", "/api/admin/task-submissions?status=pending", admin_cookie)
+        sub = next((x for x in (subs.get("items") or []) if x.get("taskId") == tb["id"]), None)
+        check("待审核提交仍可见可审核", st == 200 and sub is not None, str(subs.get("total")))
+        if sub is not None:
+            st, data = call(base, "POST", f"/api/admin/task-submissions/{sub['id']}/review", admin_cookie, {"approve": False, "reply": "驳回清理"})
+            check("驳回该提交 200", st == 200 and data.get("item", {}).get("status") == "rejected", str(st))
+
+        print("\n[O] R1 已完成任务禁止修改重复周期绕过奖励")
+        st, tr, _ = create_task({
+            "title": "周期锁定任务", "description": "完成后不能改周期", "taskType": "simple",
+            "condition": {}, "rewardBytes": 1 * GB, "rewardExpireDays": 0, "repeatType": "once",
+        })
+        check("创建周期锁定任务 201", st == 201, str(st))
+        dave_before = int(db_row("select bonus_quota_bytes from users where id=?", (dave_id,))[0])
+        st, _ = call(base, "POST", f"/api/tasks/{tr['id']}/complete", dave_cookie, {})
+        check("周期锁定任务完成 200", st == 200, str(st))
+        dave_after = int(db_row("select bonus_quota_bytes from users where id=?", (dave_id,))[0])
+        check("首次完成奖励 +1GB", dave_after == dave_before + GB, f"{dave_before}->{dave_after}")
+        st, data = call(base, "PATCH", f"/api/admin/tasks/{tr['id']}", admin_cookie, {"repeatType": "daily", "rewardBytes": 2 * GB})
+        check("有完成记录时改 repeatType 被拒 400", st == 400 and "重复周期" in str(data), f"{st} {str(data)[:80]}")
+        st, tasks_data = call(base, "GET", "/api/admin/tasks", admin_cookie)
+        tr_now = next((x for x in (tasks_data.get("items") or []) if x.get("id") == tr["id"]), None)
+        check("周期和奖励未被绕过修改", bool(tr_now and tr_now.get("repeatType") == "once" and tr_now.get("rewardBytes") == GB), str(tr_now and (tr_now.get("repeatType"), tr_now.get("rewardBytes"))))
+        st, data = call(base, "PATCH", f"/api/admin/tasks/{tr['id']}", admin_cookie, {"title": "周期锁定任务改名", "description": "只改内容与奖励", "rewardBytes": 2 * GB})
+        check("仍可修改标题说明奖励 200", st == 200 and data.get("item", {}).get("title") == "周期锁定任务改名" and data.get("item", {}).get("rewardBytes") == 2 * GB, str(st))
+        st, _ = call(base, "POST", f"/api/tasks/{tr['id']}/complete", dave_cookie, {})
+        check("改奖励后不能再次领奖 409", st == 409, str(st))
+        row = db_row("select count(*) from task_completions where task_id=? and user_id=? and status='completed'", (tr["id"], dave_id))
+        check("周期锁定任务仅一条完成记录", row == (1,), str(row))
+        row = db_row("select bonus_quota_bytes from users where id=?", (dave_id,))
+        check("奖励未被重复叠加", row == (dave_after,), str(row))
+        st, data = call(base, "PATCH", f"/api/admin/tasks/{tr['id']}", admin_cookie, {"taskType": "checkin"})
+        check("有完成记录时改 taskType 被拒 400", st == 400, str(st))
 
     finally:
         proc.terminate()

@@ -136,14 +136,20 @@ export function formatTime(value) {
   if (!value) return "—";
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return "—";
-  const diff = Date.now() - d.getTime();
+  const pad = (n) => String(n).padStart(2, "0");
+  const absolute = () =>
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = Date.now();
+  const stamp = d.getTime();
+  // 未来时间（任务截止 / 开始、奖励到期）显示具体日期时间，不能落进「刚刚」
+  if (stamp > now) return absolute();
+  const diff = now - stamp;
   const minute = 60_000;
   if (diff < minute) return t("刚刚");
   if (diff < 60 * minute) return t("{n} 分钟前", { n: Math.floor(diff / minute) });
   if (diff < 24 * 60 * minute) return t("{n} 小时前", { n: Math.floor(diff / (60 * minute)) });
   if (diff < 7 * 24 * 60 * minute) return t("{n} 天前", { n: Math.floor(diff / (24 * 60 * minute)) });
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return absolute();
 }
 
 export function escapeHtml(text) {

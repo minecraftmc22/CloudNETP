@@ -59,6 +59,7 @@ GROUPS: dict[str, list[str]] = {
         "quota_request_smoke",
         "task_smoke",
         "quota_growth_ui",
+        "visual_fixes_ui",
     ],
     "browser": [
         "cross_browser_ui",

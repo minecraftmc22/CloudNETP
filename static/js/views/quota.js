@@ -179,6 +179,10 @@ export function renderQuotaRequests(root) {
       Toast.error(t("请输入大于 0 的容量"));
       return;
     }
+    if (gb < 1) {
+      Toast.error(t("单次至少增加 1 GB"));
+      return;
+    }
     if (gb > maxGb) {
       Toast.error(t("单次最多申请 {max} GB", { max: maxGb }));
       return;

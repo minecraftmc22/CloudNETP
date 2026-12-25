@@ -24,6 +24,26 @@ body {
     var(--layer-1);
 }
 
+/* 公开页也要跟随主应用的壁纸底色：黑/白纯色、夜樱/奶油渐变、素色纯底 */
+:root[data-wallpaper="black"] body {
+  background: #050508;
+}
+:root[data-wallpaper="white"] body {
+  background: #ffffff;
+}
+:root[data-wallpaper="plain"] body {
+  background: var(--bg-a);
+}
+:root[data-wallpaper="night"] body {
+  background: linear-gradient(160deg, #0b0716 0%, #171034 48%, #0a0a1e 100%);
+}
+:root[data-wallpaper="cream"] body {
+  background: linear-gradient(150deg, #fffaf2 0%, #fdf1f6 55%, #f4f0ff 100%);
+}
+:root[data-wallpaper="custom"] body {
+  background: var(--bg-a);
+}
+
 .share-page {
   min-height: 100%;
   display: flex;
@@ -272,6 +292,22 @@ body {
   justify-content: center;
   max-height: 62vh;
 }
+/* 图片预览加载失败：整个换成文件图标占位，不再摆破图 + alt 文件名（0.8.6 视觉修复 L4） */
+.share-preview__fallback {
+  display: none;
+}
+.share-preview--image.is-img-broken .share-preview__fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 180px;
+  padding: 16px;
+  color: var(--text-3);
+}
+.share-preview--image.is-img-broken .share-preview__fallback .icon {
+  width: 34px;
+  height: 34px;
+}
 .share-preview--image img {
   max-width: 100%;
   max-height: 62vh;
@@ -519,8 +555,15 @@ body {
   .share-file {
     flex-wrap: wrap;
   }
-  .share-file > .btn {
-    width: 100%;
+  /* 窄屏文件头：操作按钮整组换到下一行铺满，别把文件名挤成一个字。
+     0.8.5 起按钮包在 .share-card__actions 里，老的 `.share-file > .btn`
+     选择器已经打不到，这里直接收编整个按钮组。 */
+  .share-file .share-card__actions {
+    flex: 1 1 100%;
+    justify-content: stretch;
+  }
+  .share-file .share-card__actions .btn {
+    flex: 1 1 auto;
     justify-content: center;
   }
   .share-item__size {

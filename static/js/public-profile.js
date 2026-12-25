@@ -6,11 +6,19 @@
  */
 import { H, initI18n, t } from "./i18n.js";
 import { escapeHtml } from "./api.js";
+import {
+  applySiteAppearance,
+  applyUserAppearance,
+  bootstrapPublicTheme,
+} from "./public-theme.js";
 
 initI18n();
 
 const root = document.getElementById("profile-root");
 const token = (location.pathname.match(/\/u\/([^/?#]+)/) || [])[1] || "";
+
+/* 主题：与主应用共用同一套外观规则（站点默认 + 登录用户设置） */
+bootstrapPublicTheme();
 
 const ICONS = {
   email: "i-mail",
@@ -54,25 +62,20 @@ const LABELS = {
   instagram: "Instagram",
 };
 
-/* 主题：先按本机缓存，再跟随系统（与分享页一致） */
-(function applyTheme() {
-  const el = document.documentElement;
-  let cached = null;
+async function loadAppearance() {
   try {
-    cached = JSON.parse(localStorage.getItem("cn:appearance") || "null");
+    const [metaRes, meRes] = await Promise.all([
+      fetch("/api/meta", { credentials: "include" }),
+      fetch("/api/me", { credentials: "include" }),
+    ]);
+    const meta = metaRes.ok ? await metaRes.json() : null;
+    const me = meRes.ok ? await meRes.json() : null;
+    if (me?.user?.settings) applyUserAppearance(me.user.settings);
+    else applySiteAppearance(meta);
   } catch {
-    cached = null;
+    /* 外观拉不到就保持默认深色纯底 */
   }
-  const preferDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const mode = cached?.themeMode ?? 2;
-  const theme = mode === 0 ? "light" : mode === 1 ? "dark" : preferDark ? "dark" : "light";
-  el.dataset.theme = theme;
-  el.dataset.wallpaper = cached?.wallpaper || "sakura";
-  if (cached?.accentColor) el.style.setProperty("--accent-user", cached.accentColor);
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", theme === "dark" ? "#150f21" : "#fdf4fa");
-})();
+}
 
 function genderText(value) {
   if (value === "male") return t("男");
@@ -184,4 +187,5 @@ async function load() {
   }
 }
 
-void load();
+const appearanceTask = loadAppearance();
+void Promise.allSettled([appearanceTask, load()]);

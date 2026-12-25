@@ -1644,7 +1644,9 @@ a.setting-row--link:hover .setting-row__chevron {
 .mascot.no-size-anim {
   transition: none;
 }
-.mascot.is-hidden {
+.mascot.is-hidden,
+/* 遮挡保护：压住主按钮 / 输入控件时自动收起（app.js syncMascotGuard） */
+.mascot.is-guarded {
   opacity: 0;
   transform: translateY(24px) scale(0.94);
   pointer-events: none;
@@ -1772,7 +1774,9 @@ a.setting-row--link:hover .setting-row__chevron {
   max-width: 190px;
   padding: 8px 12px;
   border-radius: 12px 12px 3px 12px;
-  background: var(--acrylic-strong);
+  /* 气泡里是提示文案：底色用接近实心的面板色，别用 0.6~0.86 的 acrylic ——
+     暗色壁纸下文字对比度不够（0.8.6 视觉修复 L5），亮暗主题都跟 token 走 */
+  background: color-mix(in srgb, var(--panel-surface, var(--acrylic-strong)) 94%, transparent);
   border: 1px solid var(--stroke);
   box-shadow: var(--shadow-2);
   backdrop-filter: blur(20px);
@@ -3857,6 +3861,37 @@ html[data-ai="off"] .mascot__act[data-mascot-act="chat"] {
 .settings-tabs::-webkit-scrollbar {
   display: none;
 }
+/* 横滚两端渐隐提示（0.8.6 视觉修复 L3 / L6）：
+   bindScrollFade()（ui/scroll-fade.js）按实际滚动位置挂 / 摘类，
+   只有对应方向还有内容时才渐隐那一端；mask 是纯 alpha 渐隐，
+   亮暗主题、任意壁纸下都可读。 */
+.admin-side.is-clip-start,
+.settings-tabs.is-clip-start {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 26px);
+  mask-image: linear-gradient(to right, transparent 0, #000 26px);
+}
+.admin-side.is-clip-end,
+.settings-tabs.is-clip-end {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, #000 26px);
+  mask-image: linear-gradient(to left, transparent 0, #000 26px);
+}
+.admin-side.is-clip-start.is-clip-end,
+.settings-tabs.is-clip-start.is-clip-end {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 26px,
+    #000 calc(100% - 26px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    #000 26px,
+    #000 calc(100% - 26px),
+    transparent 100%
+  );
+}
 /* 每个页签按自己的文字宽度排：滑块才能贴着标签，不会宽出一大截压到邻居身上。
    底色 / 描边 / 滑块跟 .segmented 的基础样式保持一致（层色 + 主题薄雾 + 主题色细边），
    这里只管尺寸，别再写成实心色块 —— 覆盖时用 background-color / background-image
@@ -3865,6 +3900,9 @@ html[data-ai="off"] .mascot__act[data-mascot-act="chat"] {
   width: auto;
   flex: none;
   grid-auto-columns: max-content;
+  /* 左右各留 4px：滚到最右时滚动容器自己的 padding 会被忽略，
+     靠内容自己的外边距兜底，最后一个页签不会被裁掉半边 */
+  margin: 0 4px;
   gap: 2px;
   padding: 3px;
   background-color: var(--fill-subtle);

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import secrets
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import notice_service, quota_service
@@ -85,7 +87,8 @@ def _period_key(task: Task) -> str:
     if repeat == "weekly":
         iso = datetime.now().isocalendar()
         return f"{iso.year}-W{iso.week:02d}"
-    return "repeat"
+    # unlimited：每一轮独立一行，配合 (task_id, user_id, period_key) 唯一约束
+    return f"u{int(utcnow().timestamp() * 1000):x}{secrets.token_hex(2)}"[:16]
 
 
 def _find_row(db: Session, task: Task, user_id: int) -> TaskCompletion | None:
@@ -113,7 +116,12 @@ def _new_row(db: Session, task: Task, user_id: int, period_key: str) -> TaskComp
         created_at=utcnow(),
     )
     db.add(row)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # 同一任务同一用户同一周期已被并发请求创建：唯一约束兜底转成 409
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "任务记录已存在，请刷新后重试") from None
     return row
 
 
@@ -294,6 +302,13 @@ def create_task(db: Session, admin_id: int, values: dict) -> Task:
     return task
 
 
+def _task_record_count(db: Session, task_id: int, statuses: tuple[str, ...] | None = None) -> int:
+    stmt = select(func.count()).select_from(TaskCompletion).where(TaskCompletion.task_id == task_id)
+    if statuses:
+        stmt = stmt.where(TaskCompletion.status.in_(statuses))
+    return int(db.scalar(stmt) or 0)
+
+
 def update_task(db: Session, task: Task, patch: dict) -> Task:
     merged = {
         "title": task.title,
@@ -310,6 +325,15 @@ def update_task(db: Session, task: Task, patch: dict) -> Task:
     }
     merged.update(patch)
     clean = _clean_task_values(merged)
+    # 已有提交/完成记录时不允许改任务类型，否则人工审核的待审核记录会被
+    # 「按 manual 过滤」的列表和审核逻辑同时藏起来，用户也永远无法重提。
+    if clean["task_type"] != task.task_type and _task_record_count(
+        db, task.id, ("pending", "completed", "rejected")
+    ):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "任务已有提交或完成记录，不能修改任务类型")
+    # 周期决定 period_key 身份：已有记录时改周期会绕过旧完成记录重复领奖。
+    if clean["repeat_type"] != task.repeat_type and _task_record_count(db, task.id):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "任务已有完成或待审核记录，不能修改重复周期")
     for key, value in clean.items():
         setattr(task, key, value)
     task.updated_at = utcnow()
@@ -591,7 +615,7 @@ def submit_manual_task(
         "task_submission",
         f"新的任务提交：{task.title}",
         f"{user.display_name or user.username}：{text[:100]}",
-        "#/admin/tasks",
+        "#/admin/tasks/submissions",
     )
     log_action(
         db,
@@ -672,7 +696,7 @@ def review_submission(
     task = db.get(Task, initial.task_id)
     if task is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "任务不存在或已删除")
-    if task.task_type != "manual":
+    if task.task_type != "manual" and initial.status != "pending":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "只有人工审核任务需要审核")
     user = quota_service.lock_user_for_quota(db, initial.user_id)
     if user is None:
@@ -740,17 +764,18 @@ def submission_payload(row: TaskCompletion, task: Task, user: User | None) -> di
 
 
 def list_submissions(db: Session, *, status: str, page: int, page_size: int) -> dict:
+    base_cond = or_(Task.task_type == "manual", TaskCompletion.status == "pending")
     stmt = (
         select(TaskCompletion, Task, User)
         .join(Task, Task.id == TaskCompletion.task_id)
         .join(User, User.id == TaskCompletion.user_id, isouter=True)
-        .where(Task.task_type == "manual")
+        .where(base_cond)
     )
     count_stmt = (
         select(func.count())
         .select_from(TaskCompletion)
         .join(Task, Task.id == TaskCompletion.task_id)
-        .where(Task.task_type == "manual")
+        .where(base_cond)
     )
     if status in {"pending", "completed", "rejected"}:
         stmt = stmt.where(TaskCompletion.status == status)

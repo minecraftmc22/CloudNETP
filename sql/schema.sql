@@ -828,7 +828,7 @@ CREATE TABLE IF NOT EXISTS task_completions (
   created_at         DATETIME     NOT NULL,
   completed_at       DATETIME     NULL,
   PRIMARY KEY (id),
-  KEY idx_task_comp_cycle (task_id, user_id, period_key),
+  UNIQUE KEY uq_task_completion_cycle (task_id, user_id, period_key),
   KEY idx_task_comp_user (user_id, created_at),
   KEY idx_task_comp_status (status, created_at),
   CONSTRAINT fk_task_comp_task FOREIGN KEY (task_id)

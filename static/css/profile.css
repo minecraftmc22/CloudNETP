@@ -526,6 +526,23 @@ body.page-profile {
   overflow-x: hidden;
   overflow-y: auto;
 }
+/* 公开主页跟随主应用壁纸底色：纯黑/纯白/预设渐变，默认不再是旧粉色渐变 */
+:root[data-wallpaper="black"] body.page-profile {
+  background: #050508;
+}
+:root[data-wallpaper="white"] body.page-profile {
+  background: #ffffff;
+}
+:root[data-wallpaper="plain"] body.page-profile,
+:root[data-wallpaper="custom"] body.page-profile {
+  background: var(--bg-a);
+}
+:root[data-wallpaper="night"] body.page-profile {
+  background: linear-gradient(160deg, #0b0716 0%, #171034 48%, #0a0a1e 100%);
+}
+:root[data-wallpaper="cream"] body.page-profile {
+  background: linear-gradient(150deg, #fffaf2 0%, #fdf1f6 55%, #f4f0ff 100%);
+}
 .profile-public {
   width: min(860px, calc(100vw - 24px));
   margin: auto;

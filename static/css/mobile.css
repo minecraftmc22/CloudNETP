@@ -174,7 +174,8 @@
     height: 22px;
   }
   /* 图标下面带一行小字：6 个入口只留图标时「云奈」「好友」太抽象，
-     10px 的字刚好放得下，也还认得出来。 */
+     10px 的字刚好放得下，也还认得出来。
+     大字号（≥140%）下用 min() 封顶，一格 ~60px 才放得下「我的文件」四个字。 */
   .app-body[data-nav] .nav-item__label {
     position: static;
     width: auto;
@@ -185,7 +186,7 @@
     clip-path: none;
     opacity: 0.92;
     max-width: 100%;
-    font-size: calc(10px * var(--font-scale));
+    font-size: min(calc(10px * var(--font-scale, 1)), 12px);
     line-height: 1.25;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -214,9 +215,11 @@
   }
 
   /* ---------------- 视图头部 ---------------- */
+  /* 小屏把头部拆成「标题 + 操作」一行、副标题独占一行：
+     46% 宽的单行省略号在任务 / 扩容 / 设置页几乎不可读（0.8.6 视觉修复 M2/M3） */
   .view-head {
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px 8px;
     padding: 10px 12px 8px;
   }
   .view-head > .grow {
@@ -229,23 +232,36 @@
     font-size: calc(17px * var(--font-scale));
   }
   .view-head .view-sub {
-    flex: 0 1 auto;
-    max-width: 46%;
-    font-size: calc(11px * var(--font-scale));
-    text-align: right;
-    white-space: nowrap;
+    /* 副标题换行铺满一整行，最多两行；排到标题 / 按钮行之后 */
+    order: 6;
+    flex: 1 1 100%;
+    max-width: none;
+    font-size: calc(11.5px * var(--font-scale));
+    line-height: 1.45;
+    text-align: left;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  /* 后台口径徽标跟副标题同行（消息中心），别挤占标题行 */
+  .view-head > .chip {
+    order: 6;
+    flex: 0 0 auto;
+    min-width: 0;
   }
   .view-head .icon-btn {
     flex: none;
     width: 36px;
     height: 36px;
   }
-  /* 主操作按钮平分一行；低于可读宽度就换行而不是压缩文字 */
+  /* 主操作按钮平分一行；低于可读宽度就换行而不是压缩文字。
+     min-width: max-content 让「全部已读（10）」这类按钮不再被裁字。 */
   .view-head .btn {
     flex: 1 0 104px;
-    min-width: 0;
+    min-width: fit-content;
     height: 38px;
     padding: 0 8px;
     font-size: calc(12.5px * var(--font-scale));
@@ -759,7 +775,6 @@
     font-size: calc(12px * var(--font-scale));
   }
   .view-head .view-sub {
-    max-width: 40%;
     font-size: calc(10.5px * var(--font-scale));
   }
   .selbar__count {
@@ -979,7 +994,9 @@
   .admin-nav {
     flex-direction: row;
     width: max-content;
-    padding: 0 0 8px;
+    /* 左右各留 4px：滚到最右时 Chrome 会忽略滚动容器自己的 padding-right，
+       靠内容自己的内边距兜底，最后一个分类按钮不会被裁掉半边 */
+    padding: 0 4px 8px;
     gap: 2px;
   }
   .admin-nav__btn {

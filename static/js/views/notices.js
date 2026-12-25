@@ -35,7 +35,7 @@ const PENDING = [
   { key: "appeals", icon: "i-shield", label: "待审核申诉", link: "#/admin/appeals" },
   { key: "feedback", icon: "i-mail", label: "待处理反馈", link: "#/admin/feedback" },
   { key: "quotaRequests", icon: "i-database", label: "待审核扩容", link: "#/admin/quota" },
-  { key: "taskSubmissions", icon: "i-star", label: "待审核任务", link: "#/admin/tasks" },
+  { key: "taskSubmissions", icon: "i-star", label: "待审核任务", link: "#/admin/tasks/submissions" },
   { key: "chatReports", icon: "i-chat", label: "聊天举报", link: "#/admin/chat" },
   { key: "friendRequests", icon: "i-user-plus", label: "好友申请", link: "#/friends/incoming" },
 ];
@@ -174,7 +174,12 @@ export function renderNotices(root, { user } = {}) {
       void refreshNoticeBadge();
     }
     // 好友申请直接落到「收到的」页签：老通知存的还是 #/friends，这里兜一层
-    const target = item?.kind === "friend_request" ? "#/friends/incoming" : link;
+    // 任务提交通知落到后台「任务中心 → 提交审核」（老通知 link 可能还是 #/admin/tasks）
+    let target = link;
+    if (item?.kind === "friend_request") target = "#/friends/incoming";
+    else if (item?.kind === "task_submission" && (!target || target === "#/admin/tasks")) {
+      target = "#/admin/tasks/submissions";
+    }
     if (target) location.hash = target;
   }
 
