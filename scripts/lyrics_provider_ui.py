@@ -248,7 +248,7 @@ def main() -> None:
     log_path = tmp / "server.log"
     log_file = open(log_path, "w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
-        [str(VENV_PY), "main.py"], cwd=str(ROOT), env=env,
+        [str(VENV_PY), "run.py"], cwd=str(ROOT), env=env,
         stdout=log_file, stderr=subprocess.STDOUT,
     )
 
@@ -381,7 +381,7 @@ def main() -> None:
     log2 = tmp / "server2.log"
     log2_file = open(log2, "w", encoding="utf-8", errors="replace")
     proc2 = subprocess.Popen(
-        [str(VENV_PY), "main.py"], cwd=str(ROOT), env=env2,
+        [str(VENV_PY), "run.py"], cwd=str(ROOT), env=env2,
         stdout=log2_file, stderr=subprocess.STDOUT,
     )
     try:

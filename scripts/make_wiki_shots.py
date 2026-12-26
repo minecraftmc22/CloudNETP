@@ -68,7 +68,7 @@ def main() -> None:
     log_path = tmp / "server.log"
     log_file = open(log_path, "w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
-        [str(VENV_PY), "main.py"], cwd=str(ROOT), env=os.environ.copy(),
+        [str(VENV_PY), "run.py"], cwd=str(ROOT), env=os.environ.copy(),
         stdout=log_file, stderr=subprocess.STDOUT,
     )
 

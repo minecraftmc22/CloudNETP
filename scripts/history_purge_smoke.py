@@ -169,7 +169,7 @@ def main():
 
     log_file = (TMP / "server.log").open("wb")
     server = subprocess.Popen(
-        [str(VENV_PY), "main.py"],
+        [str(VENV_PY), "run.py"],
         cwd=str(ROOT),
         env=os.environ.copy(),
         stdout=log_file,

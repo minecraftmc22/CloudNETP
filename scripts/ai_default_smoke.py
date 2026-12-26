@@ -171,7 +171,7 @@ def start(tmp: Path, db_copy: Path, *, ai_enabled: bool = True) -> tuple[subproc
     log_path = tmp / f"server-{port}.log"
     log_file = open(log_path, "w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
-        [str(VENV_PY), "main.py"], cwd=str(ROOT), env=env,
+        [str(VENV_PY), "run.py"], cwd=str(ROOT), env=env,
         stdout=log_file, stderr=subprocess.STDOUT,
     )
     if not wait_up(base, proc, log_path):
