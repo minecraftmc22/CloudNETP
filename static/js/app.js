@@ -1422,7 +1422,7 @@ function syncMascotGuard() {
   mascot.classList.toggle("is-guarded", mascotCoversControls(mascot));
 }
 
-/** 采样看板娘矩形内的点，看底下第一层是不是真的会被挡住的主按钮 / 输入控件 */
+/** 采样看板娘矩形内的点，看底下是不是真的会被挡住的主按钮 / 输入控件 */
 function mascotCoversControls(mascot) {
   const rect = mascot.getBoundingClientRect();
   if (!rect.width || !rect.height) return false;
@@ -1430,15 +1430,18 @@ function mascotCoversControls(mascot) {
   const stepY = Math.max(28, rect.height / 6);
   for (let x = rect.left + 6; x <= rect.right - 6; x += stepX) {
     for (let y = rect.top + 6; y <= rect.bottom - 6; y += stepY) {
-      // 第一层才是用户看得到、点得到的元素；再往下的都被面板盖住了，不算
-      const under = document.elementsFromPoint(x, y).find((n) => n !== mascot && !mascot.contains(n));
-      if (!under) continue;
-      const hit = under.closest?.(MASCOT_GUARD_SELECTOR);
-      if (!hit || mascot.contains(hit)) continue;
-      const cs = getComputedStyle(hit);
-      // hover 才浮现的行内小按钮（tile__more / frow__more）平时是透明的，不算被挡
-      if (cs.pointerEvents === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.15) continue;
-      return true;
+      // 不能只看 elementsFromPoint 的第一个非看板娘元素：那经常是
+      // .view-body / 卡片这类容器，真正被压住的 .btn 在更深的层里。
+      // 必须把整栈走完，找到第一个可见、可点的主按钮/输入控件才算遮挡。
+      for (const under of document.elementsFromPoint(x, y)) {
+        if (under === mascot || mascot.contains(under)) continue;
+        const hit = under.closest?.(MASCOT_GUARD_SELECTOR);
+        if (!hit || mascot.contains(hit)) continue;
+        const cs = getComputedStyle(hit);
+        // hover 才浮现的行内小按钮（tile__more / frow__more）平时是透明的，不算被挡
+        if (cs.pointerEvents === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.15) continue;
+        return true;
+      }
     }
   }
   return false;

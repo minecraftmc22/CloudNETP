@@ -325,10 +325,12 @@ def update_task(db: Session, task: Task, patch: dict) -> Task:
     }
     merged.update(patch)
     clean = _clean_task_values(merged)
-    # 已有提交/完成记录时不允许改任务类型，否则人工审核的待审核记录会被
-    # 「按 manual 过滤」的列表和审核逻辑同时藏起来，用户也永远无法重提。
+    # 已有进行中/提交/完成记录时不允许改任务类型：进行中的 upload/share 记录
+    # 也带着旧条件的进度，改类型会让它被新类型的 record_event 接着累加，
+    # 出现「上传 9/10 后管理员改成分享 1 次，用户一次分享就完成并领奖」。
+    # 人工审核的 pending 记录被「按 manual 过滤」的列表和审核逻辑藏起来也是同理。
     if clean["task_type"] != task.task_type and _task_record_count(
-        db, task.id, ("pending", "completed", "rejected")
+        db, task.id, ("in_progress", "pending", "completed", "rejected")
     ):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "任务已有提交或完成记录，不能修改任务类型")
     # 周期决定 period_key 身份：已有记录时改周期会绕过旧完成记录重复领奖。

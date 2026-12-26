@@ -3386,4 +3386,6 @@ export default {
   "任务已有提交或完成记录，不能修改任务类型": "This task already has submissions or completion records; its task type cannot be changed",
   "任务已有完成或待审核记录，不能修改重复周期": "This task already has completion or pending records; its repeat cycle cannot be changed",
   "任务已有记录，任务类型与重复周期不可修改": "This task already has records; task type and repeat cycle cannot be changed",
+  "当前管理员没有查看用户权限": "This admin lacks permission to view users",
+  "系统繁忙，请稍后重试": "System busy; please try again later",
 };

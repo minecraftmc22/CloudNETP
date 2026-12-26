@@ -10,7 +10,7 @@
  *
  * 改版本号时记得同步改这里的 VERSION 与 app/config.py 的 VERSION。
  */
-const VERSION = "0.8.6";
+const VERSION = "0.8.7";
 const SHELL = `cloudnetp-shell-${VERSION}`;
 const RUNTIME = `cloudnetp-runtime-${VERSION}`;
 const CACHE_PREFIX = "cloudnetp-";
@@ -68,6 +68,8 @@ const PRECACHE = [
   "/static/js/views/settings.js",
   "/static/js/views/admin.js",
   "/static/js/views/admin-access.js",
+  "/static/js/views/quota.js",
+  "/static/js/views/tasks.js",
   "/static/js/ui/admin-appearance.js",
   "/static/js/ui/captcha.js",
   "/static/js/views/friends.js",
@@ -77,6 +79,7 @@ const PRECACHE = [
   "/static/js/views/about.js",
   "/static/js/views/tutorial.js",
   "/static/js/public-profile.js",
+  "/static/js/public-theme.js",
   "/static/js/ui/avatar.js",
   "/static/js/ui/context.js",
   "/static/js/ui/dialog.js",
@@ -89,6 +92,7 @@ const PRECACHE = [
   "/static/js/ui/live2d.js",
   "/static/js/ui/menu.js",
   "/static/js/ui/picker.js",
+  "/static/js/ui/scroll-fade.js",
   "/static/js/ui/share.js",
   "/static/js/ui/tasks.js",
   "/static/js/ui/upload-queue.js",

@@ -180,7 +180,13 @@ function recentHtml(items) {
     .join("")}</div>`;
 }
 
+let tasksViewAbort = null;
+
 export function renderTasks(root) {
+  // #view-root 是常驻节点，挂在 window 上的监听要自己收尾，否则每次进任务页都会叠一套
+  tasksViewAbort?.abort();
+  const view = new AbortController();
+  tasksViewAbort = view;
   root.innerHTML = H`
     <div class="view-head">
       <div class="view-title"><svg class="icon"><use href="#i-star"/></svg>${t("任务中心")}</div>
@@ -216,14 +222,8 @@ export function renderTasks(root) {
       : "";
   }
   syncQuotaEntry();
-  const onMetaChange = () => {
-    if (!root.isConnected) {
-      window.removeEventListener("meta:change", onMetaChange);
-      return;
-    }
-    syncQuotaEntry();
-  };
-  window.addEventListener("meta:change", onMetaChange);
+  // 后台改了「是否开放扩容申请」要跟着显隐；信号挂在 view 上，下次进任务页自动解绑
+  window.addEventListener("meta:change", syncQuotaEntry, { signal: view.signal });
 
   function syncQuota(data) {
     const { user } = store.get();

@@ -882,27 +882,32 @@ def acquire_shared_lock(node_id: int, request: Request, db: DbSession, user: Cur
     check_origin(request)
     node, _ = _node_access(db, user, node_id, write=True)
     key = _lock_key(node.id)
-    lock = _lock_info(node.id)
-    if lock and int(lock.get("userId") or 0) != user.id:
-        raise HTTPException(
-            status.HTTP_423_LOCKED,
-            {
-                "code": "collab_locked",
-                "message": "文件正在被其他协作者编辑，请稍后再试",
-                "holder": lock.get("user") or {"id": lock.get("userId")},
-            },
-        )
-    token = str(lock.get("token")) if lock else f"collab-{uuid.uuid4().hex}"
-    now = time.time()
-    data = {
-        "nodeId": node.id,
-        "userId": user.id,
-        "user": _user_brief(db, user.id),
-        "token": token,
-        "acquiredAt": now,
-        "ttl": _LOCK_TTL,
-    }
-    shared_state.set_json(key, data, _LOCK_TTL)
+    # 共享锁的读-改-写必须串行：两个请求同时看到“无锁”会互相覆盖。
+    try:
+        with shared_state.distributed_lock(f"collab:lock:mutex:{node.id}", ttl=5.0, timeout=2.0):
+            lock = _lock_info(node.id)
+            if lock and int(lock.get("userId") or 0) != user.id:
+                raise HTTPException(
+                    status.HTTP_423_LOCKED,
+                    {
+                        "code": "collab_locked",
+                        "message": "文件正在被其他协作者编辑，请稍后再试",
+                        "holder": lock.get("user") or {"id": lock.get("userId")},
+                    },
+                )
+            token = str(lock.get("token")) if lock else f"collab-{uuid.uuid4().hex}"
+            now = time.time()
+            data = {
+                "nodeId": node.id,
+                "userId": user.id,
+                "user": _user_brief(db, user.id),
+                "token": token,
+                "acquiredAt": now,
+                "ttl": _LOCK_TTL,
+            }
+            shared_state.set_json(key, data, _LOCK_TTL)
+    except TimeoutError:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "系统繁忙，请稍后重试") from None
     return {
         "locked": True,
         "nodeId": node.id,
@@ -922,13 +927,17 @@ def release_shared_lock(
 ) -> dict:
     check_origin(request)
     node, _ = _node_access(db, user, node_id)
-    lock = _lock_info(node.id)
-    if not lock:
-        return {"released": True, "wasLocked": False}
-    if int(lock.get("userId") or 0) != user.id and node.user_id != user.id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有持锁者或文件所有者能释放锁")
-    if token and str(lock.get("token")) != token:
-        raise HTTPException(status.HTTP_409_CONFLICT, "锁令牌不匹配")
-    shared_state.delete(_lock_key(node.id))
+    try:
+        with shared_state.distributed_lock(f"collab:lock:mutex:{node.id}", ttl=5.0, timeout=2.0):
+            lock = _lock_info(node.id)
+            if not lock:
+                return {"released": True, "wasLocked": False}
+            if int(lock.get("userId") or 0) != user.id and node.user_id != user.id:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "只有持锁者或文件所有者能释放锁")
+            if token and str(lock.get("token")) != token:
+                raise HTTPException(status.HTTP_409_CONFLICT, "锁令牌不匹配")
+            shared_state.delete(_lock_key(node.id))
+    except TimeoutError:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "系统繁忙，请稍后重试") from None
     return {"released": True, "wasLocked": True}
 

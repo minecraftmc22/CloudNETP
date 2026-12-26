@@ -150,6 +150,19 @@ const AUTHOR = {
 
 const CHANGELOG = [
   {
+    version: "0.8.7",
+    title: "权限与竞态修复：后台用户资料 / 任务类型 / 看板娘遮挡 / PWA 预缓存",
+    items: [
+      "后台权限修复：PATCH /api/admin/users/{id} 在没有可改字段时也必须具备 users.view；只有任务权限等无用户权限的管理员不能再用空 PATCH 按 id 枚举用户完整资料（邮箱、配额、用量、文件数、封禁状态等）",
+      "任务保护补齐：任务类型切换时把 in_progress 记录也算入已有记录；上传 9/10 后管理员改成「分享 1 次」不再让旧进度跨任务类型复用并错误发放奖励；重复周期保护维持不变",
+      "看板娘遮挡修复：遮挡判定不再只看 elementsFromPoint 的第一个非看板娘元素（常为 .view-body / 卡片容器），而是遍历整栈找到可见、可点的主按钮或输入控件；任务中心「去分享」等按钮被压住时看板娘会正常自动收起",
+      "PWA / 版本一致性：Service Worker 预缓存补上 views/quota.js、views/tasks.js、public-theme.js、ui/scroll-fade.js；index/share/quick/profile 的 meta version 与实际版本同步，离线壳不再显示旧版本号",
+      "前端竞态：后台扩容申请与任务提交列表加请求序号，快速切筛选 / 翻页时慢的旧回包不再覆盖新列表；任务中心 meta:change 监听改挂视图级 AbortController，再次进入任务页时自动解绑上一套，不再随访问次数叠加",
+      "协作 / 聊天：协作编辑锁的获取与释放放入分布式互斥锁，两个请求同时看到“无锁”不再互相覆盖；聊天 WebSocket 同一次订阅内连续失败只推一次 error（订阅保留，会话恢复可访问后自动续上），瞬时错误不再把异常原文下发给客户端",
+      "测试：新增 audit_fix_087_smoke.py（后台空 PATCH 权限、任务类型保护、协作锁串行、聊天 WS 单次报错与自动续上）与 audit_fix_087_ui.py（任务页看板娘遮挡、PWA 预缓存、版本号、后台列表竞态、任务页监听不叠加）；回归脚本起测试实例统一改用 run.py（main.py 会强制热重载，Windows 上每跑一个脚本就遗留一个子进程）",
+    ],
+  },
+  {
     version: "0.8.6",
     title: "并发与配额一致性加固 / 任务编辑保护 / 公开页深色主题",
     items: [

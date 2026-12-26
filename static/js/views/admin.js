@@ -2227,7 +2227,10 @@ export function renderAdmin(root, { tab } = {}) {
       });
     });
 
+    // 筛选 / 翻页的回包序号：慢的旧请求不能覆盖新筛选下的列表
+    let quotaLoadSeq = 0;
     async function loadQuota() {
+      const seq = ++quotaLoadSeq;
       listEl.innerHTML = loading();
       const params = new URLSearchParams({
         status: state.quota.filter,
@@ -2238,13 +2241,12 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/quota-requests?${params}`);
       } catch (err) {
-        if (state.tab === "quota") {
-          listEl.innerHTML = errorBlock(err.message);
-          pagerEl.innerHTML = "";
-        }
+        if (seq !== quotaLoadSeq || state.tab !== "quota") return;
+        listEl.innerHTML = errorBlock(err.message);
+        pagerEl.innerHTML = "";
         return;
       }
-      if (state.tab !== "quota") return;
+      if (seq !== quotaLoadSeq || state.tab !== "quota") return;
       countEl.textContent = t("{n} 条申请", { n: data.total });
       setSub(
         `${t("{n} 条申请", { n: data.total })} · ${t(
@@ -2870,7 +2872,10 @@ export function renderAdmin(root, { tab } = {}) {
         });
       });
 
+      // 筛选 / 翻页的回包序号：慢的旧请求不能覆盖新筛选下的列表
+      let subLoadSeq = 0;
       async function fetchSubs() {
+        const seq = ++subLoadSeq;
         listEl.innerHTML = loading();
         const params = new URLSearchParams({
           status: state.taskSubs.filter,
@@ -2881,13 +2886,12 @@ export function renderAdmin(root, { tab } = {}) {
         try {
           data = await api.get(`/api/admin/task-submissions?${params}`);
         } catch (err) {
-          if (state.tab === "tasks" && state.tasksView === "submissions") {
-            listEl.innerHTML = errorBlock(err.message);
-            pagerEl.innerHTML = "";
-          }
+          if (seq !== subLoadSeq || state.tab !== "tasks" || state.tasksView !== "submissions") return;
+          listEl.innerHTML = errorBlock(err.message);
+          pagerEl.innerHTML = "";
           return;
         }
-        if (state.tab !== "tasks" || state.tasksView !== "submissions") return;
+        if (seq !== subLoadSeq || state.tab !== "tasks" || state.tasksView !== "submissions") return;
         subCountEl.textContent = t("{n} 条提交", { n: data.total });
         setSub(
           `${t("{n} 条提交", { n: data.total })} · ${t(

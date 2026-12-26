@@ -45,6 +45,8 @@ GROUPS: dict[str, list[str]] = {
         "audit_fix_079_ui",
         "audit_fix_080_smoke",
         "audit_fix_080_ui",
+        "audit_fix_087_smoke",
+        "audit_fix_087_ui",
         "audit_fix_smoke",
     ],
     "features": [
@@ -60,6 +62,7 @@ GROUPS: dict[str, list[str]] = {
         "task_smoke",
         "quota_growth_ui",
         "visual_fixes_ui",
+        "audit_fix_087_ui",
     ],
     "browser": [
         "cross_browser_ui",
@@ -99,6 +102,7 @@ ALL_ORDER = [
     "hardening_065_smoke",
     "audit_fix_079_smoke",
     "audit_fix_080_smoke",
+    "audit_fix_087_smoke",
     "features_081_smoke",
     "admin_split_smoke",
     "admin_migration_smoke",

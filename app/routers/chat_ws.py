@@ -11,7 +11,7 @@
   S -> C: {"type":"ready"}
   S -> C: {"type":"subscribed","conversationId":1,"latestId":123}
   S -> C: {"type":"messages","conversationId":1,"items":[...],"updated":[...],"latestId":...}
-  S -> C: {"type":"error","message":"..."}
+  S -> C: {"type":"error","message":"..."}   同一次订阅内连续失败只报一次
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
 from .. import chat_service as cs
 from .. import session_service
@@ -76,11 +76,12 @@ async def chat_ws(websocket: WebSocket) -> None:
     after_id = 0
     recall_since: str | None = None
     last_poll = 0.0
+    error_notified = False
     wake = asyncio.Event()
     gone = False
 
     async def poll_once():
-        nonlocal after_id, recall_since, last_poll
+        nonlocal after_id, recall_since, last_poll, sub_conv_id, error_notified
         if sub_conv_id is None or gone:
             return
         now = asyncio.get_event_loop().time()
@@ -97,9 +98,26 @@ async def chat_ws(websocket: WebSocket) -> None:
                 data = cs.ws_sync(s, me, sub_conv_id, after_id, recall_since)
         except WebSocketDisconnect:
             raise
-        except Exception as exc:  # noqa: BLE001 - 会话被移出/会话不存在等
-            await websocket.send_json({"type": "error", "message": str(exc)})
+        except HTTPException as exc:
+            # 会话不存在 / 不在会话里：这次订阅的每次轮询都会得到同一个结果，
+            # 只报一次，不再每秒推一条相同的 error。订阅保留不退：主备切换后
+            # 次库可能短暂读不到刚建的会话，一次 404 不该让连接从此静默。
+            detail = exc.detail
+            message = detail.get("message") if isinstance(detail, dict) else detail
+            if not error_notified:
+                await websocket.send_json({"type": "error", "message": str(message or exc.message)})
+                error_notified = True
             return
+        except Exception as exc:  # noqa: BLE001 - 瞬时 DB 抖动等，保留订阅下一轮再试
+            # 异常原文可能带 SQL / 连接信息，只进服务端日志，不下发客户端
+            if error_notified:
+                log.debug("chat ws sync failed (conv=%s)", sub_conv_id, exc_info=exc)
+            else:
+                log.warning("chat ws sync failed (conv=%s)", sub_conv_id, exc_info=exc)
+                error_notified = True
+                await websocket.send_json({"type": "error", "message": "系统繁忙，请稍后重试"})
+            return
+        error_notified = False
         items = data.get("items") or []
         updated = data.get("updated") or []
         after_id = max(int(after_id or 0), int(data.get("latestId") or 0))
@@ -117,7 +135,7 @@ async def chat_ws(websocket: WebSocket) -> None:
             )
 
     async def receiver():
-        nonlocal sub_conv_id, after_id, recall_since, last_poll, gone
+        nonlocal sub_conv_id, after_id, recall_since, last_poll, error_notified, gone
         try:
             while True:
                 raw = await websocket.receive_json()
@@ -135,6 +153,7 @@ async def chat_ws(websocket: WebSocket) -> None:
                     after_id = max(0, int(raw.get("afterId") or 0))
                     recall_since = str(raw.get("recalledSince") or "") or None
                     last_poll = 0.0
+                    error_notified = False
                     await websocket.send_json(
                         {"type": "subscribed", "conversationId": cid, "latestId": after_id}
                     )

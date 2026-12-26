@@ -165,6 +165,13 @@ def patch_user(
         or payload.avatar_banned is not None
         or payload.name_banned is not None
     )
+    # 空体/无可改字段的 PATCH 只剩“读取用户行”的作用：必须先有 users.view，
+    # 否则一个只有任务权限的管理员可以用空 PATCH 按 id 枚举完整用户资料。
+    if not needs_edit and not needs_ban and not admin_perms.has_permission(me, "users.view"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            {"code": "admin_permission_denied", "permission": "users.view", "message": "当前管理员没有查看用户权限"},
+        )
     if needs_edit and not admin_perms.has_permission(me, "users.edit"):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
