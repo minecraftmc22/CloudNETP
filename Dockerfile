@@ -4,7 +4,7 @@
 # 数据库与上传内容统一落在 /data（宿主机挂一个目录进来即可持久化）。
 # 固定到 trixie（当前 stable）而不是浮动的 slim：Debian 版本可预期，
 # 构建时再做一次安全升级，把 base image 发布后新出的 CVE 修复装进来。
-FROM python:3.12-slim-trixie
+FROM python:3.15-slim-trixie
 
 # 构建期可换源：默认阿里云，海外构建可传 --build-arg PIP_INDEX_URL=https://pypi.org/simple
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
