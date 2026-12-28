@@ -177,7 +177,7 @@ jobs:
 
       - name: 准备 Buildx
         if: steps.exists.outputs.built != 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: 构建并推送
         id: build
