@@ -83,9 +83,9 @@ def _period_key(task: Task) -> str:
     if repeat == "once":
         return "once"
     if repeat == "daily":
-        return datetime.now().strftime("%Y-%m-%d")
+        return utcnow().strftime("%Y-%m-%d")
     if repeat == "weekly":
-        iso = datetime.now().isocalendar()
+        iso = utcnow().isocalendar()
         return f"{iso.year}-W{iso.week:02d}"
     # unlimited：每一轮独立一行，配合 (task_id, user_id, period_key) 唯一约束
     return f"u{int(utcnow().timestamp() * 1000):x}{secrets.token_hex(2)}"[:16]

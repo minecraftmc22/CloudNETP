@@ -26,7 +26,7 @@ from . import admin_entry
 from .config import STATIC_DIR, settings
 from .db import get_db
 from .deps import require_admin
-from .models import User
+from .models import AdminAccount
 from . import db_failover
 from . import image_guard  # noqa: F401 - 导入即设置 Pillow 全局像素上限
 
@@ -61,6 +61,10 @@ def _skip_body_limit(method: str, path: str) -> bool:
     )
 
 
+class _BodyTooLarge(Exception):
+    pass
+
+
 class BodyLimitMiddleware:
     """挡住非上传接口的超大请求体（包括没有 Content-Length 的 chunked 流）。"""
 
@@ -81,6 +85,7 @@ class BodyLimitMiddleware:
             await _send_too_large(send)
             return
         total = 0
+        response_started = False
 
         async def limited_receive():
             nonlocal total
@@ -88,10 +93,20 @@ class BodyLimitMiddleware:
             if message.get("type") == "http.request":
                 total += len(message.get("body") or b"")
                 if total > MAX_JSON_BODY:
-                    raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "请求体过大")
+                    raise _BodyTooLarge()
             return message
 
-        await self.app(scope, limited_receive, send)
+        async def tracked_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except _BodyTooLarge:
+            if not response_started:
+                await _send_too_large(send)
 
 
 async def _send_too_large(send) -> None:
@@ -223,6 +238,17 @@ async def lifespan(app: FastAPI):
     )
     if settings.SECRET_KEY_IS_EPHEMERAL:
         logger.warning("SECRET_KEY 未配置，使用临时密钥：重启后所有会话失效，请在 .env 中设置。")
+    # 共享运行态后端提示：启用 Redis 时做一次连通性探测（失败仅告警，不阻断启动）
+    from . import shared_state
+
+    state_backend = shared_state.backend()
+    if state_backend == "redis":
+        if shared_state.ping():
+            logger.info("共享运行态后端：redis（连通正常）")
+        else:
+            logger.warning("共享运行态后端：redis（当前无法连接，请检查 REDIS_URL 与依赖）")
+    else:
+        logger.info("共享运行态后端：%s", state_backend)
     # 网易云 Cookie 读进内存：取歌词的路径就不用每次查库；失败时自动退回 .env
     from . import netease_auth
 
@@ -361,13 +387,13 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
 
 
     @app.get("/api/openapi.json", include_in_schema=False)
-    def openapi_spec(_: User = Depends(require_admin)) -> JSONResponse:
+    def openapi_spec(_: AdminAccount = Depends(require_admin)) -> JSONResponse:
         """接口清单只对管理员开放（内网自用项目，不打算对外提供 API 文档）。"""
         return JSONResponse(app.openapi())
 
 
     @app.get("/api/docs", include_in_schema=False)
-    def api_docs(_: User = Depends(require_admin)) -> HTMLResponse:
+    def api_docs(_: AdminAccount = Depends(require_admin)) -> HTMLResponse:
         return get_swagger_ui_html(
             openapi_url="/api/openapi.json",
             title=f"{settings.APP_NAME} API",
@@ -621,6 +647,10 @@ def create_app(*, admin_edition: bool = False, allow_admin: bool | None = None) 
             "shares",
             "quick",
             "trash",
+            "chat",
+            "friends",
+            "mascot",
+            "notices",
             "settings",
             "about",
             "feedback",

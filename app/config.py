@@ -71,6 +71,13 @@ def _get_int(key: str, default: int) -> int:
         return default
 
 
+def _get_float(key: str, default: float) -> float:
+    try:
+        return float(os.environ.get(key, "").strip())
+    except (TypeError, ValueError):
+        return default
+
+
 def _get_bool(key: str, default: bool) -> bool:
     raw = os.environ.get(key)
     if raw is None or not raw.strip():
@@ -182,9 +189,15 @@ class Settings:
     DB_CONNECT_TIMEOUT: int = _get_int("DB_CONNECT_TIMEOUT", 10)
     DB_TIMEOUT: int = _get_int("DB_TIMEOUT", 60)
     # 跨进程共享短时运行态（验证码 / WebAuthn challenge / 限流 / 锁 / 租约等）：
-    # auto = MySQL（共享库）自动落库，SQLite 默认进程内存；memory = 强制内存（单实例）；
-    # db = 强制走 runtime_state 表（多个实例共用同一个 SQLite 文件时也可开启）。
+    # auto = 配了 REDIS_URL 优先 Redis，其次 MySQL 自动落库，SQLite 默认进程内存；
+    # redis = 强制 Redis；db = 强制走 runtime_state 表；memory = 强制内存（单实例）。
     SHARED_STATE_BACKEND: str = _get("SHARED_STATE_BACKEND", "auto").strip().lower()
+    # ---- Redis（可选，用于多实例共享运行态）----
+    # 例如：redis://:password@127.0.0.1:6379/0 或 rediss://...（TLS）
+    REDIS_URL: str = _get("REDIS_URL", "").strip()
+    REDIS_KEY_PREFIX: str = _get("REDIS_KEY_PREFIX", "cloudnetp:").strip() or "cloudnetp:"
+    REDIS_CONNECT_TIMEOUT: float = _get_float("REDIS_CONNECT_TIMEOUT", 3.0)
+    REDIS_SOCKET_TIMEOUT: float = _get_float("REDIS_SOCKET_TIMEOUT", 3.0)
     # 账号节点/分享/消息总量超过这个规模时，自助注销改为写后台任务异步清理，
     # 避免在一个 HTTP 事务里删几万行把接口和数据库连接拖死；小于阈值同步删除。
     ACCOUNT_DELETE_ASYNC_THRESHOLD: int = _get_int("ACCOUNT_DELETE_ASYNC_THRESHOLD", 2000)
@@ -623,6 +636,11 @@ def refresh_db_settings() -> dict[str, tuple[object, object]]:
     apply("DB_MIRROR_INTERVAL", _get_int("DB_MIRROR_INTERVAL", 300))
     apply("SQLITE_PATH", _get("SQLITE_PATH").strip())
     apply("SQLITE_TIMEOUT", _get_int("SQLITE_TIMEOUT", 30))
+    apply("SHARED_STATE_BACKEND", _get("SHARED_STATE_BACKEND", "auto").strip().lower())
+    apply("REDIS_URL", _get("REDIS_URL", "").strip())
+    apply("REDIS_KEY_PREFIX", _get("REDIS_KEY_PREFIX", "cloudnetp:").strip() or "cloudnetp:")
+    apply("REDIS_CONNECT_TIMEOUT", _get_float("REDIS_CONNECT_TIMEOUT", 3.0))
+    apply("REDIS_SOCKET_TIMEOUT", _get_float("REDIS_SOCKET_TIMEOUT", 3.0))
     return changes
 
 

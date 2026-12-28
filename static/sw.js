@@ -21,6 +21,7 @@ const PRECACHE = [
   "/static/index.html",
   "/static/share.html",
   "/static/quick.html",
+  "/static/profile.html",
   "/static/offline.html",
   "/terms",
   "/privacy",

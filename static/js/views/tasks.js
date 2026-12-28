@@ -43,6 +43,12 @@ function rewardText(item) {
     : t("+{amount} · 永久", { amount });
 }
 
+function safeActionUrl(raw) {
+  const url = String(raw || "").trim();
+  if (!url) return "#/files";
+  return /^(#\/|\/(?!\/)|https?:\/\/)/i.test(url) ? url : "#/files";
+}
+
 function statusChip(item) {
   const key = item.status || "available";
   return H`<span class="task-status is-${escapeHtml(key)}">${escapeHtml(t(STATUS_LABELS[key] || key))}</span>`;
@@ -74,7 +80,7 @@ function progressHtml(item) {
     return H`<div class="task-progress">
       <div class="task-progress__row">
         <span class="task-progress__text">${t("进度：{progress}", { progress: text })}</span>
-        <a class="btn btn--subtle btn--sm" href="${item.actionUrl || "#/files"}">${item.taskType === "upload" ? t("去上传") : t("去分享")}</a>
+        <a class="btn btn--subtle btn--sm" href="${escapeHtml(safeActionUrl(item.actionUrl))}">${item.taskType === "upload" ? t("去上传") : t("去分享")}</a>
       </div>
       <div class="progress"><div class="progress__bar" style="width:${pct}%"></div></div>
     </div>`;
@@ -231,7 +237,8 @@ export function renderTasks(root) {
     if (
       user.quotaBytes === data.quotaBytes &&
       user.usedBytes === data.usedBytes &&
-      user.bonusQuotaBytes === data.bonusQuotaBytes
+      user.bonusQuotaBytes === data.bonusQuotaBytes &&
+      user.bonusExpiresAt === data.bonusExpiresAt
     ) {
       return;
     }

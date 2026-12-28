@@ -111,7 +111,8 @@ export function renderQuotaRequests(root) {
     if (
       user.quotaBytes === data.quotaBytes &&
       user.usedBytes === data.usedBytes &&
-      user.bonusQuotaBytes === data.bonusQuotaBytes
+      user.bonusQuotaBytes === data.bonusQuotaBytes &&
+      user.bonusExpiresAt === data.bonusExpiresAt
     ) {
       return;
     }
@@ -161,11 +162,15 @@ export function renderQuotaRequests(root) {
     syncQuota(data);
   }
 
+  let loadSeq = 0;
   async function load() {
+    const seq = ++loadSeq;
     try {
       const data = await api.get("/api/quota/requests");
+      if (seq !== loadSeq || !root.isConnected) return;
       paint(data);
     } catch (err) {
+      if (seq !== loadSeq || !root.isConnected) return;
       summaryEl.innerHTML = H`<div class="feedback-empty is-error">${escapeHtml(err.message)}</div>`;
       listEl.innerHTML = "";
     }

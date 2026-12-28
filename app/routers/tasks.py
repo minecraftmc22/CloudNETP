@@ -5,12 +5,13 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import admin_auth, quota_service, task_service as ts
 from ..db import get_db
 from ..deps import get_current_user, require_admin
-from ..models import AdminAccount, User
+from ..models import AdminAccount, QuotaGrant, User
 from ..schemas import AdminTaskIn, AdminTaskPatchIn, AdminTaskReviewIn, TaskSubmitIn
 from ..security import check_origin
 
@@ -21,11 +22,22 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 AdminUser = Annotated[AdminAccount, Depends(require_admin)]
 
 
-def _quota_brief(user: User) -> dict:
+def _quota_brief(db: Session, user: User) -> dict:
+    bonus = int(getattr(user, "bonus_quota_bytes", 0) or 0)
+    expires = None
+    if bonus > 0:
+        expires = db.scalar(
+            select(func.min(QuotaGrant.expires_at)).where(
+                QuotaGrant.user_id == user.id,
+                QuotaGrant.status == "active",
+                QuotaGrant.expires_at.is_not(None),
+            )
+        )
     return {
         "quotaBytes": quota_service.limit_bytes(user),
         "baseQuotaBytes": int(user.quota_bytes or 0),
-        "bonusQuotaBytes": int(getattr(user, "bonus_quota_bytes", 0) or 0),
+        "bonusQuotaBytes": bonus,
+        "bonusExpiresAt": (expires.isoformat(timespec="seconds") + "Z") if expires else None,
         "usedBytes": int(user.used_bytes or 0),
     }
 
@@ -56,8 +68,7 @@ def complete_task(
     db.refresh(owner)
     return {
         "item": ts.user_task_payload(task, row, owner),
-        **_quota_brief(owner),
-        "bonusExpiresAt": None,
+        **_quota_brief(db, owner),
     }
 
 

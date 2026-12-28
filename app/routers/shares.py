@@ -410,7 +410,7 @@ def report_share(
     # 合集/文件夹分享举报到整条链接，不定位到单个文件哈希（避免误拉黑同哈希的其它文件）
     multi = ss.is_multi(share)
     whole = multi or node.type == "folder"
-    # 合集要按所有根的实际内容求和，否则后台只会显示第一项的大小
+    # 合集 / 文件夹要按所有根的实际内容求和，并排除已软删文件
     if multi:
         total = 0
         for rid in ss.root_ids(share):
@@ -425,10 +425,22 @@ def report_share(
                         select(func.coalesce(func.sum(Node.size), 0)).where(
                             Node.id.in_(ns.subtree_ids(db, share.user_id, root.id)),
                             Node.type == "file",
+                            Node.deleted_at.is_(None),
                         )
                     )
                     or 0
                 )
+    elif node.type == "folder":
+        total = int(
+            db.scalar(
+                select(func.coalesce(func.sum(Node.size), 0)).where(
+                    Node.id.in_(ns.subtree_ids(db, share.user_id, node.id)),
+                    Node.type == "file",
+                    Node.deleted_at.is_(None),
+                )
+            )
+            or 0
+        )
     else:
         total = int(node.size or 0)
     report = ShareReport(

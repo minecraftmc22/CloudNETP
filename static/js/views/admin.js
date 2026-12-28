@@ -5058,7 +5058,7 @@ export function renderAdmin(root, { tab } = {}) {
       updateBtn.disabled = true;
       if (updateResult) {
         updateResult.hidden = false;
-        updateResult.innerHTML = H`<span class="update-state">正在检查 GitHub…</span>`;
+        updateResult.innerHTML = H`<span class="update-state">${t("正在检查 GitHub…")}</span>`;
       }
       try {
         const data = await checkForUpdates(true);
@@ -5086,10 +5086,10 @@ export function renderAdmin(root, { tab } = {}) {
       });
       if (!ok) return;
       applyBtn.disabled = true;
-      updateBtn.disabled = true;
+      if (updateBtn) updateBtn.disabled = true;
       if (updateResult) {
         updateResult.hidden = false;
-        updateResult.innerHTML = H`<span class="update-state">正在拉取并合并…</span>`;
+        updateResult.innerHTML = H`<span class="update-state">${t("正在拉取并合并…")}</span>`;
       }
       try {
         const data = await api.post("/api/admin/update/apply", { restart: true });
@@ -5106,7 +5106,7 @@ export function renderAdmin(root, { tab } = {}) {
         }
       } finally {
         applyBtn.disabled = false;
-        updateBtn.disabled = false;
+        if (updateBtn) updateBtn.disabled = false;
       }
     });
 

@@ -66,7 +66,7 @@ function shareName(share) {
 }
 
 function apiUrl(path, params = {}) {
-  const url = new URL(`/api/public/shares/${token}${path}`, location.origin);
+  const url = new URL(`/api/public/shares/${encodeURIComponent(token)}${path}`, location.origin);
   if (code) url.searchParams.set("code", code);
   Object.entries(params).forEach(([k, v]) => {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, v);

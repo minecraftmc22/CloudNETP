@@ -99,8 +99,9 @@ export const api = {
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 export function formatBytes(bytes) {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "—";
+  if (bytes === null || bytes === undefined || bytes === "") return "—";
   let n = Number(bytes);
+  if (!Number.isFinite(n)) return "—";
   if (n < 1024) return `${n} B`;
   let i = 0;
   while (n >= 1024 && i < UNITS.length - 1) {

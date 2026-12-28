@@ -38,12 +38,12 @@ def _quota_summary(db: Session, user: User) -> dict:
         "quotaBytes": quota_service.limit_bytes(user),
         "baseQuotaBytes": int(user.quota_bytes or 0),
         "bonusQuotaBytes": bonus,
-        "bonusExpiresAt": escapes_iso(expires),
+        "bonusExpiresAt": _escape_iso(expires),
         "usedBytes": int(user.used_bytes or 0),
     }
 
 
-def escapes_iso(value) -> str | None:
+def _escape_iso(value) -> str | None:
     return value.isoformat(timespec="seconds") + "Z" if value else None
 
 

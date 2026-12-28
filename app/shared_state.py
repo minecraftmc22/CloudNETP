@@ -1,18 +1,18 @@
 """跨实例共享的短时运行态存储。
 
-单实例（SQLite 默认，或 ``SHARED_STATE_BACKEND=memory``）使用进程内存，
-与旧实现行为一致；多实例部署（主库为 MySQL 自动启用，或显式
-``SHARED_STATE_BACKEND=db``）把验证码 / challenge / 限流 / 锁 / 租约 /
-续传票据预算写进 ``runtime_state`` 表，所有实例看到同一份状态。
+支持三种后端（通过 ``SHARED_STATE_BACKEND`` 选择）：
+- ``memory``：进程内存（SQLite 单实例默认，零外部依赖）；
+- ``db``：``runtime_state`` 数据库表（MySQL 默认自动启用，或显式 ``db``）；
+- ``redis``：Redis（配置 ``REDIS_URL`` 后 ``auto`` 自动优先启用，或显式 ``redis``）。
 
 这里只做最基础的原子操作，不缓存业务对象：
 - 字符串/JSON 值：get_json / set_json / delete / pop_json / add_json
-- 计数器：incr / take_int / set_int
-- 租约：acquire_lease / renew_lease / release_lease
-- 测试清理：clear_prefix
+- 计数器：incr / get_int / set_int / take_int
+- 租约：acquire_lease / release_lease / lease_owner / distributed_lock / LeaderLease
+- 前缀统计与清理：count_prefix / limit_prefix / clear_prefix
 
-内存后端供回归脚本直接使用；DB 后端用唯一主键 + 条件 UPDATE/DELETE
-保证多线程/多进程下「一次性取用」「预算扣减」「租约抢占」只有一个赢家。
+内存后端供回归脚本直接使用；DB 后端用唯一主键 + 条件 UPDATE/DELETE；
+Redis 后端用 SET NX PX 与 Lua 脚本保证多线程/多进程下「一次性取用」「预算扣减」「租约抢占」原子性。
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from typing import Any
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select as sa_select
 from sqlalchemy import update as sa_update
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import OperationalError
 
 from .config import settings
 
@@ -36,15 +36,80 @@ _mem_lock = threading.RLock()
 _mem_json: dict[str, tuple[str, float]] = {}
 _mem_num: dict[str, tuple[int, float]] = {}
 
+_redis_lock = threading.RLock()
+_redis_client: Any = None
+_redis_cfg_sig: tuple[str, float, float] | None = None
+
+# Lua 脚本：保证 Redis 跨版本（含 < 6.2）下的严格原子操作
+_LUA_POP = """
+local val = redis.call('GET', KEYS[1])
+if val ~= false then
+  redis.call('DEL', KEYS[1])
+end
+return val
+"""
+
+_LUA_INCR = """
+local existed = redis.call('EXISTS', KEYS[1])
+local val = redis.call('INCRBY', KEYS[1], tonumber(ARGV[1]))
+local ttl_ms = tonumber(ARGV[2])
+if existed == 0 and ttl_ms and ttl_ms > 0 then
+  redis.call('PEXPIRE', KEYS[1], ttl_ms)
+end
+return val
+"""
+
+_LUA_TAKE_INT = """
+local raw = redis.call('GET', KEYS[1])
+if raw == false then
+  return 0
+end
+local cur = tonumber(raw)
+local amt = tonumber(ARGV[1])
+if cur == nil or amt == nil or cur < amt then
+  return 0
+end
+redis.call('DECRBY', KEYS[1], amt)
+return 1
+"""
+
+_LUA_ACQUIRE_LEASE = """
+local cur = redis.call('GET', KEYS[1])
+local owner = ARGV[1]
+local ttl_ms = tonumber(ARGV[2])
+if cur == false then
+  redis.call('SET', KEYS[1], owner, 'PX', ttl_ms)
+  return 1
+end
+if cur == owner then
+  redis.call('PEXPIRE', KEYS[1], ttl_ms)
+  return 1
+end
+return 0
+"""
+
+_LUA_RELEASE_LEASE = """
+local cur = redis.call('GET', KEYS[1])
+if cur == ARGV[1] then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+return 0
+"""
+
 
 def backend() -> str:
-    """当前生效的后端：db 或 memory。每次读取配置，后台刷新也能感知。"""
+    """当前生效的后端：redis、db 或 memory。每次读取配置，后台刷新也能感知。"""
     mode = (settings.SHARED_STATE_BACKEND or "auto").lower()
     if mode in ("memory", "local"):
         return "memory"
     if mode in ("db", "database"):
         return "db"
-    # auto：共享 MySQL 库自动落库；本地 SQLite 单文件默认内存（省掉每次状态读写）
+    if mode == "redis":
+        return "redis"
+    # auto：配了 REDIS_URL 优先 Redis；否则共享 MySQL 库落库；本地 SQLite 默认内存
+    if (settings.REDIS_URL or "").strip():
+        return "redis"
     try:
         return "db" if settings.primary_role == "mysql" else "memory"
     except Exception:
@@ -55,8 +120,104 @@ def _db_enabled() -> bool:
     return backend() == "db"
 
 
+def _redis_enabled() -> bool:
+    return backend() == "redis"
+
+
 def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _ttl_ms(ttl: float | None) -> int | None:
+    if not ttl:
+        return None
+    return max(1, int(float(ttl) * 1000))
+
+
+# --------------------------------------------------------------------------- #
+# Redis 连接与键名辅助
+# --------------------------------------------------------------------------- #
+def _rprefix() -> str:
+    return (settings.REDIS_KEY_PREFIX or "cloudnetp:").strip() or "cloudnetp:"
+
+
+def _rkey(name: str) -> str:
+    return f"{_rprefix()}{name}"
+
+
+def _rpattern(prefix: str) -> str:
+    """把普通前缀转义成 Redis SCAN MATCH 可用的 glob 模式。"""
+    escaped = (
+        prefix.replace("\\", "\\\\")
+        .replace("*", "\\*")
+        .replace("?", "\\?")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+    )
+    return f"{_rprefix()}{escaped}*"
+
+
+def _get_redis():
+    global _redis_client, _redis_cfg_sig
+    url = (settings.REDIS_URL or "").strip()
+    if not url:
+        raise RuntimeError("shared_state: 已启用 Redis 后端，但未配置 REDIS_URL")
+    sig = (
+        url,
+        max(0.5, float(settings.REDIS_CONNECT_TIMEOUT or 3.0)),
+        max(0.5, float(settings.REDIS_SOCKET_TIMEOUT or 3.0)),
+    )
+    with _redis_lock:
+        if _redis_client is not None and _redis_cfg_sig == sig:
+            return _redis_client
+        try:
+            import redis  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError(
+                "shared_state: 缺少 redis 依赖，请执行 pip install redis>=5.0"
+            ) from exc
+        if _redis_client is not None:
+            try:
+                _redis_client.close()
+            except Exception:
+                pass
+        _redis_client = redis.Redis.from_url(
+            sig[0],
+            decode_responses=True,
+            socket_connect_timeout=sig[1],
+            socket_timeout=sig[2],
+            retry_on_timeout=True,
+        )
+        _redis_cfg_sig = sig
+        return _redis_client
+
+
+def reset_redis_client() -> None:
+    """关闭并清空缓存的 Redis 客户端（配置热刷新或测试切换时调用）。"""
+    global _redis_client, _redis_cfg_sig
+    with _redis_lock:
+        if _redis_client is not None:
+            try:
+                _redis_client.close()
+            except Exception:
+                pass
+        _redis_client = None
+        _redis_cfg_sig = None
+
+
+def ping() -> bool:
+    """探测当前 Redis 连通性；非 Redis 后端返回 True。"""
+    if not _redis_enabled():
+        return True
+    try:
+        return bool(_get_redis().ping())
+    except Exception:
+        return False
+
+
+def _scan_keys(client, prefix: str) -> list[str]:
+    pattern = _rpattern(prefix)
+    return list(client.scan_iter(match=pattern, count=200))
 
 
 # --------------------------------------------------------------------------- #
@@ -191,6 +352,14 @@ def _live_row(db, name: str, now: float):
 def get_json(name: str, default: Any = None) -> Any:
     if not name:
         return default
+    if _redis_enabled():
+        raw = _get_redis().get(_rkey(name))
+        if raw is None:
+            return default
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return default
     now = time.time()
     if not _db_enabled():
         with _mem_lock:
@@ -221,6 +390,14 @@ def get_json(name: str, default: Any = None) -> Any:
 def set_json(name: str, value: Any, ttl: float | None = None) -> None:
     if not name:
         return
+    if _redis_enabled():
+        raw = _dump(value)
+        ms = _ttl_ms(ttl)
+        if ms is not None:
+            _get_redis().set(_rkey(name), raw, px=ms)
+        else:
+            _get_redis().set(_rkey(name), raw)
+        return
     now = time.time()
     exp = now + float(ttl) if ttl else 0.0
     if not _db_enabled():
@@ -236,6 +413,9 @@ def set_json(name: str, value: Any, ttl: float | None = None) -> None:
 def delete(name: str) -> None:
     if not name:
         return
+    if _redis_enabled():
+        _get_redis().delete(_rkey(name))
+        return
     if not _db_enabled():
         with _mem_lock:
             _mem_json.pop(name, None)
@@ -250,6 +430,14 @@ def pop_json(name: str, default: Any = None) -> Any:
     """取出并删除（一次性）。并发下只有一个调用方拿得到值。"""
     if not name:
         return default
+    if _redis_enabled():
+        raw = _get_redis().eval(_LUA_POP, 1, _rkey(name))
+        if raw is None:
+            return default
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return default
     now = time.time()
     if not _db_enabled():
         with _mem_lock:
@@ -291,9 +479,16 @@ def add_json(name: str, value: Any, ttl: float | None = None) -> bool:
     """仅当不存在（或已过期）时写入；返回是否由本次调用写入。"""
     if not name:
         return False
+    raw = _dump(value)
+    if _redis_enabled():
+        ms = _ttl_ms(ttl)
+        if ms is not None:
+            ok = _get_redis().set(_rkey(name), raw, nx=True, px=ms)
+        else:
+            ok = _get_redis().set(_rkey(name), raw, nx=True)
+        return bool(ok)
     now = time.time()
     exp = now + float(ttl) if ttl else 0.0
-    raw = _dump(value)
     if not _db_enabled():
         with _mem_lock:
             item = _mem_json.get(name)
@@ -313,6 +508,8 @@ def count_prefix(prefix: str) -> int:
     """统计某前缀下仍然有效的键数。"""
     if not prefix:
         return 0
+    if _redis_enabled():
+        return len(_scan_keys(_get_redis(), prefix))
     now = time.time()
     if not _db_enabled():
         with _mem_lock:
@@ -353,6 +550,31 @@ def limit_prefix(prefix: str, limit: int) -> int:
     limit = max(0, int(limit))
     if not prefix:
         return 0
+    if _redis_enabled():
+        client = _get_redis()
+        keys = _scan_keys(client, prefix)
+        if len(keys) <= limit:
+            return 0
+        pipe = client.pipeline(transaction=False)
+        for key in keys:
+            pipe.pttl(key)
+        ttls = pipe.execute()
+        # -2 表示已过期消失；-1 表示永不过期（排最后）；其余按最早到期优先淘汰
+        live: list[tuple[int, int, str]] = []
+        for key, pttl in zip(keys, ttls):
+            pttl_int = int(pttl) if pttl is not None else -2
+            if pttl_int == -2:
+                continue
+            no_exp = 1 if pttl_int < 0 else 0
+            live.append((no_exp, pttl_int if pttl_int >= 0 else 0, key))
+        excess = len(live) - limit
+        if excess <= 0:
+            return 0
+        live.sort()
+        dead = [item[2] for item in live[:excess]]
+        if not dead:
+            return 0
+        return int(client.delete(*dead) or 0)
     now = time.time()
     if not _db_enabled():
         removed = 0
@@ -417,6 +639,15 @@ def limit_prefix(prefix: str, limit: int) -> int:
 
 def clear_prefix(prefix: str) -> int:
     """删除某前缀下的全部键（测试 / 运维清理用）。"""
+    if _redis_enabled():
+        client = _get_redis()
+        keys = _scan_keys(client, prefix)
+        if not keys:
+            return 0
+        removed = 0
+        for i in range(0, len(keys), 500):
+            removed += int(client.delete(*keys[i : i + 500]) or 0)
+        return removed
     if not _db_enabled():
         with _mem_lock:
             gone = [k for k in _mem_json if k.startswith(prefix)]
@@ -427,7 +658,6 @@ def clear_prefix(prefix: str) -> int:
                 _mem_num.pop(k, None)
         return len(gone) + len(gone_num)
     from .models import RuntimeState
-    from sqlalchemy import or_
 
     pattern = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
@@ -446,6 +676,9 @@ def clear_prefix(prefix: str) -> int:
 def incr(name: str, ttl: float | None = None, delta: int = 1) -> int:
     if not name:
         return 0
+    if _redis_enabled():
+        ms = _ttl_ms(ttl) or 0
+        return int(_get_redis().eval(_LUA_INCR, 1, _rkey(name), int(delta), ms))
     now = time.time()
     if not _db_enabled():
         with _mem_lock:
@@ -488,6 +721,14 @@ def incr(name: str, ttl: float | None = None, delta: int = 1) -> int:
 def get_int(name: str, default: int = 0) -> int:
     if not name:
         return default
+    if _redis_enabled():
+        raw = _get_redis().get(_rkey(name))
+        if raw is None:
+            return default
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return default
     now = time.time()
     if not _db_enabled():
         with _mem_lock:
@@ -510,6 +751,13 @@ def get_int(name: str, default: int = 0) -> int:
 def set_int(name: str, value: int, ttl: float | None = None) -> None:
     if not name:
         return
+    if _redis_enabled():
+        ms = _ttl_ms(ttl)
+        if ms is not None:
+            _get_redis().set(_rkey(name), int(value), px=ms)
+        else:
+            _get_redis().set(_rkey(name), int(value))
+        return
     now = time.time()
     exp = now + float(ttl) if ttl else 0.0
     if not _db_enabled():
@@ -527,6 +775,8 @@ def take_int(name: str, amount: int) -> bool:
     amount = max(0, int(amount))
     if not name:
         return False
+    if _redis_enabled():
+        return bool(_get_redis().eval(_LUA_TAKE_INT, 1, _rkey(name), amount))
     now = time.time()
     if not _db_enabled():
         with _mem_lock:
@@ -563,8 +813,12 @@ def take_int(name: str, amount: int) -> bool:
 # --------------------------------------------------------------------------- #
 def acquire_lease(name: str, owner: str, ttl: float = 60.0) -> bool:
     """获取或续租（只有当前持有者能续）；被其他 owner 持有且未过期返回 False。"""
+    ttl_sec = max(1.0, float(ttl))
+    if _redis_enabled():
+        ms = max(1000, int(ttl_sec * 1000))
+        return bool(_get_redis().eval(_LUA_ACQUIRE_LEASE, 1, _rkey(name), owner, ms))
     now = time.time()
-    exp = now + max(1.0, float(ttl))
+    exp = now + ttl_sec
     if not _db_enabled():
         with _mem_lock:
             item = _mem_json.get(name)
@@ -596,6 +850,8 @@ def acquire_lease(name: str, owner: str, ttl: float = 60.0) -> bool:
 
 
 def release_lease(name: str, owner: str) -> bool:
+    if _redis_enabled():
+        return bool(_get_redis().eval(_LUA_RELEASE_LEASE, 1, _rkey(name), owner))
     if not _db_enabled():
         with _mem_lock:
             item = _mem_json.get(name)
@@ -623,6 +879,9 @@ def release_lease(name: str, owner: str) -> bool:
 
 
 def lease_owner(name: str) -> str | None:
+    if _redis_enabled():
+        raw = _get_redis().get(_rkey(name))
+        return str(raw) if raw is not None else None
     now = time.time()
     if not _db_enabled():
         with _mem_lock:
@@ -648,7 +907,7 @@ def lease_owner(name: str) -> str | None:
 def distributed_lock(name: str, ttl: float = 30.0, timeout: float = 5.0):
     """跨实例短锁：给「读-改-写多步状态」用（如验证码尝试次数、限流窗口）。
 
-    单实例内存模式只是进程内租约；多实例落库后依赖 runtime_state 唯一主键，
+    单实例内存模式只是进程内租约；多实例使用 Redis 或 runtime_state 唯一主键，
     抢不到就 10ms 重试，timeout 秒后抛 TimeoutError。锁进程异常退出会等 TTL 过期。
     """
     token = f"lock:{uuid.uuid4().hex}"
@@ -674,8 +933,6 @@ class LeaderLease:
     """
 
     def __init__(self, name: str, ttl: float = 90.0) -> None:
-        import uuid
-
         self.name = name
         self.ttl = max(5.0, float(ttl))
         self.owner = f"{uuid.uuid4().hex}"

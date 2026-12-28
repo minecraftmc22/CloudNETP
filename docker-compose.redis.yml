@@ -1,0 +1,42 @@
+# CloudNETP：Docker Compose 叠加配置（启用 Redis 共享运行态）
+#
+#   SQLite + Redis：
+#     docker compose -f docker-compose.yml -f docker-compose.redis.yml up -d --build
+#
+#   MySQL + Redis：
+#     docker compose -f docker-compose.mysql.yml -f docker-compose.redis.yml up -d --build
+#
+# 默认仅在容器内网暴露给 cloudnetp 服务，不映射宿主机端口。
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: cloudnetp-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:-cloudnetp-redis}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-cloudnetp-redis}\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  cloudnetp:
+    environment:
+      SHARED_STATE_BACKEND: redis
+      REDIS_URL: redis://:${REDIS_PASSWORD:-cloudnetp-redis}@redis:6379/0
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-cloudnetp:}
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis-data:
