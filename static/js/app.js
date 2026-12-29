@@ -1426,8 +1426,10 @@ function syncMascotGuard() {
 function mascotCoversControls(mascot) {
   const rect = mascot.getBoundingClientRect();
   if (!rect.width || !rect.height) return false;
-  const stepX = Math.max(24, rect.width / 5);
-  const stepY = Math.max(28, rect.height / 6);
+  // 步长封顶 28px：Live2D 看板娘高 320px 时按 height/6 会是 53px，32px 高的
+  // 按钮可能正好落在两行采样点之间被漏掉（0.8.7 遮挡检测偶发漏判）。
+  const stepX = Math.max(16, Math.min(28, rect.width / 5));
+  const stepY = Math.max(16, Math.min(28, rect.height / 6));
   for (let x = rect.left + 6; x <= rect.right - 6; x += stepX) {
     for (let y = rect.top + 6; y <= rect.bottom - 6; y += stepY) {
       // 不能只看 elementsFromPoint 的第一个非看板娘元素：那经常是

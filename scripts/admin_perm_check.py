@@ -290,7 +290,7 @@ def main() -> int:
             "解禁后头像/昵称恢复",
             st == 200
             and row.get("displayName") == "回归昵称"
-            and row.get("avatarUrl") == "/api/avatar/fake-avatar.webp",
+            and row.get("avatarUrl") == "/api/admin/avatar/fake-avatar.webp",
             f"{st} {row.get('displayName')} {row.get('avatarUrl')}",
         )
 

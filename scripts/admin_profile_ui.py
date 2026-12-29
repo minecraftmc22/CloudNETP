@@ -257,7 +257,7 @@ def main() -> int:
             new_src = avatar_img.get_attribute("src") or ""
             check(
                 "[B] 头像 URL 指向规格化后的文件",
-                new_src.startswith("/api/avatar/") and new_src.endswith(".webp") and new_src != "/api/avatar/ui-avatar.webp",
+                new_src.startswith("/api/admin/avatar/") and new_src.endswith(".webp") and new_src != "/api/admin/avatar/ui-avatar.webp",
                 new_src,
             )
             status, body = api(base, "GET", f"/api/admin/users?query={TARGET}", cookie)

@@ -218,9 +218,10 @@ def main() -> int:
         for name in ("index.html", "share.html", "quick.html", "profile.html"):
             text = (ROOT / "static" / name).read_text(encoding="utf-8")
             versions.append((name, re.search(r'name="version" content="([^"]+)"', text).group(1)))
+        current_version = settings.VERSION
         check(
-            "B2 入口页 meta version 同步 0.8.7",
-            all(value == "0.8.7" for _, value in versions),
+            f"B2 入口页 meta version 同步 {current_version}",
+            all(value == current_version for _, value in versions),
             str(versions),
         )
 

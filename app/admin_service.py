@@ -333,7 +333,7 @@ def list_users(
                 "username": user.username,
                 # 后台列表要展示真实头像与昵称：昵称可重复，username 仍是唯一标识
                 "displayName": user.display_name or user.username,
-                "avatarUrl": f"/api/avatar/{user.avatar}" if user.avatar else None,
+                "avatarUrl": f"/api/admin/avatar/{user.avatar}" if user.avatar else None,
                 "role": 0,
                 "isSuper": False,
                 "quotaBytes": quota_service.limit_bytes(user),
@@ -397,7 +397,7 @@ def user_row(db: Session, user: User) -> dict:
         "id": user.id,
         "username": user.username,
         "displayName": user.display_name or user.username,
-        "avatarUrl": f"/api/avatar/{user.avatar}" if user.avatar else None,
+        "avatarUrl": f"/api/admin/avatar/{user.avatar}" if user.avatar else None,
         "role": 0,
         "isSuper": False,
         "quotaBytes": quota_service.limit_bytes(user),

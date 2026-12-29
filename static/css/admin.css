@@ -1670,15 +1670,11 @@
   display: none !important;
 }
 
-/* 后台卡片铺满内容区：不再留看板娘右侧留白，拖动画板娘也不改变卡片宽度。 */
+/* 后台卡片铺满内容区：不再留看板娘右侧留白，拖动画板娘也不改变卡片宽度。
+   手机端看板娘 ≤720px 本身 display:none，后台独立端口也没有底部导航，
+   不再给 .admin-layout 留 96px 底部让位（否则内容下方多出一截空白）。 */
 :root[data-admin-mode="1"] .admin-layout {
   padding-right: 0;
-}
-@media (max-width: 720px) {
-  :root[data-admin-mode="1"] .admin-layout {
-    padding-right: 0;
-    padding-bottom: 96px;
-  }
 }
 
 /* 管理员权限编辑 */

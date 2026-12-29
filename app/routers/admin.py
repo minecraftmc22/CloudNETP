@@ -12,6 +12,7 @@ from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -373,6 +374,20 @@ def _check_admin_avatar_target(db: DbSession, me: AdminAccount, target: User) ->
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "该用户的头像已被封禁，请先在封禁设置里解禁"
         )
+
+
+@router.get("/avatar/{name}")
+def get_user_avatar(name: str, _: AdminUser):
+    """后台读取用户头像：管理员可能只登录了后台（没有普通用户会话），
+    /api/avatar 会 401「未登录」，后台列表与资料弹窗统一走这里。"""
+    path = ps.avatar_path(name)
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "头像不存在")
+    return FileResponse(
+        path,
+        media_type=ps.avatar_media_type(name),
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 
 @router.put("/users/{user_id}/avatar")
