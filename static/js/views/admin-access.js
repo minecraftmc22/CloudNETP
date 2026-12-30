@@ -132,6 +132,15 @@ export function renderAdminSetup(root, { onSuccess, onLogin } = {}) {
                    placeholder="${t("4-32 位，中英文/数字/下划线/点/连字符")}">
           </span>
         </label>
+        <label class="field">
+          <span class="field__label">${t("初始化令牌")}</span>
+          <span class="textbox">
+            <svg class="icon"><use href="#i-key"/></svg>
+            <input name="bootstrapToken" type="text" autocomplete="off" spellcheck="false" maxlength="256"
+                   placeholder="${t("首次启动时在服务器日志或 storage/.admin_bootstrap_token 查看")}">
+          </span>
+          <span class="muted" style="font-size:12px">${t("也可在 .env 设置 ADMIN_BOOTSTRAP_TOKEN 自定义；创建完成后令牌失效")}</span>
+        </label>
         ${passwordField("password", t("密码"))}
         ${passwordField("confirm", t("确认密码"))}
         <div class="auth-form__msg" data-msg></div>
@@ -151,11 +160,16 @@ export function renderAdminSetup(root, { onSuccess, onLogin } = {}) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const username = form.username.value.trim();
+    const bootstrapToken = form.bootstrapToken.value.trim();
     const password = form.password.value;
     const confirm = form.confirm.value;
     const problem = passwordProblem(password);
     if (username.length < 4) {
       msg.textContent = t("用户名至少 4 个字符");
+      return;
+    }
+    if (!bootstrapToken) {
+      msg.textContent = t("请填写初始化令牌");
       return;
     }
     if (problem) {
@@ -170,6 +184,7 @@ export function renderAdminSetup(root, { onSuccess, onLogin } = {}) {
     msg.textContent = t("正在创建站长账号…");
     try {
       await api.post("/api/admin/migration/complete", {
+        bootstrapToken,
         newAdmin: { username, password },
       });
       try {

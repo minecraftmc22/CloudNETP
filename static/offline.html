@@ -99,6 +99,24 @@
       font-size: 11.5px;
       color: rgba(162, 148, 189, 0.75);
     }
+    html[data-theme="light"] {
+      --bg: #fdf4fa;
+      --ink: #2b2238;
+      --muted: #6f6484;
+      --stroke: rgba(90, 60, 120, 0.14);
+    }
+    html[data-theme="light"] body {
+      background:
+        radial-gradient(1100px 620px at 82% -12%, rgba(192, 132, 252, 0.16), transparent 62%),
+        radial-gradient(880px 520px at 6% 104%, rgba(249, 168, 212, 0.14), transparent 58%),
+        var(--bg);
+    }
+    html[data-theme="light"] .card {
+      background: rgba(255, 255, 255, 0.72);
+      box-shadow: 0 24px 64px rgba(90, 60, 120, 0.14);
+    }
+    html[data-theme="light"] .hint { background: rgba(255, 255, 255, 0.5); }
+    html[data-theme="light"] .foot { color: rgba(111, 100, 132, 0.8); }
   </style>
 </head>
 <body>
@@ -111,14 +129,46 @@
               stroke="#8b5cf6" stroke-width="1.7" stroke-linecap="round" fill="none"/>
       </svg>
     </div>
-    <h1>现在连不上小云盘</h1>
-    <p>网络不通，或者服务端暂时没启动。</p>
-    <div class="hint">
+    <h1 id="off-title">现在连不上小云盘</h1>
+    <p id="off-desc">网络不通，或者服务端暂时没启动。</p>
+    <div class="hint" id="off-hint">
       <b>已经打开过的页面仍可浏览</b>，但文件列表、上传、下载都需要联网。
       网络恢复后点下面的按钮就能继续。
     </div>
-    <button type="button" onclick="location.reload()">重新加载</button>
-    <div class="foot">CloudNETP · 樱色云盘</div>
+    <button id="off-btn" type="button" onclick="location.reload()">重新加载</button>
+    <div class="foot" id="off-foot">CloudNETP · 樱色云盘</div>
   </main>
+  <script>
+    (function () {
+      var en = !/^zh/i.test(navigator.language || document.documentElement.lang || "zh");
+      if (en) {
+        document.documentElement.lang = "en";
+        document.title = "Offline · CloudNETP";
+        var title = document.getElementById("off-title");
+        var desc = document.getElementById("off-desc");
+        var hint = document.getElementById("off-hint");
+        var btn = document.getElementById("off-btn");
+        var foot = document.getElementById("off-foot");
+        if (title) title.textContent = "Can't reach CloudNETP";
+        if (desc) desc.textContent = "The network is down, or the server is not running.";
+        if (hint) {
+          hint.innerHTML = "";
+          var b = document.createElement("b");
+          b.textContent = "Pages you already opened are still browsable";
+          hint.appendChild(b);
+          hint.appendChild(document.createTextNode(
+            ", but file lists, uploads and downloads need a connection. Reload once the network is back."
+          ));
+        }
+        if (btn) btn.textContent = "Reload";
+        if (foot) foot.textContent = "CloudNETP";
+      }
+      try {
+        if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+          document.documentElement.dataset.theme = "light";
+        }
+      } catch (e) {}
+    })();
+  </script>
 </body>
 </html>

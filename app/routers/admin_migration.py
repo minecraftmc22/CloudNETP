@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from .. import admin_auth, admin_migration, shared_state
 from ..db import get_db
 from ..models import User
-from ..security import check_origin, create_migration_token, verify_password
+from ..security import check_origin, client_ip, create_migration_token, verify_password
 from ..user_service import log_action
 from .admin_account import (
     _clear_failures,
@@ -155,6 +155,22 @@ def migration_complete(
             response.status_code = status.HTTP_200_OK
             return {"alreadyCompleted": True, "status": "completed", "admins": [], "dropped": []}
 
+        setup_fail_key = ""
+        if setup:
+            # 全新安装创建首位站长必须带初始化令牌，防止管理端口暴露时被路人抢注
+            setup_fail_key = f"admin:setup:fail:{client_ip(request)}"
+            if shared_state.get_int(setup_fail_key) >= 20:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS, "初始化令牌尝试次数过多，请 10 分钟后再试"
+                )
+            candidate = payload.get("bootstrapToken") or payload.get("bootstrap_token") or ""
+            if not admin_migration.verify_bootstrap_token(candidate):
+                shared_state.incr(setup_fail_key, ttl=600)
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "初始化令牌不正确；请查看服务器启动日志或 storage/.admin_bootstrap_token（可在 .env 设置 ADMIN_BOOTSTRAP_TOKEN）",
+                )
+
         legacy_user = None
         if required:
             legacy_user = admin_auth.resolve_migration_user(db, request)
@@ -181,6 +197,13 @@ def migration_complete(
                 legacy_user_id=legacy_user.id if legacy_user is not None else None,
             )
             db.commit()
+            if setup:
+                admin_migration.clear_bootstrap_token()
+                if setup_fail_key:
+                    try:
+                        shared_state.delete(setup_fail_key)
+                    except Exception:
+                        pass
         except HTTPException as exc:
             db.rollback()
             state = admin_migration.get_state(db)

@@ -119,7 +119,7 @@ def _compose_database_url() -> str:
 class Settings:
     # ---- 应用 ----
     APP_NAME: str = _get("APP_NAME", "CloudNETP")
-    VERSION: str = "0.8.8"
+    VERSION: str = "0.8.9"
     DEBUG: bool = _get_bool("DEBUG", True)
 
     # ---- 监听与对外地址 ----
@@ -136,6 +136,9 @@ class Settings:
     ADMIN_ENTRY_PATH: str = _get("ADMIN_ENTRY_PATH", "")
     # 后台对外域名（分离部署时生效）：如 https://admin.example.com；.env 硬覆盖。
     ADMIN_PUBLIC_URL: str = _get("ADMIN_PUBLIC_URL", "")
+    # 首次启用管理后台（尚无任何管理员账号）创建首位站长的初始化令牌。
+    # 留空 = 首次启动自动生成并写到 STORAGE_DIR/.admin_bootstrap_token，同时打印在启动日志。
+    ADMIN_BOOTSTRAP_TOKEN: str = _get("ADMIN_BOOTSTRAP_TOKEN", "").strip()
     # 开发热重载（生产建议 false）
     RELOAD: bool = _get_bool("RELOAD", False)
     # 对外站点地址：给分享链接、WebDAV 地址、Cookie 域名用；反代/域名/HTTPS 时填，例如 https://pan.example.com

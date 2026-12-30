@@ -25,7 +25,8 @@ import { reset as resetUploads } from "./ui/upload-queue.js";
 import { installState, promptInstall, registerPwa } from "./pwa.js";
 import { initLive2DMascot } from "./ui/live2d.js";
 import { applyMascotLock, bindMascotActions } from "./ui/mascot-actions.js";
-import { primeChatConfig, toggleMascotChat } from "./ui/mascot-chat.js";
+import { primeChatConfig, resetMascotChat, toggleMascotChat } from "./ui/mascot-chat.js";
+import { autoLabelSwitches } from "./ui/a11y.js";
 import { maybePromptInitialPassword } from "./ui/password-dialog.js";
 import { checkForUpdates } from "./ui/update.js";
 import { renderAppeal, rememberBanTicket, storedBanTicket } from "./views/appeal.js";
@@ -33,7 +34,7 @@ import { banNoticeOpen, hideBanNotice, showBanNotice } from "./ui/ban.js";
 import { renderAuth } from "./views/auth.js";
 import { renderAdminLogin, renderAdminMigration, renderAdminSetup } from "./views/admin-access.js";
 import { renderAdmin } from "./views/admin.js";
-import { renderChat } from "./views/chat.js";
+import { disposeChatView, renderChat } from "./views/chat.js";
 import { renderAbout } from "./views/about.js";
 import { disposeFilesView, renderFiles } from "./views/files.js";
 import { renderSettings } from "./views/settings.js";
@@ -455,6 +456,8 @@ function clearAdminScreen() {
   hideBanNotice();
   disposeFilesView();
   disposeTrashView();
+  disposeChatView();
+  resetMascotChat();
   store.set({ user: null, admin: null });
   el("shell").hidden = true;
   el("mascot").classList.add("is-hidden");
@@ -505,6 +508,8 @@ async function bootAdminFlow() {
   hideBanNotice();
   disposeFilesView();
   disposeTrashView();
+  disposeChatView();
+  resetMascotChat();
   store.set({ user: null, admin: null });
   el("shell").hidden = true;
   el("mascot").classList.add("is-hidden");
@@ -660,6 +665,8 @@ function showAuth() {
   // 文件视图的 Delete 键监听挂在 document 上，不撤掉的话退出登录后还能触发删除
   disposeFilesView();
   disposeTrashView();
+  disposeChatView();
+  resetMascotChat();
   store.set({ user: null });
   if (location.hash.startsWith("#/appeal")) {
     // 离开申诉页时把 hash 抹掉，否则刷新又跳回去
@@ -768,6 +775,8 @@ function showAppeal(detail, ticket) {
   hideBanNotice();
   disposeFilesView();
   disposeTrashView();
+  disposeChatView();
+  resetMascotChat();
   store.set({ user: null });
   el("shell").hidden = true;
   el("mascot").classList.add("is-hidden");
@@ -1150,6 +1159,7 @@ function route() {
   // 否则切到「回收站」「我的文件」后旧监听仍在响应，会串改当前视图。
   disposeFilesView();
   disposeTrashView();
+  disposeChatView();
   // 云奈 页把看板娘和对话框搬进了视图里，清空视图之前得先让她搬回右下角
   unmountMascotPage();
   root.innerHTML = "";
@@ -1581,6 +1591,7 @@ window.addEventListener("resize", () => {
   }
 });
 
+autoLabelSwitches();
 setupNavToggle();
 setupThemeToggle();
 setupUserMenu();

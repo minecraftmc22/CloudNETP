@@ -112,6 +112,29 @@ def _load_user(db: Session, user_id: int) -> User:
     return user
 
 
+def _guard_linked_admin_target(db: Session, me: AdminAccount, target: User) -> None:
+    """旧版迁移会用 legacy_user_id 把后台管理员和普通用户账号关联起来。
+
+    普通管理员不能借用户管理接口改这类账号（重置密码 / 换邮箱 / 封禁 / 删除）：
+    否则登录被关联的站长用户账号后，凭云盘会话就能以超级管理员身份进后台。
+    """
+    if getattr(me, "is_super", False):
+        return
+    linked = db.scalar(
+        select(AdminAccount.id)
+        .where(
+            AdminAccount.legacy_user_id == target.id,
+            AdminAccount.disabled.is_(False),
+        )
+        .limit(1)
+    )
+    if linked is not None:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "该用户关联了后台管理员账号，只有超级管理员可以修改",
+        )
+
+
 # --------------------------------------------------------------------------- #
 # 概览
 # --------------------------------------------------------------------------- #
@@ -184,6 +207,7 @@ def patch_user(
             {"code": "admin_permission_denied", "permission": "users.ban", "message": "当前管理员没有封禁用户权限"},
         )
     target = _load_user(db, user_id)
+    _guard_linked_admin_target(db, me, target)
 
     if payload.quota_bytes is not None and int(target.quota_bytes) != payload.quota_bytes:
         old = int(target.quota_bytes)
@@ -355,6 +379,7 @@ def reset_password(
     """重置为一次性随机密码：只在这里明文返回一次，库里仍只存哈希。"""
     check_origin(request)
     target = _load_user(db, user_id)
+    _guard_linked_admin_target(db, me, target)
     temp = _temp_password()
     target.password_hash = hash_password(temp)
     # 管理员重置密码同样算「已经设置过密码」：否则 password_set=0 的第三方账号
@@ -370,6 +395,7 @@ def reset_password(
 
 def _check_admin_avatar_target(db: DbSession, me: AdminAccount, target: User) -> None:
     """后台代改头像的封禁校验（头像被单独封禁时先解禁再改）。"""
+    _guard_linked_admin_target(db, me, target)
     if target.avatar_banned:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "该用户的头像已被封禁，请先在封禁设置里解禁"
@@ -453,6 +479,7 @@ def remove_user_avatar(
 def delete_user(user_id: int, request: Request, db: DbSession, me: AdminUser) -> dict:
     check_origin(request)
     target = _load_user(db, user_id)
+    _guard_linked_admin_target(db, me, target)
     name = target.username
     result = admin.purge_user(db, target)
     admin_auth.log_admin_action(

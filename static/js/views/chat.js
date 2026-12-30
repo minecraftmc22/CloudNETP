@@ -41,6 +41,19 @@ const KINDS = {
 
 // 文档级监听（点面板外面收起表情）跟着视图走：每次进聊天页换一个新控制器
 let docView = null;
+// 当前聊天视图的清理函数：离开路由时由 app.js 显式调用，停掉轮询 / WS / 文档监听
+let chatDispose = null;
+
+export function disposeChatView() {
+  if (!chatDispose) return;
+  const fn = chatDispose;
+  chatDispose = null;
+  try {
+    fn();
+  } catch {
+    /* 忽略清理异常，保证路由还能继续 */
+  }
+}
 
 /** 仅本地删除的消息 id：存在浏览器 localStorage，按账号 + 会话分键，不上传服务端。
  *  换浏览器 / 清站点数据后这些消息会重新出现，其他人完全不受影响。 */
@@ -70,15 +83,19 @@ function rememberLocalDeleted(convId, ids) {
 }
 
 export function renderChat(root, { sub = "" } = {}) {
-  // 上一份文档级监听先撤掉，否则点一下会命中一串残留监听（它们操作的是已卸载的旧 DOM）
-  docView?.abort();
+  // 上一份轮询 / WS / 文档级监听先彻底收掉：再进聊天页时不能叠第二套
+  disposeChatView();
   docView = typeof AbortController === "function" ? new AbortController() : null;
+  const myDocView = docView;
+  let disposed = false;
   hideStickerPreview();
 
   const me = store.get().user || {};
   // localStorage 里按「当前账号 + 会话」分桶，同一浏览器换账号登录互不影响
   const localDelKey = (convId) => `${Number(me.id) || 0}:${Number(convId) || 0}`;
   const state = {
+    timer: 0,
+    listTimer: 0,
     convs: [],
     current: null,
     messages: [],
@@ -894,7 +911,7 @@ export function renderChat(root, { sub = "" } = {}) {
   }
 
   function connectChatWs() {
-    if (!root.isConnected) return;
+    if (disposed || !root.isConnected) return;
     if (state.ws && (state.ws.readyState === 0 || state.ws.readyState === 1)) return;
     if (typeof WebSocket !== "function") return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -928,7 +945,7 @@ export function renderChat(root, { sub = "" } = {}) {
         state.ws = null;
         state.wsConnected = false;
       }
-      if (!root.isConnected) return;
+      if (disposed || !root.isConnected) return;
       const delay = Math.min(10000, 1000 * Math.pow(2, Math.min(state.wsRetry, 4)));
       state.wsRetry += 1;
       window.clearTimeout(state.wsTimer);
@@ -2877,20 +2894,33 @@ export function renderChat(root, { sub = "" } = {}) {
     state.lightbox = null;
   }
 
+  chatDispose = () => {
+    disposed = true;
+    window.clearInterval(state.timer);
+    window.clearInterval(state.listTimer);
+    window.clearTimeout(state.wsTimer);
+    state.timer = 0;
+    state.listTimer = 0;
+    closeChatWs();
+    hideStickerPreview();
+    if (docView === myDocView) myDocView?.abort();
+  };
+
   /* ---------------------------------------------------------------- */
   /* 启动                                                              */
   /* ---------------------------------------------------------------- */
   void (async () => {
     await loadConversations({ silent: true });
-    if (!root.isConnected) return;
+    if (disposed || !root.isConnected) return;
     // #/chat/join/<token>：邀请链接直接进「加群」确认框
     const invite = /^join\/([A-Za-z0-9]{6,24})$/.exec(sub || "");
     if (invite) await handleInviteRoute(invite[1]);
     else if (sub) await openConversation(sub, { fromRoute: true });
+    if (disposed) return;
     // WebSocket 实时通道（失败自动重连；断线期间由下面的 3 秒 HTTP 轮询兜底）
     connectChatWs();
     state.timer = window.setInterval(() => {
-      if (!root.isConnected) {
+      if (disposed || !root.isConnected) {
         window.clearInterval(state.timer);
         window.clearInterval(state.listTimer);
         closeChatWs();
@@ -2899,7 +2929,7 @@ export function renderChat(root, { sub = "" } = {}) {
       void pollMessages();
     }, POLL_MS);
     state.listTimer = window.setInterval(() => {
-      if (!root.isConnected) {
+      if (disposed || !root.isConnected) {
         window.clearInterval(state.listTimer);
         return;
       }

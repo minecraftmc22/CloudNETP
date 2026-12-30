@@ -30,6 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TMP = Path(tempfile.mkdtemp(prefix="cloudnetp-admin-split-")).resolve()
+BOOTSTRAP_TOKEN = "SplitBootstrap#2026"
 os.environ.update(
     DATABASE_URL=f"sqlite:///{(TMP / 'split.db').as_posix()}",
     STORAGE_DIR=str(TMP / "storage"),
@@ -37,6 +38,7 @@ os.environ.update(
     DB_PROBE_INTERVAL="0",
     DB_MIRROR_INTERVAL="0",
     SECRET_KEY="admin-split-smoke-secret",
+    ADMIN_BOOTSTRAP_TOKEN=BOOTSTRAP_TOKEN,
 )
 sys.path.insert(0, str(ROOT))
 
@@ -161,12 +163,22 @@ def main() -> int:
         )
         code, body = a.call(
             "POST", "/api/admin/migration/complete",
-            {"newAdmin": {"username": "boss", "password": "123"}},
+            {"newAdmin": {"username": "boss", "password": "BossPass123!"}},
+        )
+        check("缺少初始化令牌创建站长被拒 403", code == 403, f"{code} {str(body)[:120]}")
+        code, body = a.call(
+            "POST", "/api/admin/migration/complete",
+            {"bootstrapToken": "wrong-token", "newAdmin": {"username": "boss", "password": "BossPass123!"}},
+        )
+        check("错误初始化令牌创建站长被拒 403", code == 403, f"{code} {str(body)[:120]}")
+        code, body = a.call(
+            "POST", "/api/admin/migration/complete",
+            {"bootstrapToken": BOOTSTRAP_TOKEN, "newAdmin": {"username": "boss", "password": "123"}},
         )
         check("弱密码创建站长被拒", code == 400, f"{code} {body}")
         code, body = a.call(
             "POST", "/api/admin/migration/complete",
-            {"newAdmin": {"username": "boss", "password": "BossPass123!"}},
+            {"bootstrapToken": BOOTSTRAP_TOKEN, "newAdmin": {"username": "boss", "password": "BossPass123!"}},
         )
         check("创建首位站长成功", code == 200 and body.get("admins", [{}])[0].get("isSuper") is True, str(body))
         code, body = a.call("POST", "/api/admin/migration/complete", {})

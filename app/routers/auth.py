@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import html as html_lib
+import ipaddress
 import math
 import secrets
 import time
@@ -1178,6 +1179,37 @@ def forgot_by_email(
     return {"token": token, "expiresIn": 900}
 
 
+def _link_base(db: Session, request: Request) -> str:
+    """邮件里重置链接的站点基座：优先显式配置，不能拿任意 Host 头拼链接。
+
+    没配 SITE_URL / 后台公开地址时，只信任 localhost 与裸 IP（本机/局域网开发）；
+    域名部署必须先在配置里写明公开地址，否则一次伪造 Host 就能让受害者收到
+    指向攻击者域名的有效重置 token 链接。
+    """
+    explicit = seo.explicit_base(db)
+    if explicit:
+        return explicit
+    raw_host = (request.headers.get("host") or "").strip()
+    if not raw_host:
+        # ASGI 测试或没有 Host 头时退回配置里的公开地址（默认 localhost:PORT）
+        return settings.public_base.rstrip("/")
+    hostname = raw_host
+    if hostname.startswith("["):
+        hostname = hostname.split("]", 1)[0].lstrip("[")
+    else:
+        hostname = hostname.rsplit(":", 1)[0]
+    if hostname.lower() in {"localhost", "127.0.0.1", "::1"}:
+        return str(request.base_url).rstrip("/")
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "站点还没有配置公开地址（SITE_URL 或后台「公开地址」），暂时无法生成重置链接，请联系管理员",
+        ) from None
+    return str(request.base_url).rstrip("/")
+
+
 @router.post("/auth/forgot/link")
 def forgot_by_link(
     payload: ForgotCheckIn, request: Request, db: Session = Depends(get_db)
@@ -1221,7 +1253,7 @@ def forgot_by_link(
             )
 
     token = sign_reset(user.id, user.password_hash, ttl=900)
-    base = settings.SITE_URL or str(request.base_url).rstrip("/")
+    base = _link_base(db, request)
     link = f"{base}/#reset?token={quote(token, safe='')}"
     safe_link = html_lib.escape(link, quote=True)
     site = html_lib.escape(settings.APP_NAME)

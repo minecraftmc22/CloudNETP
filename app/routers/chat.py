@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Annotated
 
@@ -109,7 +110,7 @@ async def upload_group_avatar(
 
 
 @router.get("/group-avatar/{name}")
-def group_avatar(name: str):
+def group_avatar(name: str, _: CurrentUser):
     """群头像：登录即可读（和用户头像同理，群成员之外的人也能看到分享页里的头像）。"""
     from fastapi.responses import FileResponse
 
@@ -257,6 +258,7 @@ async def upload_group_file(
     size = int(declared) if declared and declared.isascii() and declared.isdigit() else 0
     conv, path, stored = gs.prepare_upload(db, user, conversation_id, name, size)
     total = 0
+    hasher = hashlib.sha256()
     try:
         with path.open("wb") as fh:
             async for chunk in request.stream():
@@ -271,8 +273,13 @@ async def upload_group_file(
                         status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "群文件空间已满"
                     )
                 fh.write(chunk)
+                hasher.update(chunk)
         if total == 0:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "没有收到文件内容")
+        from .. import share_service
+
+        if share_service.is_blocked(db, hasher.hexdigest()):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件已被举报确认，禁止上传")
         row = gs.commit_file(db, conv, user, name, stored, total)
         db.commit()
     except BaseException:
@@ -567,6 +574,10 @@ def message_file(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件已被发送者删除")
     if node.type != "file" or not node.blob_sha256:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "文件夹请点「保存到我的文件」")
+    from ..models import BlockedBlob
+
+    if db.get(BlockedBlob, node.blob_sha256) is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件已被举报确认，禁止下载")
     path = storage.blob_path(node.blob_sha256)
     return storage.file_response(path, node.name, node.mime, request)
 

@@ -238,6 +238,25 @@ async def lifespan(app: FastAPI):
     )
     if settings.SECRET_KEY_IS_EPHEMERAL:
         logger.warning("SECRET_KEY 未配置，使用临时密钥：重启后所有会话失效，请在 .env 中设置。")
+    # 全新安装：输出首次初始化令牌（创建首位站长时必须填写，防止后台端口暴露被抢注）
+    try:
+        from . import admin_migration
+        from .db import SessionLocal
+
+        with SessionLocal() as _db:
+            if admin_migration.is_setup_required(_db):
+                if (settings.ADMIN_BOOTSTRAP_TOKEN or "").strip():
+                    logger.warning(
+                        "管理后台尚未初始化：请用 .env 里 ADMIN_BOOTSTRAP_TOKEN 的值作为初始化令牌创建首位站长"
+                    )
+                else:
+                    logger.warning(
+                        "管理后台尚未初始化：首次创建站长的初始化令牌为 %s（同时保存在 %s；也可在 .env 设置 ADMIN_BOOTSTRAP_TOKEN）",
+                        admin_migration.bootstrap_token(),
+                        admin_migration.bootstrap_token_path(),
+                    )
+    except Exception:
+        logger.exception("检查管理后台初始化状态失败")
     # 共享运行态后端提示：启用 Redis 时做一次连通性探测（失败仅告警，不阻断启动）
     from . import shared_state
 

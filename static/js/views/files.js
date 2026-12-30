@@ -517,7 +517,7 @@ export function renderFiles(root) {
       <div class="frow frow--head">
         <span></span><span></span>
         <button type="button" data-sort="name" class="${state.sort === "name" ? H`is-sorted ${state.order === "desc" ? "is-desc" : ""}` : ""}">${t("名称")}${arrow("name")}</button>
-        <button type="button" data-sort="size" class="${state.sort === "size" ? H`is-sorted ${state.order === "desc" ? "is-desc" : ""}` : ""}">大小${arrow("size")}</button>
+        <button type="button" data-sort="size" class="${state.sort === "size" ? H`is-sorted ${state.order === "desc" ? "is-desc" : ""}` : ""}">${t("大小")}${arrow("size")}</button>
         <button type="button" data-sort="updated" class="${state.sort === "updated" ? H`is-sorted ${state.order === "desc" ? "is-desc" : ""}` : ""}">${t("修改时间")}${arrow("updated")}</button>
         <span></span>
       </div>
@@ -938,7 +938,8 @@ export function renderFiles(root) {
           try {
             await api.post(`/api/nodes/${item.id}/versions/${btn.dataset.restore}/restore`, {});
             Toast.success(t("已恢复历史版本"));
-            el.querySelector('[data-act="cancel"]')?.click();
+            // Dialog.custom 的 showCancel:false 不渲染 cancel 按钮，点 ok 才是关闭
+            el.querySelector('[data-act="ok"]')?.click();
             window.dispatchEvent(new CustomEvent("files:changed"));
           } catch (err) {
             Toast.error(err?.message || t("恢复历史版本失败"));
@@ -1165,7 +1166,7 @@ export function renderFiles(root) {
           box.querySelectorAll("[data-cm-remove]").forEach((btn) => {
             btn.addEventListener("click", async () => {
               try {
-                await api.delete(`/api/collab/${folder.id}/members/${btn.dataset.cmRemove}`);
+                await api.del(`/api/collab/${folder.id}/members/${btn.dataset.cmRemove}`);
                 Toast.success(t("已移除"));
                 await paint();
               } catch (err) {
@@ -1227,7 +1228,7 @@ export function renderFiles(root) {
           box.querySelectorAll("[data-fp-remove]").forEach((btn) => {
             btn.addEventListener("click", async () => {
               try {
-                await api.delete(`/api/collab/nodes/${item.id}/permissions/${btn.dataset.fpRemove}`);
+                await api.del(`/api/collab/nodes/${item.id}/permissions/${btn.dataset.fpRemove}`);
                 Toast.success(t("已移除"));
                 await paint();
               } catch (err) {

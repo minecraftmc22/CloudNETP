@@ -12,7 +12,7 @@
  * 首次启动不补弹历史：只把「当前最新消息 id」记下来当起点，
  * 否则登录一次会被过去几十条消息刷屏。
  */
-import { api } from "../api.js";
+import { api, escapeHtml } from "../api.js";
 import { H, t } from "../i18n.js";
 import { store } from "../store.js";
 
@@ -89,8 +89,8 @@ function pushCard(item) {
   card.dataset.conv = String(item.conversationId);
   card.innerHTML = H`
     <span class="notify-card__avatar">${item.avatarUrl
-      ? `<img src="${item.avatarUrl}" alt="">`
-      : `<span class="avatar-initial">${(item.title || "?").slice(0, 1).toUpperCase()}</span>`}</span>
+      ? `<img src="${escapeHtml(item.avatarUrl)}" alt="">`
+      : `<span class="avatar-initial">${escapeHtml((item.title || "?").slice(0, 1).toUpperCase())}</span>`}</span>
     <span class="notify-card__main">
       <span class="notify-card__title"></span>
       <span class="notify-card__text"></span>

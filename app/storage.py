@@ -340,9 +340,16 @@ def write_chunk(session_id: str, index: int, data: bytes) -> str:
     directory = session_dir(session_id)
     directory.mkdir(parents=True, exist_ok=True)
     target = chunk_path(session_id, index)
-    tmp = directory / f".{index:06d}.tmp"
-    tmp.write_bytes(data)
-    os.replace(tmp, target)
+    # 临时名必须每次唯一：同一分片并发 PUT 时共用 .tmp 会互相覆盖/写到一半被 rename
+    tmp = directory / f".{index:06d}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return hashlib.sha256(data).hexdigest()
 
 

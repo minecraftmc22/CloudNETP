@@ -1171,6 +1171,12 @@ def _file_snapshot(db: Session, me: User, node_ids: list[int]) -> dict[str, Any]
             raise HTTPException(status.HTTP_404_NOT_FOUND, "有文件不存在或已删除")
         if node.pending_send_id:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "待接收的快传文件不能转发")
+        if node.type == "file" and node.blob_sha256 and share_service.is_blocked(
+            db, node.blob_sha256
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件已被举报确认，禁止发送")
+        if node.type == "folder" and share_service.subtree_has_blocked(db, me.id, node.id):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件夹里有文件已被举报确认，禁止发送")
         if node.type == "folder":
             size = int(
                 sum(
@@ -1397,6 +1403,8 @@ def mark_read(
     target = min(target, latest)
     if target > int(row.last_read_id or 0):
         row.last_read_id = target
+    # session 是 autoflush=False：不 flush 的话 unread_map 的查询仍会算上刚读完的消息
+    db.flush()
     return {"unread": unread_map(db, me)}
 
 
@@ -1702,6 +1710,13 @@ def save_files(db: Session, me: User, message_id: int) -> dict[str, Any]:
     ]
     if not nodes:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件已被对方删除")
+    for node in nodes:
+        if node.type == "file" and node.blob_sha256 and share_service.is_blocked(
+            db, node.blob_sha256
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件已被举报确认，禁止保存")
+        if node.type == "folder" and share_service.subtree_has_blocked(db, node.user_id, node.id):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "该文件夹里有文件已被举报确认，禁止保存")
 
     # 先锁用户行刷新用量（MySQL 下丢掉旧快照），并预先算好要复制的字节数，
     # 配额不够直接拒绝；copy_subtree 本身不再查配额，不能等复制完再回滚。

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import logging
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +34,61 @@ from .security import password_problem, hash_password, username_problem
 log = logging.getLogger("uvicorn.error").getChild("cloudnetp.admin_migration")
 
 STATE_ID = 1
+
+# 首次初始化令牌：优先 .env 的 ADMIN_BOOTSTRAP_TOKEN；否则落到存储目录的文件里，
+# 多实例共享同一个存储目录时读同一份令牌。存储目录不可写时退化为进程内临时令牌。
+_BOOTSTRAP_EPHEMERAL = ""
+
+
+def bootstrap_token_path() -> Path:
+    return Path(settings.STORAGE_DIR) / ".admin_bootstrap_token"
+
+
+def bootstrap_token() -> str:
+    """首次启用管理后台创建站长所需的初始化令牌。"""
+    global _BOOTSTRAP_EPHEMERAL
+    env_token = (settings.ADMIN_BOOTSTRAP_TOKEN or "").strip()
+    if env_token:
+        return env_token
+    path = bootstrap_token_path()
+    try:
+        if path.is_file():
+            token = path.read_text(encoding="utf-8").strip()
+            if token:
+                return token
+    except OSError:
+        pass
+    if _BOOTSTRAP_EPHEMERAL:
+        return _BOOTSTRAP_EPHEMERAL
+    token = secrets.token_urlsafe(24)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token + "\n", encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
+    except OSError:
+        _BOOTSTRAP_EPHEMERAL = token
+    return token
+
+
+def verify_bootstrap_token(candidate: str) -> bool:
+    expected = bootstrap_token()
+    value = str(candidate or "").strip()
+    return bool(expected and value) and hmac.compare_digest(value, expected)
+
+
+def clear_bootstrap_token() -> None:
+    """初始化完成后清掉自动生成的令牌文件（.env 配置的令牌不动）。"""
+    global _BOOTSTRAP_EPHEMERAL
+    _BOOTSTRAP_EPHEMERAL = ""
+    if (settings.ADMIN_BOOTSTRAP_TOKEN or "").strip():
+        return
+    try:
+        bootstrap_token_path().unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def get_state(db: Session) -> AdminMigrationState | None:

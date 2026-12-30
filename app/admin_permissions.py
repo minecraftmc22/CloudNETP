@@ -154,6 +154,10 @@ def permission_for(method: str, path: str) -> str | None:
         return "overview.view"
     if sub == "/users":
         return "users.view"
+    if sub == "/avatar" or sub.startswith("/avatar/"):
+        # 后台列表 / 资料弹窗里的用户头像：只要能看到用户列表就能读（0.8.8 新增接口，
+        # 漏登记权限会被 __unmapped__ 默认拒绝，普通管理员头像全部 403）
+        return "users.view"
     if sub.startswith("/users/"):
         if "/password" in sub:
             return "users.password"
@@ -188,6 +192,10 @@ def permission_for(method: str, path: str) -> str | None:
     if sub == "/oauth" or sub.startswith("/oauth/"):
         return "settings.oauth"
     if sub == "/ai-audit" or sub.startswith("/ai-audit/"):
+        # 配置读取（snapshot 只回掩码）跟审核页一起开放给 audit.ai；改配置 / 测试连接
+        # 会把密钥带到任意主机，仍只给超管
+        if m == "GET" and sub == "/ai-audit/config":
+            return "audit.ai"
         if sub.startswith("/ai-audit/config") or sub.startswith("/ai-audit/test"):
             return "settings.ai_audit"
         return "audit.ai"

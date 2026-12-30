@@ -74,7 +74,7 @@ async function persist(patch) {
 /** 回收站开关的说明文案 */
 function trashDesc(s) {
   const days = Number(store.get().meta?.trashRetentionDays) || 30;
-  if (s?.trashEnabled === false) return "已关闭：删除会直接彻底删除，无法恢复";
+  if (s?.trashEnabled === false) return t("已关闭：删除会直接彻底删除，无法恢复");
   return t("开启中：删除的文件先进入回收站，{days} 天后自动清理", { days });
 }
 

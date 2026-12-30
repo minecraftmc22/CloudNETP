@@ -1,3 +1,4 @@
+import { trapTabKey } from "./focus-trap.js";
 import { H, t } from "../i18n.js";
 /**
  * 全站唯一的模态对话框实现（禁止使用原生 alert / confirm / prompt）
@@ -193,7 +194,10 @@ function open(options) {
       if (e.key === "Escape") {
         e.preventDefault();
         closeDialog(false);
+        return;
       }
+      const box = el.querySelector(".dialog");
+      if (box) trapTabKey(e, box);
     };
     document.addEventListener("keydown", keyHandler);
 

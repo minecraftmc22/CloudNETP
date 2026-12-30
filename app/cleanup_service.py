@@ -198,9 +198,15 @@ def scan_unreferenced(
     kept_by_refs = 0
     if apply and doomed:
         for sha, size in doomed:
-            # 扫描到落手之间可能有人刚上传同内容文件、或把回收站条目还原了：
-            # 删之前再查一次节点引用，宁可不删也不能删错
-            if db.scalar(select(Node.id).where(Node.blob_sha256 == sha).limit(1)) is not None:
+            # 扫描到落手之间可能有人刚上传同内容文件、加了历史版本 / 申诉附件、
+            # 或刚被举报拉黑：删之前把所有引用来源都再查一次，宁可不删也不能删错
+            still_used = (
+                db.scalar(select(Node.id).where(Node.blob_sha256 == sha).limit(1)) is not None
+                or db.scalar(select(NodeVersion.id).where(NodeVersion.sha256 == sha).limit(1)) is not None
+                or db.scalar(select(AppealAttachment.id).where(AppealAttachment.sha256 == sha).limit(1)) is not None
+                or db.scalar(select(BlockedBlob.sha256).where(BlockedBlob.sha256 == sha).limit(1)) is not None
+            )
+            if still_used:
                 kept_by_refs += 1
                 continue
             db.execute(delete(Blob).where(Blob.sha256 == sha))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import secrets
 from typing import Any
 
@@ -113,7 +114,10 @@ def update_admin_settings(db: Session, admin_id: int, patch: dict) -> dict:
         )
     row = ensure_admin_settings(db, admin_id)
     if "theme_mode" in patch and patch["theme_mode"] is not None:
-        mode = int(patch["theme_mode"])
+        try:
+            mode = int(patch["theme_mode"])
+        except (TypeError, ValueError):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "themeMode 只能是 0/1/2") from None
         if mode not in (0, 1, 2):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "themeMode 只能是 0/1/2")
         row.theme_mode = mode
@@ -152,7 +156,11 @@ def update_admin_settings(db: Session, admin_id: int, patch: dict) -> dict:
     if "theme_style_custom" in patch and patch["theme_style_custom"] is not None:
         row.theme_style_custom = bool(patch["theme_style_custom"])
     if "font_scale" in patch and patch["font_scale"] is not None:
-        row.font_scale = max(75, min(180, int(patch["font_scale"])))
+        try:
+            scale = int(patch["font_scale"])
+        except (TypeError, ValueError):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "字号缩放不正确") from None
+        row.font_scale = max(75, min(180, scale))
         row.font_scale_custom = True
     if "font_scale_custom" in patch and patch["font_scale_custom"] is not None:
         row.font_scale_custom = bool(patch["font_scale_custom"])
@@ -163,7 +171,11 @@ def update_admin_settings(db: Session, admin_id: int, patch: dict) -> dict:
         cleaned: dict[str, int] = {}
         for key in ("nav", "titlebar", "panel", "dialog", "card"):
             val = raw.get(key)
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if (
+                isinstance(val, (int, float))
+                and not isinstance(val, bool)
+                and math.isfinite(val)
+            ):
                 cleaned[key] = max(0, min(100, int(round(val))))
         row.surface_opacity = cleaned
     if "language" in patch and patch["language"] is not None:

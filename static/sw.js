@@ -10,7 +10,7 @@
  *
  * 改版本号时记得同步改这里的 VERSION 与 app/config.py 的 VERSION。
  */
-const VERSION = "0.8.8";
+const VERSION = "0.8.9";
 const SHELL = `cloudnetp-shell-${VERSION}`;
 const RUNTIME = `cloudnetp-runtime-${VERSION}`;
 const CACHE_PREFIX = "cloudnetp-";
@@ -82,6 +82,8 @@ const PRECACHE = [
   "/static/js/public-profile.js",
   "/static/js/public-theme.js",
   "/static/js/ui/avatar.js",
+  "/static/js/ui/a11y.js",
+  "/static/js/ui/focus-trap.js",
   "/static/js/ui/context.js",
   "/static/js/ui/dialog.js",
   "/static/js/ui/usercard.js",
@@ -243,6 +245,29 @@ async function handleNavigate(request) {
   } catch {
     if (url.pathname.startsWith("/s/")) {
       return (await caches.match("/static/offline.html")) || offlineFallback();
+    }
+    // 独立公开页（条款 / 隐私 / 取件 / 公开主页）离线时回自己的缓存页壳，
+    // 不能都落回 SPA 首页（首页会去请求 /api/me 然后跳登录或 #/files）
+    if (url.pathname === "/terms" || url.pathname === "/privacy") {
+      return (
+        (await caches.match(url.pathname)) ||
+        (await caches.match("/static/offline.html")) ||
+        offlineFallback()
+      );
+    }
+    if (url.pathname === "/pickup" || url.pathname.startsWith("/drop/")) {
+      return (
+        (await caches.match("/static/quick.html")) ||
+        (await caches.match("/static/offline.html")) ||
+        offlineFallback()
+      );
+    }
+    if (url.pathname.startsWith("/u/")) {
+      return (
+        (await caches.match("/static/profile.html")) ||
+        (await caches.match("/static/offline.html")) ||
+        offlineFallback()
+      );
     }
     return (
       (await caches.match("/static/index.html")) ||

@@ -69,6 +69,7 @@ def start_server(work: Path, env_extra: dict) -> tuple[subprocess.Popen, str, Pa
             "DB_PROBE_INTERVAL": "0",
             "DB_MIRROR_INTERVAL": "0",
             "SECRET_KEY": "admin-ui-smoke-secret",
+            "ADMIN_BOOTSTRAP_TOKEN": "AdminUiBootstrap#2026",
             "DATABASE_URL": f"sqlite:///{(work / 'ui.db').as_posix()}",
             "STORAGE_DIR": str(work / "storage"),
             **env_extra,
@@ -132,6 +133,8 @@ def main() -> int:
             page.wait_for_timeout(300)
             check("显示独立站长创建页", "创建站长账号" in page.locator("#auth-root").inner_text())
             page.fill('#auth-root input[name="username"]', "boss")
+            check("创建站长页有初始化令牌输入框", page.locator('#auth-root input[name="bootstrapToken"]').count() == 1)
+            page.fill('#auth-root input[name="bootstrapToken"]', "AdminUiBootstrap#2026")
             page.fill('#auth-root input[name="password"]', "BossPass123!")
             page.fill('#auth-root input[name="confirm"]', "BossPass123!")
             page.click("#auth-root [data-submit]")

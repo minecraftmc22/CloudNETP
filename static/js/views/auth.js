@@ -6,7 +6,7 @@
  * - 登录失败 2 次后服务端返回 needCaptcha，前端据此把验证码框露出来
  * - 用户名是否可用、密码强度只是即时反馈，最终以提交时的服务端校验为准
  */
-import { api, ApiError } from "../api.js";
+import { api, ApiError, escapeHtml } from "../api.js";
 import { H, LANGS, getLang, setLang, t } from "../i18n.js";
 import { PASSWORD_MAX, passwordProblem, strengthOf } from "../password.js";
 import { renderAnnounce } from "../ui/announce.js";
@@ -504,7 +504,7 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
       if (!id || id === getLang()) return;
       setLang(id);
       // 登录页没有全局重绘（i18n:change 只重画已登录界面），这里自己来一次
-      renderAuth(root, { meta, onSuccess });
+      renderAuth(root, { meta, onSuccess, onBanned, adminEdition });
     });
   });
 
@@ -802,7 +802,7 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   /* ---------- 用户名可用性 ---------- */
   function setAccountHint(text, state) {
     accountHint.hidden = !text;
-    accountHint.textContent = text || "";
+    accountHint.textContent = text ? t(text) : "";
     accountHint.dataset.state = state || "";
   }
 
@@ -1186,8 +1186,8 @@ export function renderAuth(root, { meta = {}, onSuccess, onBanned, adminEdition 
   /* ---------- 找回密码 ---------- */
   // 管理员联系方式是可选的：没配就只给一句指引，别把「请联系管理员」重复说两遍
   const contactLine = [];
-  if (meta.contactEmail) contactLine.push(`邮箱 ${meta.contactEmail}`);
-  if (meta.contactQq) contactLine.push(`QQ ${meta.contactQq}`);
+  if (meta.contactEmail) contactLine.push(`邮箱 ${escapeHtml(meta.contactEmail)}`);
+  if (meta.contactQq) contactLine.push(`QQ ${escapeHtml(meta.contactQq)}`);
   const contactHtml = contactLine.length
     ? `<p>${t("也可以直接联系站点管理员：")}<strong>${contactLine.join(" · ")}</strong></p>`
     : "";

@@ -339,9 +339,47 @@ export function renderProfile(root, { user: me, sub = "" } = {}) {
     const token = detail.profile?.shareToken;
     const backdrop = document.createElement("div");
     backdrop.className = "picker-backdrop";
+    let shareInfo = { token };
+    function closeShareDialog() {
+      backdrop.remove();
+      document.removeEventListener("keydown", onShareKey);
+    }
+    function onShareKey(event) {
+      if (event.key === "Escape") closeShareDialog();
+    }
+    document.addEventListener("keydown", onShareKey);
+    // 监听只绑一次：重画时只更新 innerHTML；以前每次 paintShare 都重复 addEventListener，
+    // 切换开关一次会命中 N 个旧闭包、发出多个互相冲突的 POST
+    backdrop.addEventListener("click", async (event) => {
+      if (!backdrop.isConnected) return;
+      if (!event.composedPath().includes(backdrop.querySelector(".picker"))) {
+        closeShareDialog();
+        return;
+      }
+      const btn = event.target.closest("[data-act]");
+      if (!btn) return;
+      if (btn.dataset.act === "close") {
+        closeShareDialog();
+      } else if (btn.dataset.act === "copy") {
+        const link = shareInfo.token ? `${location.origin}/u/${shareInfo.token}` : "";
+        await copyText(link, t("链接已复制"));
+      } else if (btn.dataset.act === "toggle") {
+        const enabled = Boolean(shareInfo.token);
+        btn.disabled = true;
+        try {
+          const data = await api.post("/api/me/profile/share", { enabled: !enabled });
+          Toast.success(data.enabled ? t("分享链接已开启") : t("分享链接已关闭"));
+          paintShare({ token: data.token });
+        } catch (err) {
+          Toast.error(err?.message || t("操作失败"));
+          btn.disabled = false;
+        }
+      }
+    });
     const paintShare = (info) => {
-      const enabled = Boolean(info.token);
-      const link = enabled ? `${location.origin}/u/${info.token}` : "";
+      shareInfo = info || { token: "" };
+      const enabled = Boolean(shareInfo.token);
+      const link = enabled ? `${location.origin}/u/${shareInfo.token}` : "";
       backdrop.innerHTML = H`
         <div class="picker picker--narrow" role="dialog" aria-modal="true">
           <div class="picker__head">
@@ -366,35 +404,6 @@ export function renderProfile(root, { user: me, sub = "" } = {}) {
             <button class="btn btn--accent" type="button" data-act="close">${t("关闭")}</button>
           </div>
         </div>`;
-      const close = () => {
-        backdrop.remove();
-        document.removeEventListener("keydown", onKey);
-      };
-      const onKey = (event) => {
-        if (event.key === "Escape") close();
-      };
-      document.addEventListener("keydown", onKey);
-      backdrop.addEventListener("click", async (event) => {
-        if (!event.composedPath().includes(backdrop.querySelector(".picker"))) {
-          close();
-          return;
-        }
-        const btn = event.target.closest("[data-act]");
-        if (!btn) return;
-        if (btn.dataset.act === "close") {
-          close();
-        } else if (btn.dataset.act === "copy") {
-          await copyText(link, t("链接已复制"));
-        } else if (btn.dataset.act === "toggle") {
-          try {
-            const data = await api.post("/api/me/profile/share", { enabled: !enabled });
-            Toast.success(data.enabled ? t("分享链接已开启") : t("分享链接已关闭"));
-            paintShare({ token: data.token });
-          } catch (err) {
-            Toast.error(err?.message || t("操作失败"));
-          }
-        }
-      });
     };
     // 弹窗必须挂到 DOM 上才会显示（编辑资料弹窗有这一步，分享弹窗漏了）
     document.body.appendChild(backdrop);

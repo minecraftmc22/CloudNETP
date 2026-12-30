@@ -3,7 +3,7 @@
  * 只用页内 Dialog，不碰原生 prompt。
  */
 import { api, escapeHtml } from "../api.js";
-import { t } from "../i18n.js";
+import { H, langTag, t } from "../i18n.js";
 import { Dialog } from "./dialog.js";
 import { Toast } from "./toast.js";
 import { siteOrigin } from "../store.js";
@@ -68,7 +68,7 @@ async function createShare(items) {
         ? t("任何人打开链接都能浏览这个文件夹里的内容，你可以随时取消分享。")
         : t("任何人打开链接都能在线预览或下载这个文件，你可以随时取消分享。")
       : t("这 {n} 个项目会合并成一条链接，打开后是一个列表，可逐个预览或下载。", { n: total }),
-    confirmText: "创建链接",
+    confirmText: t("创建链接"),
     fields: SHARE_FIELDS,
   });
   if (!values) return null;
@@ -90,33 +90,30 @@ async function createShare(items) {
   const share = payload.share;
   const url = `${siteOrigin()}${share.url}`;
   const copied = await copyText(url);
-  Toast.success(copied ? "链接已复制到剪贴板" : "分享链接已创建");
+  Toast.success(copied ? t("链接已复制到剪贴板") : t("分享链接已创建"));
 
+  const hintParts = [
+    copied ? t("链接已自动复制。") : t("自动复制被浏览器拦截，请手动选中上面的链接复制。"),
+    share.expiresAt ? t("有效期至 {time}。", { time: new Date(share.expiresAt).toLocaleString(langTag()) }) : t("永久有效。"),
+    share.maxDownloads ? t("最多下载 {n} 次。", { n: share.maxDownloads }) : "",
+  ].filter(Boolean);
   await Dialog.alert({
-    title: total > 1 ? `已创建合集分享（${total} 项）` : "分享链接已创建",
-    message: `
+    title: total > 1 ? t("已创建合集分享（{n} 项）", { n: total }) : t("分享链接已创建"),
+    message: H`
       <div class="share-result">
         <div class="share-result__row">
-          <span class="share-result__label">链接</span>
+          <span class="share-result__label">${t("链接")}</span>
           <code class="share-result__url">${escapeHtml(url)}</code>
         </div>
         ${
           code
-            ? `<div class="share-result__row">
-                 <span class="share-result__label">提取码</span>
+            ? H`<div class="share-result__row">
+                 <span class="share-result__label">${t("提取码")}</span>
                  <b class="share-result__code">${escapeHtml(code)}</b>
                </div>`
             : ""
         }
-        <div class="share-result__hint">
-          ${copied ? "链接已自动复制。" : "自动复制被浏览器拦截，请手动选中上面的链接复制。"}
-          ${
-            share.expiresAt
-              ? `有效期至 ${new Date(share.expiresAt).toLocaleString("zh-CN")}。`
-              : "永久有效。"
-          }
-          ${share.maxDownloads ? `最多下载 ${share.maxDownloads} 次。` : ""}
-        </div>
+        <div class="share-result__hint">${hintParts.join(" ")}</div>
       </div>`,
   });
 

@@ -183,15 +183,25 @@ export function renderNotices(root, { user } = {}) {
     if (target) location.hash = target;
   }
 
+  let loadSeq = 0;
+  let readEpoch = 0;
   async function load() {
+    const seq = ++loadSeq;
+    const epoch = readEpoch;
+    let data = null;
     try {
-      const data = await api.get(`/api/notices?limit=100&scope=${scope}`);
-      state.items = data.items || [];
-      state.pending = data.pending || {};
-      state.error = "";
+      data = await api.get(`/api/notices?limit=100&scope=${scope}`);
     } catch (err) {
+      if (seq !== loadSeq) return;
       state.items = [];
       state.error = err?.message || String(err);
+    }
+    if (seq !== loadSeq) return;
+    if (data) {
+      // 请求飞在路上时用户点了「全部已读」：把这份旧回包按已读合并，别把已读状态冲回去
+      state.items = (data.items || []).map((n) => (epoch !== readEpoch ? { ...n, read: true } : n));
+      state.pending = data.pending || {};
+      state.error = "";
     }
     if (state.error) {
       listEl.innerHTML = H`
@@ -219,6 +229,7 @@ export function renderNotices(root, { user } = {}) {
   readAllEl.addEventListener("click", async () => {
     try {
       await api.post(`/api/notices/read?scope=${scope}`, {});
+      readEpoch += 1;
       state.items.forEach((n) => {
         n.read = true;
       });

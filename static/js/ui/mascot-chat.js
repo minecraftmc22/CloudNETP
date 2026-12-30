@@ -11,6 +11,7 @@
 
 import { api, escapeHtml, formatBytes, formatTime } from "../api.js";
 import { H, getLang, setLang, t } from "../i18n.js";
+import { store } from "../store.js";
 import { patchSettingsLocal } from "../theme.js";
 import { renderMarkdown } from "./markdown.js";
 import { Toast } from "./toast.js";
@@ -36,7 +37,8 @@ const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const IMAGE_MAX_SIDE = 1024;
 const SESSION_KEY = "mchat.session";
 function sessionKey() {
-  return isAdminChat() ? "mchat.session.admin" : SESSION_KEY;
+  const uid = Number(store.get().user?.id || 0);
+  return `mchat.session.${isAdminChat() ? "admin" : "user"}.${uid}`;
 }
 const DISCLAIMER_KEY = "mchat.disclaimer.off";
 const SAVE_DELAY = 600; // 防抖：问答结束 600ms 后再落库
@@ -195,6 +197,8 @@ function ensurePanel() {
         <svg class="icon icon--s"><use href="#i-close"/></svg>
       </button>
     </div>
+    <div class="mchat__resize" data-mchat-resize role="separator" tabindex="0"
+         aria-label="${t("拖动调整对话窗口大小")}" title="${t("拖动调整对话窗口大小")}"></div>
   `;
   document.body.appendChild(panel);
 
@@ -212,6 +216,104 @@ function ensurePanel() {
   state.historyBtn = panel.querySelector("[data-mchat-history]");
   state.historyEl = panel.querySelector("[data-mchat-history-panel]");
   state.historyListEl = panel.querySelector("[data-mchat-history-list]");
+
+  // 拖动左上角把手调整对话窗口大小（面板锚定右下角 + 记录宽高到 localStorage）
+  const SIZE_KEY = "mchat.size";
+  const MIN_W = 300;
+  const MIN_H = 340;
+  const clampSize = (w, h) => {
+    const maxW = Math.max(MIN_W, Math.min(900, window.innerWidth - 28));
+    const maxH = Math.max(MIN_H, window.innerHeight - 24);
+    return {
+      w: Math.max(MIN_W, Math.min(maxW, Math.round(Number(w) || 374))),
+      h: Math.max(MIN_H, Math.min(maxH, Math.round(Number(h) || 560))),
+    };
+  };
+  const applyChatSize = (w, h, save = false) => {
+    const size = clampSize(w, h);
+    panel.style.setProperty("--mchat-w", `${size.w}px`);
+    panel.style.setProperty("--mchat-h", `${size.h}px`);
+    if (save) {
+      try {
+        localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+      } catch {
+        /* 隐私模式忽略 */
+      }
+    }
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIZE_KEY) || "null");
+    if (saved && Number.isFinite(Number(saved.w)) && Number.isFinite(Number(saved.h))) {
+      applyChatSize(saved.w, saved.h);
+    }
+  } catch {
+    /* 无效缓存忽略 */
+  }
+  window.addEventListener("resize", () => {
+    const w = parseFloat(panel.style.getPropertyValue("--mchat-w"));
+    const h = parseFloat(panel.style.getPropertyValue("--mchat-h"));
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      applyChatSize(w, h);
+    }
+  });
+  const resizeHandle = panel.querySelector("[data-mchat-resize]");
+  const resizeDrag = { active: false, id: 0, x: 0, y: 0, w: 0, h: 0 };
+  const endResize = (event) => {
+    if (!resizeDrag.active) return;
+    if (event?.pointerId !== undefined && event.pointerId !== resizeDrag.id) return;
+    resizeDrag.active = false;
+    panel.classList.remove("is-resizing");
+    try {
+      resizeHandle?.releasePointerCapture?.(resizeDrag.id);
+    } catch {
+      /* 忽略指针捕获释放失败 */
+    }
+    const w = parseFloat(panel.style.getPropertyValue("--mchat-w"));
+    const h = parseFloat(panel.style.getPropertyValue("--mchat-h"));
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) applyChatSize(w, h, true);
+  };
+  resizeHandle?.addEventListener("pointerdown", (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (panel.classList.contains("is-fullscreen") || state.inline) return;
+    resizeDrag.active = true;
+    resizeDrag.id = event.pointerId;
+    resizeDrag.x = event.clientX;
+    resizeDrag.y = event.clientY;
+    resizeDrag.w = panel.offsetWidth;
+    resizeDrag.h = panel.offsetHeight;
+    panel.classList.add("is-resizing");
+    try {
+      resizeHandle.setPointerCapture?.(event.pointerId);
+    } catch {
+      /* 忽略 */
+    }
+    event.preventDefault();
+  });
+  resizeHandle?.addEventListener("pointermove", (event) => {
+    if (!resizeDrag.active || event.pointerId !== resizeDrag.id) return;
+    if (panel.classList.contains("is-fullscreen") || state.inline) return;
+    // 面板锚定右下角：向左拖变宽，向上拖变高
+    applyChatSize(
+      resizeDrag.w + (resizeDrag.x - event.clientX),
+      resizeDrag.h + (resizeDrag.y - event.clientY)
+    );
+  });
+  resizeHandle?.addEventListener("pointerup", endResize);
+  resizeHandle?.addEventListener("pointercancel", endResize);
+  resizeHandle?.addEventListener("keydown", (event) => {
+    const step = event.shiftKey ? 40 : 16;
+    const w = parseFloat(panel.style.getPropertyValue("--mchat-w")) || panel.offsetWidth;
+    const h = parseFloat(panel.style.getPropertyValue("--mchat-h")) || panel.offsetHeight;
+    let nw = w;
+    let nh = h;
+    if (event.key === "ArrowLeft") nw = w + step;
+    else if (event.key === "ArrowRight") nw = w - step;
+    else if (event.key === "ArrowUp") nh = h + step;
+    else if (event.key === "ArrowDown") nh = h - step;
+    else return;
+    event.preventDefault();
+    applyChatSize(nw, nh, true);
+  });
 
   // 底部免责声明：关一次就记住（localStorage 不可用时只在本次隐藏）
   const disclaimer = panel.querySelector("[data-mchat-disclaimer]");
@@ -477,6 +579,26 @@ export function closeMascotChat() {
     if (document.fullscreenElement === state.panel) document.exitFullscreen?.().catch(() => {});
   }
   if (state.busy) stopStream();
+}
+
+/** 退出登录 / 切换账号时彻底清空对话：避免下一个账号看到上一个人的消息与会话 id */
+export function resetMascotChat() {
+  state.restored = false;
+  state.inline = false;
+  if (state.panel) {
+    resetChat();
+    state.panel.classList.remove("is-open", "is-fullscreen");
+    state.open = false;
+    if (document.fullscreenElement === state.panel) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  } else {
+    state.sessionId = 0;
+    state.messages = [];
+    state.images = [];
+    state.editing = null;
+    state.greeting = true;
+  }
 }
 
 /**

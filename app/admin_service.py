@@ -393,6 +393,16 @@ def user_row(db: Session, user: User) -> dict:
         )
         or 0
     )
+    live_bytes = int(
+        db.scalar(
+            select(func.coalesce(func.sum(Node.size), 0)).where(
+                Node.user_id == user.id,
+                Node.type == "file",
+                Node.deleted_at.is_(None),
+            )
+        )
+        or 0
+    )
     return {
         "id": user.id,
         "username": user.username,
@@ -404,7 +414,7 @@ def user_row(db: Session, user: User) -> dict:
         "baseQuotaBytes": int(user.quota_bytes),
         "bonusQuotaBytes": int(getattr(user, "bonus_quota_bytes", 0) or 0),
         "usedBytes": int(user.used_bytes),
-        "liveBytes": int(user.used_bytes),
+        "liveBytes": live_bytes,
         "fileCount": files,
         "trashCount": trash,
         "shareCount": shares,

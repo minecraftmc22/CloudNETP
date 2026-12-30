@@ -17,7 +17,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from .models import AppealAttachment, Blob, DavTombstone, Node, NodeVersion, QuickTransfer, User, utcnow
+from .models import AppealAttachment, Blob, BlockedBlob, DavTombstone, Node, NodeVersion, QuickTransfer, User, utcnow
 from .storage import blob_exists, blob_path, defer_delete_blob, delete_blob
 from .fuzzy import matches as fuzzy_match
 from .fuzzy import normalize as fuzzy_normalize
@@ -1106,6 +1106,15 @@ def release_blob(db: Session, sha256: str, count: int = 1) -> None:
     if (
         db.scalar(
             select(NodeVersion.id).where(NodeVersion.sha256 == sha256).limit(1)
+        )
+        is not None
+    ):
+        blob.ref_count = 1
+        return
+    # 举报审核拉黑的文件要留作后台预览 / 复核证据（与 cleanup_service 的保留口径一致）
+    if (
+        db.scalar(
+            select(BlockedBlob.sha256).where(BlockedBlob.sha256 == sha256).limit(1)
         )
         is not None
     ):

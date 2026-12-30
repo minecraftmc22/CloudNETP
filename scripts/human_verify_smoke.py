@@ -173,6 +173,7 @@ def main() -> int:
         "PORT": str(port),
         "CLOUDNETP_RECAPTCHA_VERIFY_URL": f"http://127.0.0.1:{mock_port}/recaptcha",
         "CLOUDNETP_TURNSTILE_VERIFY_URL": f"http://127.0.0.1:{mock_port}/turnstile",
+        "ADMIN_BOOTSTRAP_TOKEN": "HV-Smoke#Bootstrap",
     }
     log_path = TMP / "server.log"
     log_file = open(log_path, "w", encoding="utf-8", errors="replace")
@@ -194,7 +195,7 @@ def main() -> int:
         code, body = boss.call(
             "POST",
             "/api/admin/migration/complete",
-            {"newAdmin": {"username": "boss", "password": "BossPass123!"}},
+            {"bootstrapToken": "HV-Smoke#Bootstrap", "newAdmin": {"username": "boss", "password": "BossPass123!"}},
         )
         check("创建站长并进入后台", code == 200 and body.get("admins", [{}])[0].get("isSuper") is True, str(body)[:120])
         code, body = boss.call("POST", "/api/admin/auth/login", {"username": "boss", "password": "BossPass123!"})

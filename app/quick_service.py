@@ -235,13 +235,16 @@ def id_list(qt: QuickTransfer) -> list[int]:
 
 
 def _code_free(db: Session, code: str) -> bool:
-    row = db.scalars(
+    rows = db.scalars(
         select(QuickTransfer).where(QuickTransfer.kind == "pickup", QuickTransfer.code == code)
-    ).first()
-    if row is None:
+    ).all()
+    if not rows:
         return True
-    # 失效的码可以回收：只有「还活着」的码才算占用
-    return _dead(row) or (row.max_uses is not None and row.uses >= row.max_uses)
+    # 失效的码可以回收：只有「还活着」的码才算占用（历史上可能已有同码多条，要全看）
+    return all(
+        _dead(row) or (row.max_uses is not None and row.uses >= row.max_uses)
+        for row in rows
+    )
 
 
 def new_code(db: Session) -> str:
@@ -709,7 +712,8 @@ def _purge_staging(db: Session, qt: QuickTransfer) -> int:
     # 别让已经不存在的数据继续占配额（正常路径下这里不会改变 used_bytes）。
     receiver = db.get(User, qt.peer_id)
     if receiver is not None:
-        ns.recalc_usage(db, receiver)
+        locked = quota_service.lock_user_for_quota(db, receiver.id) or receiver
+        ns.recalc_usage(db, locked)
     return len(ids)
 
 
@@ -740,6 +744,24 @@ def accept_send(db: Session, user: User, qt: QuickTransfer) -> list[Node]:
     if (user.used_bytes or 0) + total > quota_service.limit_bytes(user):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "你的空间不够存放这些文件，先清理一下")
 
+    # 状态必须用条件 UPDATE 原子认领：并发的 accept / reject / cleanup 只能有一个赢家，
+    # 否则会出现「记录已拒绝但文件被搬进收件箱」或两边同时删暂存区重复扣 blob 引用。
+    now = utcnow()
+    claimed = db.execute(
+        update(QuickTransfer)
+        .where(QuickTransfer.id == qt.id, QuickTransfer.send_status == "pending")
+        .values(
+            send_status="accepted",
+            decided_at=now,
+            updated_at=now,
+            seen=True,
+            result_seen=True,
+        )
+    )
+    if claimed.rowcount != 1:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "这条快传已经处理过了")
+    db.expire(qt)
+
     parent = inbox_folder(db, user)
     parent_id = parent.id if parent else None
     # 逐个根节点转正并命名：先落库前一个根节点，后一个 root 才能在同名判断里看见它，
@@ -761,13 +783,6 @@ def accept_send(db: Session, user: User, qt: QuickTransfer) -> list[Node]:
         db.flush()
 
     qt.node_ids = json.dumps([root.id for root in roots])
-    qt.send_status = "accepted"
-    qt.decided_at = utcnow()
-    qt.updated_at = utcnow()
-    # 做过决定了就等于看过了，别再算进「未读」
-    qt.seen = True
-    # 同意是「好消息」，不打扰发送方；只有被拒绝 / 过期才提示一次
-    qt.result_seen = True
     db.flush()
     ns.recalc_usage(db, user)
     return roots
@@ -777,12 +792,22 @@ def reject_send(db: Session, user: User, qt: QuickTransfer) -> None:
     """接收方拒绝：暂存区的副本直接删掉，发送方看到「文件被拒绝」。"""
     if qt.send_status != "pending":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "这条快传已经处理过了")
+    now = utcnow()
+    claimed = db.execute(
+        update(QuickTransfer)
+        .where(QuickTransfer.id == qt.id, QuickTransfer.send_status == "pending")
+        .values(
+            send_status="rejected",
+            decided_at=now,
+            updated_at=now,
+            seen=True,
+            result_seen=False,
+        )
+    )
+    if claimed.rowcount != 1:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "这条快传已经处理过了")
+    db.expire(qt)
     _purge_staging(db, qt)
-    qt.send_status = "rejected"
-    qt.decided_at = utcnow()
-    qt.updated_at = utcnow()
-    qt.seen = True
-    qt.result_seen = False
     db.flush()
 
 
@@ -881,10 +906,15 @@ def cleanup_sends(db: Session, *, keep_days: int = 30) -> dict:
     for qt in db.scalars(select(QuickTransfer).where(QuickTransfer.kind == "send")).all():
         status_now = send_status(qt)
         if status_now == "expired" and qt.send_status == "pending":
+            claimed = db.execute(
+                update(QuickTransfer)
+                .where(QuickTransfer.id == qt.id, QuickTransfer.send_status == "pending")
+                .values(send_status="expired", result_seen=False, updated_at=now)
+            )
+            if claimed.rowcount != 1:
+                continue
+            db.expire(qt)
             _purge_staging(db, qt)
-            qt.send_status = "expired"
-            qt.result_seen = False
-            qt.updated_at = now
             expired += 1
             continue
         if status_now == "pending":
@@ -1245,22 +1275,35 @@ def find_pickup(db: Session, code: str, *, allow_used_up: bool = False) -> Quick
     text = normalize(code)
     if not text:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请输入取件码")
-    qt = db.scalars(
-        select(QuickTransfer).where(
-            QuickTransfer.kind == "pickup", QuickTransfer.code == text
-        )
-    ).first()
-    if not qt:
+    # 旧实现 get 失效码可以回收复用，同码可能同时存在一条已失效记录和一条新记录；
+    # 必须优先取存活的那条，不能让旧的死记录把新码挡成 410
+    rows = db.scalars(
+        select(QuickTransfer)
+        .where(QuickTransfer.kind == "pickup", QuickTransfer.code == text)
+        .order_by(QuickTransfer.id.desc())
+    ).all()
+    if not rows:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "取件码不存在，检查一下有没有输错")
+    fallback = None
+    for qt in rows:
+        if _dead(qt):
+            continue
+        entries = pickup_entries(db, qt)
+        if not entries:
+            continue
+        # 分段续传时整条码可能刚好用完：调用方拿续传票据来判断，这里先放行
+        if not allow_used_up and not any(entry["alive"] for entry in entries):
+            if fallback is None:
+                fallback = qt
+            continue
+        return qt
+    qt = fallback or next((r for r in rows if not _dead(r)), rows[0])
     if _dead(qt):
         raise HTTPException(status.HTTP_410_GONE, _expire_reason(qt))
     entries = pickup_entries(db, qt)
     if not entries:
         raise HTTPException(status.HTTP_410_GONE, "这个取件码里的文件已经失效")
-    # 分段续传时整条码可能刚好用完：调用方拿续传票据来判断，这里先放行
-    if not allow_used_up and not any(entry["alive"] for entry in entries):
-        raise HTTPException(status.HTTP_410_GONE, "这个取件码已经过期或下载次数用完了")
-    return qt
+    raise HTTPException(status.HTTP_410_GONE, "这个取件码已经过期或下载次数用完了")
 
 
 def pickup_public(db: Session, qt: QuickTransfer) -> dict:

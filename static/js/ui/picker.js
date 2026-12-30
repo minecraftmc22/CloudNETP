@@ -9,7 +9,8 @@
 import { api, escapeHtml } from "../api.js";
 
 import { H, t } from "../i18n.js";
-const ROOT = { id: null, name: "我的文件" };
+import { trapTabKey } from "./focus-trap.js";
+const ROOT = { id: null, name: "我的文件", isRoot: true };
 
 export function pickFolder({
   title = "移动到",
@@ -29,21 +30,22 @@ export function pickFolder({
     const backdrop = document.createElement("div");
     backdrop.className = "picker-backdrop";
     backdrop.innerHTML = H`
-      <div class="picker" role="dialog" aria-modal="true">
+      <div class="picker" role="dialog" aria-modal="true" aria-label="${t(title)}">
         <div class="picker__head">
           <svg class="icon icon--s"><use href="#i-folder"/></svg>
-          <span>${title}</span>
+          <span>${t(title)}</span>
         </div>
         <div class="picker__crumb" data-crumb></div>
         <div class="picker__body" data-list></div>
         <div class="picker__foot">
           <span class="muted" data-target></span>
           <span style="flex:1"></span>
-          <button class="btn btn--subtle" type="button" data-act="cancel">取消</button>
-          <button class="btn btn--accent" type="button" data-act="ok">${confirmText}</button>
+          <button class="btn btn--subtle" type="button" data-act="cancel">${t("取消")}</button>
+          <button class="btn btn--accent" type="button" data-act="ok">${t(confirmText)}</button>
         </div>
       </div>`;
     document.body.appendChild(backdrop);
+    window.requestAnimationFrame(() => backdrop.querySelector('[data-act="ok"]')?.focus());
 
     const listEl = backdrop.querySelector("[data-list]");
     const crumbEl = backdrop.querySelector("[data-crumb]");
@@ -67,7 +69,10 @@ export function pickFolder({
       if (event.key === "Escape") {
         event.preventDefault();
         close(undefined);
+        return;
       }
+      const box = backdrop.querySelector(".picker");
+      if (box) trapTabKey(event, box);
     }
     document.addEventListener("keydown", onKey);
 
@@ -85,7 +90,7 @@ export function pickFolder({
       crumbEl.innerHTML = trail
         .map(
           (item, index) =>
-            H`<button type="button" data-index="${index}">${item.name}</button>${
+            H`<button type="button" data-index="${index}">${item.isRoot ? t("我的文件") : item.name}</button>${
               index < trail.length - 1 ? '<svg class="icon" style="width:11px;height:11px"><use href="#i-chevron"/></svg>' : ""
             }`
         )
@@ -96,14 +101,13 @@ export function pickFolder({
           load();
         });
       });
-      targetEl.textContent = t("目标：{path}", { path: trail.map((part) => part.name).join(" / ") });
+      targetEl.textContent = t("目标：{path}", { path: trail.map((part) => (part.isRoot ? t("我的文件") : part.name)).join(" / ") });
       syncOk();
     }
 
     async function load() {
       renderCrumb();
-      listEl.innerHTML =
-        '<div class="picker__empty picker__loading"><span class="spinner"></span>加载中…</div>';
+      listEl.innerHTML = H`<div class="picker__empty picker__loading"><span class="spinner"></span>${t("加载中…")}</div>`;
       let data;
       try {
         const params = new URLSearchParams({ sort: "name", order: "asc" });

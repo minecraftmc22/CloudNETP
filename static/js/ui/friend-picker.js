@@ -6,6 +6,7 @@
  */
 import { api, escapeHtml } from "../api.js";
 import { H, t } from "../i18n.js";
+import { trapTabKey } from "./focus-trap.js";
 import { avatarMarkup } from "./avatar.js";
 
 export function pickFriend({ title = "选择好友", confirmText = "确定" } = {}) {
@@ -18,10 +19,10 @@ export function pickFriend({ title = "选择好友", confirmText = "确定" } = 
     const backdrop = document.createElement("div");
     backdrop.className = "picker-backdrop";
     backdrop.innerHTML = H`
-      <div class="picker picker--friend" role="dialog" aria-modal="true">
+      <div class="picker picker--friend" role="dialog" aria-modal="true" aria-label="${t(title)}">
         <div class="picker__head">
           <svg class="icon icon--s"><use href="#i-users"/></svg>
-          <span>${title}</span>
+          <span>${t(title)}</span>
         </div>
         <div class="friend-pick__search">
           <span class="textbox">
@@ -34,10 +35,11 @@ export function pickFriend({ title = "选择好友", confirmText = "确定" } = 
           <span class="muted" data-hint>${t("点一下选中")}</span>
           <span style="flex:1"></span>
           <button class="btn btn--subtle" type="button" data-act="cancel">${t("取消")}</button>
-          <button class="btn btn--accent" type="button" data-act="ok" disabled>${confirmText}</button>
+          <button class="btn btn--accent" type="button" data-act="ok" disabled>${t(confirmText)}</button>
         </div>
       </div>`;
     document.body.appendChild(backdrop);
+    window.requestAnimationFrame(() => backdrop.querySelector("[data-q]")?.focus());
 
     const listEl = backdrop.querySelector("[data-list]");
     const okBtn = backdrop.querySelector('[data-act="ok"]');
@@ -55,10 +57,15 @@ export function pickFriend({ title = "选择好友", confirmText = "确定" } = 
       if (event.key === "Escape") {
         event.preventDefault();
         close(null);
-      } else if (event.key === "Enter" && picked) {
+        return;
+      }
+      if (event.key === "Enter" && picked) {
         event.preventDefault();
         close(picked);
+        return;
       }
+      const box = backdrop.querySelector(".picker");
+      if (box) trapTabKey(event, box);
     }
     document.addEventListener("keydown", onKey);
     backdrop.addEventListener("click", (event) => {

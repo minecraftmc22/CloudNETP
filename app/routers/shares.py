@@ -415,7 +415,12 @@ def report_share(
         total = 0
         for rid in ss.root_ids(share):
             root = db.get(Node, rid)
-            if not root or root.deleted_at:
+            if (
+                not root
+                or root.deleted_at
+                or root.user_id != share.user_id
+                or root.quick_owned
+            ):
                 continue
             if root.type == "file":
                 total += int(root.size or 0)
@@ -488,6 +493,10 @@ def save_share(
     if fresh:
         ss.set_access_cookie(response, share)
 
+    # MySQL 一致性读快照下先刷新并锁住 users 行：配额与下载次数预检都必须在锁后
+    # 重新读取子树，否则并发往共享文件夹里加文件时会绕过配额 / 下载次数限制
+    user = quota_service.lock_user_for_quota(db, user.id) or user
+
     raw_ids = body.node_ids or []
     if not raw_ids:
         raw_ids = [body.node_id] if body.node_id is not None else [None]
@@ -525,8 +534,6 @@ def save_share(
         else:
             download_units += 1
             total_add += int(node.size or 0)
-    # MySQL 一致性读快照下先刷新并锁住 users 行，配额检查才看得到并发写入
-    user = quota_service.lock_user_for_quota(db, user.id) or user
     if int(user.used_bytes or 0) + total_add > quota_service.limit_bytes(user):
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

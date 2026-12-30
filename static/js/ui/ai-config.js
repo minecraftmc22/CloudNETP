@@ -81,10 +81,12 @@ function configMarkup() {
       usingDefault
         ? H`<div class="ai-default-banner" data-ai-default>
             <div class="ai-default-banner__text">
-              <b>正在使用管理员提供的默认接口</b>
-              <small>模型：${escapeHtml(cfg.defaultModel || "默认模型")} · 地址与密钥由管理员保管，不会显示在你的账号里</small>
+              <b>${t("正在使用管理员提供的默认接口")}</b>
+              <small>${t("模型：{model} · 地址与密钥由管理员保管，不会显示在你的账号里", {
+                model: escapeHtml(cfg.defaultModel || t("默认模型")),
+              })}</small>
             </div>
-            <button class="btn btn--subtle btn--sm" type="button" data-ai-use-own>使用自己的接口</button>
+            <button class="btn btn--subtle btn--sm" type="button" data-ai-use-own>${t("使用自己的接口")}</button>
           </div>`
         : ""
     }
@@ -463,7 +465,7 @@ function bind(body) {
       return;
     }
     test.disabled = true;
-    setStatus(status, "正在连接…", "");
+    setStatus(status, t("正在连接…"), "");
     try {
       const result = await api.post("/api/ai/probe", {
         baseUrl: url,

@@ -26,7 +26,7 @@ export function renderFriends(root, { tab = "" } = {}) {
   const state = {
     // 支持 #/friends/incoming 直接落到「收到的」（消息中心的好友申请点进来就走这条）
     tab: TABS.some((item) => item.id === tab) ? tab : "friends",
-    data: { friends: [], incoming: [], outgoing: [], blocks: [] },
+    data: { friends: [], incoming: [], outgoing: [], blocked: [] },
     query: "",
     results: [],
     searched: false,

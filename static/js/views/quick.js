@@ -222,6 +222,7 @@ export function renderQuick(root) {
       try {
         await api.post("/api/quick/terms", { accepted: true });
         state.termsAccepted = true;
+        await loadAll();
         paintBody();
       } catch (err) {
         Toast.error(err.message);
@@ -580,7 +581,11 @@ export function renderQuick(root) {
 
   /** 收到后存到哪：设置里的收件目录（默认 我的文件/快传的文件） */
   function receivePathLabel() {
-    const parts = (state.receive?.path?.path || []).map((part) => part.name);
+    const parts = (state.receive?.path?.path || []).map((part) => {
+      if (part.name === "我的文件") return t("我的文件");
+      if (part.name === "快传的文件") return t("快传的文件");
+      return part.name;
+    });
     return parts.length ? parts.join(" / ") : t("我的文件 / 快传的文件");
   }
 
@@ -1247,7 +1252,7 @@ export function renderQuick(root) {
         <div class="quick-lookup">
           <div class="quick-lookup__head">
             <span class="quick-code" style="font-size:14px">${escapeHtml(data.pickup.code)}</span>
-            <span class="quick-lookup__owner">${t("来自 {owner}", { owner: data.pickup.owner })}</span>
+            <span class="quick-lookup__owner">${t("来自 {owner}", { owner: escapeHtml(data.pickup.owner || "") })}</span>
             <span class="grow"></span>
             <button class="btn btn--subtle" type="button" data-act="save">
               <svg class="icon icon--s"><use href="#i-download"/></svg>${t("全部转存到我的文件")}

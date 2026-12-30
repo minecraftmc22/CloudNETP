@@ -255,11 +255,13 @@ def init_upload(
 
     instant = size == 0 or bool(digest and storage.blob_exists(digest, size))
     if instant:
-        # 内容已经落盘（空文件/秒传），还挂着的旧会话没有意义了：先作废，
+        # 先做配额检查再作废旧会话：否则配额不足返回 413 时，已有续传会话已经被
+        # _discard_session 提交为 aborted、分片也删了，用户白白丢进度
+        _check_quota(db, user, size=size, quick=quick, exclude=existing.id if existing else None)
+        # 内容已经落盘（空文件/秒传），还挂着的旧会话没有意义了：作废掉，
         # 否则它的预占额度会一直占着，和这次直接建节点重复算两遍。
         if existing is not None:
             _discard_session(db, existing)
-        _check_quota(db, user, size=size, quick=quick)
         node = ns.create_file(
             db,
             user,

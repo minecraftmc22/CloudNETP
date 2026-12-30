@@ -1077,6 +1077,12 @@
   padding: 56px 0;
 }
 
+.admin-row--report {
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.1fr) minmax(0, 1.2fr) 132px 190px;
+}
+.admin-row--creport {
+  grid-template-columns: minmax(0, 1.5fr) 108px minmax(0, 1.1fr) 108px 84px 44px;
+}
 @media (max-width: 1180px) {
   .stat-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1089,6 +1095,23 @@
   }
   .admin-row > :nth-child(3),
   .admin-row > :nth-child(4) {
+    display: none;
+  }
+  /* 举报行的 5 列模板同样要在窄屏收成 4 列，否则隐藏的两列仍保留 132/190px 空轨道 */
+  .admin-row--report {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.1fr) 84px 44px;
+  }
+  .admin-row--report > :nth-child(4),
+  .admin-row--report > :nth-child(5) {
+    display: none;
+  }
+  /* 聊天举报：收成「用户 / 状态 / 操作」三列，举报人 / 理由 / 时间藏掉 */
+  .admin-row--creport {
+    grid-template-columns: minmax(0, 1fr) 84px 44px;
+  }
+  .admin-row--creport > :nth-child(2),
+  .admin-row--creport > :nth-child(3),
+  .admin-row--creport > :nth-child(4) {
     display: none;
   }
 }
@@ -1119,6 +1142,14 @@
   .log-ip {
     display: none;
   }
+  /* 聊天举报窄屏保持 3 列（用户 / 状态 / 操作），与 1180 断点一致；
+     通用 860 规则会隐藏第 2/5 列，这里把第 5 列（状态）放回来 */
+  .admin-row--creport {
+    grid-template-columns: minmax(0, 1fr) 84px 44px;
+  }
+  .admin-row--creport > :nth-child(5) {
+    display: block;
+  }
 }
 
 /* 窄屏分类栏改成横向滚动条的完整规则在 mobile.css（≤860px），这里不再管页签布局 */
@@ -1131,9 +1162,6 @@
 }
 
 /* ---------------- 举报审核列表 ---------------- */
-.admin-row--report {
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.1fr) minmax(0, 1.2fr) 132px 190px;
-}
 .report-hash {
   font-family: var(--mono, monospace);
   font-size: calc(11px * var(--font-scale));

@@ -1044,6 +1044,7 @@
     display: block;
   }
   .admin-row--report .admin-user {
+    display: flex;
     align-items: flex-start;
   }
   /* 文件名允许折两行，别只剩「分片演示-20…」 */
@@ -1201,16 +1202,11 @@
    文件顺序（mobile.css 最后加载）覆盖。
    ------------------------------------------------------------ */
 @media (max-width: 1180px) {
+  /* 窄屏三列：用户 / 状态 / 操作；理由另起一行铺满，不再把操作硬钉到状态列里 */
   .admin-body .admin-row--creport:not(.admin-row--head) > .admin-reason {
     display: -webkit-box;
     grid-column: 1 / -1;
     margin-top: 6px;
-  }
-  /* 理由整行铺满会把操作按钮挤到后面另起一行，这里把按钮钉回第一行右侧 */
-  .admin-body .admin-row--creport:not(.admin-row--head) > .admin-row__ops {
-    grid-row: 1;
-    grid-column: 2;
-    align-self: start;
   }
 }
 

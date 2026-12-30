@@ -46,7 +46,7 @@ from ..security import (
 )
 from ..schemas import OAuthBindIn
 from ..user_service import ensure_settings, log_action
-from .auth import _finish_login, _set_session
+from .auth import _check_login_allowed, _finish_login, _set_session
 
 log = logging.getLogger("uvicorn.error").getChild("cloudnetp.oauth")
 
@@ -277,7 +277,8 @@ def _login(provider: str, ident: dict, next_path: str, request: Request, db: Ses
         if user is None:
             return _fail("closed")
 
-    if user.banned:
+    # 与密码 / 通行密钥登录共用同一道闸门：封禁（含到期懒解封）与后台端口隔离
+    if _check_login_allowed(db, user, request, f"oauth_{provider}") is not None:
         return _fail("banned")
     if user.two_factor_enabled:
         # OAuth 已经把「证明你是你」做完了，但开了 2FA 的人期望第二步不能少。
@@ -355,8 +356,10 @@ def _create_user(
         email=email,
         email_verified=bool(email and ident["emailVerified"]),
         display_name=(ident.get("name") or username)[:32],
-        role=1 if is_first else 0,
-        is_super=is_first,
+        # 普通用户与后台管理员彻底分离：第三方注册也不授予旧版 role=1 / is_super，
+        # 否则空库首个 OAuth 用户会成为旧版迁移超管候选 / 被旧代码当成管理员
+        role=0,
+        is_super=False,
         quota_bytes=settings_store.get_int(db, "default_quota_bytes")
         or settings.default_quota_bytes,
         token_version=1,

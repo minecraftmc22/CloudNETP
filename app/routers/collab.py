@@ -194,6 +194,17 @@ def _ensure_lock_free(node_id: int, user_id: int) -> None:
         )
 
 
+def _ensure_subtree_lock_free(db: Session, node: Node, user_id: int) -> None:
+    """删整个文件夹时，子树里任何一个被他人锁定的文件都要拦住。"""
+    _ensure_lock_free(node.id, user_id)
+    if node.type != "folder":
+        return
+    ids = ns.subtree_ids(db, node.user_id, node.id, include_deleted=False)
+    for nid in ids:
+        if int(nid) != int(node.id):
+            _ensure_lock_free(nid, user_id)
+
+
 def _node_permission_payload(row: NodePermission, db: Session) -> dict:
     return {
         "id": row.id,
@@ -406,7 +417,7 @@ def delete_node(
     node = _node_in_folder(db, folder, node_id)
     if node.id == folder.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "不能通过协作入口删除根文件夹")
-    _ensure_lock_free(node.id, user.id)
+    _ensure_subtree_lock_free(db, node, user.id)
     owner = db.get(User, folder.user_id)
     if owner is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "文件夹所有者不存在")

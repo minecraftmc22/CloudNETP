@@ -69,7 +69,7 @@ function officeLabel(kind) {
     oslide: "OpenDocument 演示",
     ppt: "PowerPoint 97-2003（仅文字）",
   };
-  return labels[kind] || "Office";
+  return t(labels[kind] || "Office");
 }
 
 const TEXT_PREVIEW_BYTES = 1_000_000;
@@ -282,7 +282,7 @@ export function openViewer(item, { onDownload } = {}) {
       <div class="viewer__fallback">
         <div class="viewer__fallback-art"><svg class="icon"><use href="#i-alert"/></svg></div>
         <div class="viewer__fallback-title">预览失败</div>
-        <div class="viewer__fallback-desc">${escapeHtml(message)}</div>
+        <div class="viewer__fallback-desc">${escapeHtml(t(message))}</div>
         <a class="btn btn--accent" href="${downloadUrl}">
           <svg class="icon icon--s"><use href="#i-download"/></svg>下载到本地
         </a>
@@ -739,7 +739,7 @@ export function openViewer(item, { onDownload } = {}) {
     /* --- 歌词加载：走解析接口（自动=内嵌→在线→无，也可被每首歌的偏好覆盖） --- */
     let artDueEmpty = false;
     const showEmpty = (msg) => {
-      emptyEl.textContent = msg;
+      emptyEl.textContent = t(msg);
       emptyEl.hidden = false;
       if (!root.classList.contains("is-art")) {
         root.classList.add("is-art"); // 没歌词就落在封面视图
@@ -1000,7 +1000,7 @@ export function openViewer(item, { onDownload } = {}) {
     // sticky = 不自动消失，由调用方手动收起（加载中提示用）；busy 会带一个小转圈
     let statusTimer = 0;
     const status = (msg, { sticky = false, busy = false } = {}) => {
-      statusEl.textContent = msg;
+      statusEl.textContent = t(msg);
       statusEl.hidden = false;
       statusEl.classList.toggle("is-busy", busy);
       window.clearTimeout(statusTimer);

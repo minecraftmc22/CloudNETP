@@ -1870,9 +1870,11 @@ html[data-ai="off"] .mascot__act[data-mascot-act="chat"] {
   z-index: 40;
   display: flex;
   flex-direction: column;
-  width: 374px;
+  /* 用户拖动左上角把手调整大小后写在这里；没拖过就是原来的默认尺寸 */
+  width: var(--mchat-w, 374px);
   max-width: calc(100vw - 28px);
-  height: min(560px, calc(100vh - 110px));
+  height: var(--mchat-h, min(560px, calc(100vh - 110px)));
+  max-height: calc(100dvh - 24px);
   border-radius: 20px;
   border: 1px solid var(--stroke);
   background: color-mix(in srgb, var(--dialog-surface) 94%, transparent);
@@ -1886,10 +1888,61 @@ html[data-ai="off"] .mascot__act[data-mascot-act="chat"] {
   transition: opacity var(--dur-base) var(--ease-standard),
     transform var(--dur-base) var(--ease-fluent);
 }
+/* 内嵌在「云奈」页时不走固定定位，尺寸由容器决定 */
+.mchat.is-embedded {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+}
 .mchat.is-open {
   opacity: 1;
   transform: none;
   pointer-events: auto;
+}
+/* 左上角拖动把手：面板锚定右下角，向左上拖 = 变宽变高 */
+.mchat__resize {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 18px;
+  height: 18px;
+  z-index: 6;
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0.55;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.mchat:not(.is-open) .mchat__resize {
+  pointer-events: none;
+}
+.mchat__resize::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 8px;
+  height: 8px;
+  border-left: 2px solid var(--text-3);
+  border-top: 2px solid var(--text-3);
+  border-top-left-radius: 3px;
+}
+.mchat__resize:hover,
+.mchat.is-resizing .mchat__resize {
+  opacity: 1;
+}
+.mchat.is-resizing {
+  transition: none;
+  user-select: none;
+}
+.mchat.is-fullscreen .mchat__resize,
+.mchat.is-embedded .mchat__resize {
+  display: none;
+}
+@media (max-width: 720px) {
+  .mchat__resize {
+    display: none;
+  }
 }
 .mchat__head {
   display: flex;

@@ -685,7 +685,7 @@
   position: fixed;
   top: calc(var(--titlebar-h) + 8px);
   right: 18px;
-  z-index: 95;
+  z-index: 1500; /* 高于全屏云奈对话框（1000），否则全屏里反馈提示看不见 */
   display: flex;
   flex-direction: column;
   gap: 8px;

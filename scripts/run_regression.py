@@ -48,6 +48,8 @@ GROUPS: dict[str, list[str]] = {
         "audit_fix_087_smoke",
         "audit_fix_087_ui",
         "audit_fix_088_ui",
+        "audit_fix_089_smoke",
+        "audit_fix_089_ui",
         "audit_fix_smoke",
     ],
     "features": [
@@ -65,6 +67,7 @@ GROUPS: dict[str, list[str]] = {
         "visual_fixes_ui",
         "audit_fix_087_ui",
         "audit_fix_088_ui",
+        "audit_fix_089_ui",
     ],
     "browser": [
         "cross_browser_ui",
@@ -93,6 +96,7 @@ GROUPS: dict[str, list[str]] = {
         "update_force_smoke",
         "admin_account_split_ui",
         "audit_fix_088_ui",
+        "audit_fix_089_ui",
     ],
 }
 

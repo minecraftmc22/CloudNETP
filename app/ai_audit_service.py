@@ -650,6 +650,7 @@ def batch_run(
     kind: str = "all",
     limit: int = 10,
     admin_id: int | None = None,
+    allowed: set[str] | None = None,
 ) -> dict[str, Any]:
     """一键审核：把还没有 AI 结果的待审项逐条跑一遍。
 
@@ -658,6 +659,8 @@ def batch_run(
     if kind not in KINDS and kind != "all":
         raise AiAuditError("未知审核类型", 400)
     wanted = KINDS if kind == "all" else (kind,)
+    if allowed is not None:
+        wanted = tuple(k for k in wanted if k in allowed)
     per_kind = max(1, min(20, int(limit)))
     items: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
@@ -697,12 +700,21 @@ def _queue_rows(db: Session, kind: str, limit: int) -> list:
     )
 
 
-def queue(db: Session, *, kind: str = "all", limit: int = 30, me: User | None = None) -> dict:
+def queue(
+    db: Session,
+    *,
+    kind: str = "all",
+    limit: int = 30,
+    me: User | None = None,
+    allowed: set[str] | None = None,
+) -> dict:
     """三类 pending 合并队列 + 已有 AI 结果；给 AI 审核页用。"""
     wanted = KINDS if kind == "all" else (kind,)
     if any(item not in KINDS for item in wanted):
         raise AiAuditError("未知审核类型", 400)
-    counts = {}
+    if allowed is not None:
+        wanted = tuple(k for k in wanted if k in allowed)
+    counts = {k: 0 for k in KINDS}
     items: list[dict] = []
     per_kind = max(1, min(50, int(limit)))
     review_map: dict[tuple[str, int], AiAudit] = {}

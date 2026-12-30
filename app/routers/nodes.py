@@ -158,7 +158,17 @@ def restore_version(
     version = db.get(NodeVersion, version_id)
     if not version or version.node_id != node.id or version.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "历史版本不存在")
-    ns.restore_version(db, user, node, version)
+    # 恢复旧版本会改变 node.size：必须先锁用户行查配额，否则先把大文件覆盖成小文件
+    # 再恢复旧版本就能绕过配额；恢复后重算 used_bytes，两个方向都不再漂移
+    locked = quota_service.lock_user_for_quota(db, user.id) or user
+    delta = int(version.size or 0) - int(node.size or 0)
+    if delta > 0 and int(locked.used_bytes or 0) + delta > quota_service.limit_bytes(locked):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"网盘空间不足：还需要 {_fmt_bytes(delta)}，请先清理或扩容",
+        )
+    ns.restore_version(db, locked, node, version)
+    ns.recalc_usage(db, locked)
     log_action(
         db,
         "node_version_restore",
@@ -596,8 +606,8 @@ def set_lyrics_pref(
         pref.song_title = ""
         pref.song_artist = ""
         pref.provider = ""
-    db.commit()
     log_action(db, "lyrics_pref", user.id, {"nodeId": node.id, "mode": payload.mode}, request)
+    db.commit()
     db.refresh(pref)
     return _pref_payload(pref)
 

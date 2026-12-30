@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import appeal_attach_service as attach_svc
-from .. import admin_auth, ban_service
+from .. import admin_auth, admin_permissions, ban_service
 from .. import ai_audit_service
 from .. import notice_service
 from .. import session_service
@@ -286,7 +286,15 @@ def _can_view_attachment(request: Request, db: Session, row: AppealAttachment, t
 
     cookie 直通也要走和 ``get_current_user`` 一样的会话校验：被设备下线（sid 撤销）
     或已封禁的旧 cookie 不能在 /api/me 401、却还能在这里按 id 枚举附件。
+    管理员身份认独立的后台管理员会话（admin cookie）并校验 audit.appeals 权限；
+    不再把普通用户会话上的旧版 role/is_super 标记当管理员凭证。
     """
+    try:
+        admin = admin_auth.resolve_admin(db, request)
+    except HTTPException:
+        admin = None
+    if admin is not None and admin_permissions.has_permission(admin, "audit.appeals"):
+        return True
     token = request.cookies.get(settings.COOKIE_NAME)
     payload = decode_token(token) if token else None
     if payload:
@@ -297,7 +305,7 @@ def _can_view_attachment(request: Request, db: Session, row: AppealAttachment, t
             if alive and sid:
                 sess = session_service.find_by_sid(db, str(sid))
                 alive = bool(sess and sess.user_id == user.id and sess.revoked_at is None)
-            if alive and (user.role == 1 or user.is_super or user.id == row.user_id):
+            if alive and user.id == row.user_id:
                 return True
     viewer = _from_ticket(db, ticket or request.cookies.get(BAN_COOKIE, ""))
     if viewer is None:
@@ -411,6 +419,8 @@ def review_appeal(
     target = db.get(User, row.user_id)
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "账号不存在")
+    if (target.role == 1 or target.is_super) and not me.is_super:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "只有超级管理员能处理管理员的申诉")
     ban_service.review_appeal(
         db,
         row,

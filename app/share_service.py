@@ -205,13 +205,25 @@ def share_payload(
     multi = len(ids) > 1
     if nodes is None:
         nodes = {}
-    if node is not None:
+    if node is not None and node.user_id == share.user_id and not node.quick_owned:
         nodes[ids[0]] = node
     if multi:
         for rid in ids:
             if rid not in nodes:
-                nodes[rid] = db.get(Node, rid)
-    alive_nodes = [n for n in (nodes.get(i) for i in ids) if n is not None and not n.deleted_at]
+                found = db.get(Node, rid)
+                if found is not None and (found.user_id != share.user_id or found.quick_owned):
+                    found = None
+                nodes[rid] = found
+    alive_nodes = [
+        n
+        for n in (
+            nodes.get(i) for i in ids
+        )
+        if n is not None
+        and not n.deleted_at
+        and n.user_id == share.user_id
+        and not n.quick_owned
+    ]
 
     if multi:
         total = sum(int(n.size or 0) for n in alive_nodes if n.type == "file")
@@ -237,6 +249,8 @@ def share_payload(
         }
 
     target = nodes.get(ids[0])
+    if target is not None and (target.user_id != share.user_id or target.quick_owned):
+        target = None
     alive = bool(target and not target.deleted_at)
     return {
         "id": share.id,
@@ -810,9 +824,16 @@ def public_payload(
         )
         return base
 
-    # 合集分享：一次取全部根节点，按创建时选择的顺序排列
+    # 合集分享：一次取全部根节点，按创建时选择的顺序排列。
+    # 必须限定属于分享者：SQLite 主键未启用 AUTOINCREMENT，旧 root_ids 可能
+    # 在节点被删后复用成别人的新节点，不校验会把他人文件名/大小泄露到公开页。
     nodes = db.scalars(
-        select(Node).where(Node.id.in_(ids), Node.deleted_at.is_(None))
+        select(Node).where(
+            Node.id.in_(ids),
+            Node.user_id == share.user_id,
+            Node.quick_owned.is_(False),
+            Node.deleted_at.is_(None),
+        )
     ).all()
     order = {rid: idx for idx, rid in enumerate(ids)}
     nodes.sort(key=lambda n: order.get(n.id, len(order)))
@@ -837,7 +858,12 @@ def public_payload(
     if folder_ids:
         for pid, cnt in db.execute(
             select(Node.parent_id, func.count())
-            .where(Node.parent_id.in_(folder_ids), Node.deleted_at.is_(None))
+            .where(
+                Node.parent_id.in_(folder_ids),
+                Node.user_id == share.user_id,
+                Node.quick_owned.is_(False),
+                Node.deleted_at.is_(None),
+            )
             .group_by(Node.parent_id)
         ).all():
             counts[int(pid)] = int(cnt)

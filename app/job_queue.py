@@ -156,12 +156,32 @@ def claim(db: Session, owner: str, lease_seconds: int = LEASE_SECONDS) -> Backgr
     return None
 
 
-def complete(db: Session, job_id: int, result: dict | None = None) -> None:
+def renew_lease(db: Session, job_id: int, owner: str, lease_seconds: int = LEASE_SECONDS) -> bool:
+    """续租：只有仍持有该任务租约的 worker 才能续，返回是否成功。"""
     now = utcnow()
-    db.execute(
+    lease_until = now + timedelta(seconds=max(5, int(lease_seconds)))
+    result = db.execute(
         update(BackgroundJob)
-        .where(BackgroundJob.id == job_id)
-        .values(
+        .where(
+            BackgroundJob.id == job_id,
+            BackgroundJob.status == "running",
+            BackgroundJob.lease_owner == owner,
+        )
+        .values(lease_until=lease_until, updated_at=now)
+    )
+    return result.rowcount == 1
+
+
+def complete(db: Session, job_id: int, result: dict | None = None, owner: str | None = None) -> int:
+    now = utcnow()
+    stmt = update(BackgroundJob).where(BackgroundJob.id == job_id)
+    if owner is not None:
+        # 租约已被回收/转手时，旧 worker 不能把新 worker 的状态覆盖成 done
+        stmt = stmt.where(
+            BackgroundJob.status == "running", BackgroundJob.lease_owner == owner
+        )
+    res = db.execute(
+        stmt.values(
             status="done",
             result=_encode(result or {}),
             lease_owner="",
@@ -171,12 +191,15 @@ def complete(db: Session, job_id: int, result: dict | None = None) -> None:
             last_error="",
         )
     )
+    return int(res.rowcount or 0)
 
 
-def fail(db: Session, job_id: int, error: str) -> None:
+def fail(db: Session, job_id: int, error: str, owner: str | None = None) -> None:
     """记失败：未达上限放回队列（带退避），否则标记 failed。"""
     job = db.get(BackgroundJob, job_id)
     if job is None:
+        return
+    if owner is not None and str(job.lease_owner or "") != owner:
         return
     now = utcnow()
     message = str(error or "任务执行失败")[:500]
@@ -349,29 +372,61 @@ def account_delete_workload(db: Session, user_id: int) -> int:
     return nodes + shares + messages
 
 
+def _start_lease_heartbeat(job_id: int, owner: str) -> threading.Event:
+    """任务执行期间定期续租，避免跑超过 LEASE_SECONDS 被别的 worker 回收重跑。"""
+    stop = threading.Event()
+    if job_id is None or not owner:
+        return stop
+    interval = max(5.0, min(60.0, float(LEASE_SECONDS) / 3.0))
+
+    def beat() -> None:
+        while not stop.wait(interval):
+            try:
+                from . import db_failover
+
+                with db_failover.current_sessionmaker()() as hb:
+                    if renew_lease(hb, job_id, owner):
+                        hb.commit()
+                    else:
+                        hb.rollback()
+            except Exception:  # noqa: BLE001 - 续租失败不能带崩任务本身
+                pass
+
+    threading.Thread(target=beat, name=f"job-lease-{job_id}", daemon=True).start()
+    return stop
+
+
 def execute(db: Session, job: BackgroundJob) -> None:
     """执行单个已认领任务，直接提交状态更新。"""
     kind = job.kind
     handler = HANDLERS.get(kind)
+    owner = str(job.lease_owner or "")
+    stop_beat = _start_lease_heartbeat(job.id, owner)
     try:
         if handler is None:
             raise RuntimeError(f"未知任务类型：{kind}")
         payload = _json_loads(job.payload)
         result = handler(db, payload) or {}
         # 业务改动与任务完成状态同事务提交：不会出现「删号已提交但任务仍 running
-        # 被回收后重跑」或反过来「任务 done 但业务回滚」的中间态
-        complete(db, job.id, result)
-        db.commit()
+        # 被回收后重跑」或反过来「任务 done 但业务回滚」的中间态。
+        # 完成状态按租约 owner 条件更新：租约若已被回收给别的 worker，本次不覆盖。
+        done = complete(db, job.id, result, owner=owner or None)
+        if done:
+            db.commit()
+        else:
+            db.rollback()
         return
     except Exception as exc:  # noqa: BLE001 - 单个任务失败不能带崩 worker
         db.rollback()
         log.exception("后台任务失败 #%s %s", job.id, kind)
         try:
-            fail(db, job.id, str(exc))
+            fail(db, job.id, str(exc), owner=owner or None)
             db.commit()
         except Exception:  # pragma: no cover
             db.rollback()
             log.exception("记录后台任务失败状态出错 #%s", job.id)
+    finally:
+        stop_beat.set()
 
 
 def process_one(db: Session, owner: str | None = None) -> bool:

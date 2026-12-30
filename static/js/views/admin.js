@@ -1105,7 +1105,9 @@ export function renderAdmin(root, { tab } = {}) {
       });
     });
 
+    let usersLoadSeq = 0;
     async function loadUsers() {
+      const seq = ++usersLoadSeq;
       tableEl.innerHTML = loading();
       const params = new URLSearchParams({
         page: String(state.users.page),
@@ -1118,10 +1120,12 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/users?${params}`);
       } catch (err) {
+        if (seq !== usersLoadSeq) return;
         tableEl.innerHTML = errorBlock(err.message);
         pagerEl.innerHTML = "";
         return;
       }
+      if (seq !== usersLoadSeq) return;
       state.users.total = data.total;
       countEl.textContent = t("{n} 个账号", { n: data.total });
       setSub(
@@ -1546,7 +1550,9 @@ export function renderAdmin(root, { tab } = {}) {
       });
     });
 
+    let reportsLoadSeq = 0;
     async function loadReports() {
+      const seq = ++reportsLoadSeq;
       tableEl.innerHTML = loading();
       const params = new URLSearchParams({
         page: String(state.reports.page),
@@ -1557,14 +1563,14 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/reports?${params}`);
       } catch (err) {
-        if (state.auditSection === "reports" && panel.isConnected) {
+        if (seq === reportsLoadSeq && state.auditSection === "reports" && panel.isConnected) {
           tableEl.innerHTML = errorBlock(err.message);
           pagerEl.innerHTML = "";
         }
         return;
       }
       // 用户可能在请求返回前切走了子页签，别把新页面的节点覆盖掉
-      if (state.auditSection !== "reports" || !panel.isConnected) return;
+      if (seq !== reportsLoadSeq || state.auditSection !== "reports" || !panel.isConnected) return;
       state.reports.total = data.total;
       countEl.textContent = t("{n} 条举报", { n: data.total });
       setSub(
@@ -1725,7 +1731,9 @@ export function renderAdmin(root, { tab } = {}) {
         </div>`;
     }
 
+    let chatReportsLoadSeq = 0;
     async function load() {
+      const seq = ++chatReportsLoadSeq;
       tableEl.innerHTML = loading();
       const params = new URLSearchParams({
         page: String(state.chatReports.page),
@@ -1736,11 +1744,12 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/chat-reports?${params}`);
       } catch (err) {
+        if (seq !== chatReportsLoadSeq) return;
         tableEl.innerHTML = errorBlock(err.message);
         pagerEl.innerHTML = "";
         return;
       }
-      if (state.auditSection !== "chat" || !panel.isConnected) return;
+      if (seq !== chatReportsLoadSeq || state.auditSection !== "chat" || !panel.isConnected) return;
       state.chatReports.total = data.total;
       countEl.textContent = t("{n} 条举报", { n: data.total });
       setSub(
@@ -1762,7 +1771,7 @@ export function renderAdmin(root, { tab } = {}) {
 
       tableEl.innerHTML = H`
         <div class="admin-table">
-          <div class="admin-row admin-row--head">
+          <div class="admin-row admin-row--head admin-row--creport">
             <span>被举报消息</span><span>举报人</span><span>理由</span><span>时间</span>
             <span>状态</span><span></span>
           </div>
@@ -2062,7 +2071,9 @@ export function renderAdmin(root, { tab } = {}) {
       });
     });
 
+    let feedbackLoadSeq = 0;
     async function loadFeedback() {
+      const seq = ++feedbackLoadSeq;
       listEl.innerHTML = loading();
       const params = new URLSearchParams({
         status: state.feedback.filter,
@@ -2073,13 +2084,13 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/feedback?${params}`);
       } catch (err) {
-        if (state.tab === "feedback") {
+        if (seq === feedbackLoadSeq && state.tab === "feedback") {
           listEl.innerHTML = errorBlock(err.message);
           pagerEl.innerHTML = "";
         }
         return;
       }
-      if (state.tab !== "feedback") return;
+      if (seq !== feedbackLoadSeq || state.tab !== "feedback") return;
       countEl.textContent = t("{n} 条反馈", { n: data.total });
       setSub(
         `${t("{n} 条反馈", { n: data.total })} · ${t(
@@ -2316,7 +2327,7 @@ export function renderAdmin(root, { tab } = {}) {
     }
 
     async function reviewQuota(item, approve) {
-      const who = item.displayName || item.username || t("用户");
+      const who = escapeHtml(item.displayName || item.username || t("用户"));
       let payload;
       if (approve) {
         const requestedGb = Math.round((item.requestedBytes / GB) * 100) / 100;
@@ -2950,7 +2961,7 @@ export function renderAdmin(root, { tab } = {}) {
       }
 
       async function reviewSub(item, approve) {
-        const who = item.displayName || item.username || t("用户");
+        const who = escapeHtml(item.displayName || item.username || t("用户"));
         const result = await Dialog.form({
           title: approve ? t("通过任务提交 · {name}", { name: who }) : t("驳回任务提交 · {name}", { name: who }),
           message: approve
@@ -3051,7 +3062,9 @@ export function renderAdmin(root, { tab } = {}) {
       });
     });
 
+    let appealsLoadSeq = 0;
     async function loadAppeals() {
+      const seq = ++appealsLoadSeq;
       listEl.innerHTML = loading();
       const params = new URLSearchParams({
         status: state.appeals.filter,
@@ -3062,13 +3075,13 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/appeals?${params}`);
       } catch (err) {
-        if (state.auditSection === "appeals" && panel.isConnected) {
+        if (seq === appealsLoadSeq && state.auditSection === "appeals" && panel.isConnected) {
           listEl.innerHTML = errorBlock(err.message);
           pagerEl.innerHTML = "";
         }
         return;
       }
-      if (state.auditSection !== "appeals" || !panel.isConnected) return;
+      if (seq !== appealsLoadSeq || state.auditSection !== "appeals" || !panel.isConnected) return;
       countEl.textContent = t("{n} 条申诉", { n: data.total });
       setSub(
         `${t("{n} 条申诉", { n: data.total })} · ${t(
@@ -3325,7 +3338,9 @@ export function renderAdmin(root, { tab } = {}) {
       loadLogs();
     });
 
+    let logsLoadSeq = 0;
     async function loadLogs() {
+      const seq = ++logsLoadSeq;
       listEl.innerHTML = loading();
       const params = new URLSearchParams({
         page: String(state.logs.page),
@@ -3339,10 +3354,12 @@ export function renderAdmin(root, { tab } = {}) {
       try {
         data = await api.get(`/api/admin/logs?${params}`);
       } catch (err) {
+        if (seq !== logsLoadSeq) return;
         listEl.innerHTML = errorBlock(err.message);
         pagerEl.innerHTML = "";
         return;
       }
+      if (seq !== logsLoadSeq) return;
       countEl.textContent = t("{n} 条记录", { n: data.total });
       setSub(t("{n} 条审计记录", { n: data.total }));
 
@@ -6480,9 +6497,9 @@ export function renderAdmin(root, { tab } = {}) {
         const ok = await Dialog.confirm({
           title: t("采纳 AI 建议"),
           message: `${t(meta.label)}（${Number(item.ai?.confidence || 0)}%）\n\n${t("管理员依据：{text}", {
-            text: item.ai?.reason || "",
+            text: escapeHtml(item.ai?.reason || ""),
           })}\n\n${t("给用户的回复：{text}", {
-            text: item.ai?.userReply || "",
+            text: escapeHtml(item.ai?.userReply || ""),
           })}${banText ? `\n${banText}` : ""}\n\n${t("确认按这个结论处理？")}`,
           confirmText: approve ? t("确认通过") : t("确认驳回"),
           danger: approve && item.kind !== "appeal",

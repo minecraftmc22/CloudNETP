@@ -17,7 +17,9 @@ Redis 后端用 SET NX PX 与 Lua 脚本保证多线程/多进程下「一次性
 
 from __future__ import annotations
 
+import functools
 import json
+import logging
 import threading
 import time
 import uuid
@@ -99,7 +101,7 @@ return 0
 
 
 def backend() -> str:
-    """当前生效的后端：redis、db 或 memory。每次读取配置，后台刷新也能感知。"""
+    """当前配置的后端：redis、db 或 memory。每次读取配置，后台刷新也能感知。"""
     mode = (settings.SHARED_STATE_BACKEND or "auto").lower()
     if mode in ("memory", "local"):
         return "memory"
@@ -116,12 +118,60 @@ def backend() -> str:
         return "memory"
 
 
+# Redis 健康熔断：操作抛异常后 5 秒内不再尝试 Redis，自动走 db / memory 兜底，
+# 避免一次连接抖动让所有验证码、限流、租约、锁请求直接 500。
+_redis_down_until = 0.0
+
+
+def _mark_redis_down() -> None:
+    global _redis_down_until
+    _redis_down_until = time.time() + 5.0
+
+
+def _redis_usable() -> bool:
+    return time.time() >= _redis_down_until
+
+
+def _effective_backend() -> str:
+    b = backend()
+    if b == "redis" and not _redis_usable():
+        try:
+            return "db" if settings.primary_role == "mysql" else "memory"
+        except Exception:
+            return "memory"
+    return b
+
+
 def _db_enabled() -> bool:
-    return backend() == "db"
+    return _effective_backend() == "db"
 
 
 def _redis_enabled() -> bool:
-    return backend() == "redis"
+    return _effective_backend() == "redis"
+
+
+def _redis_fallback(fn):
+    """Redis 操作失败时标记熔断，并用同一套 db / memory 逻辑重试一次。"""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not _redis_enabled():
+            return fn(*args, **kwargs)
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - Redis 连接/超时等全部降级处理
+            _mark_redis_down()
+            try:
+                logging.getLogger("uvicorn.error").getChild("cloudnetp.shared_state").warning(
+                    "shared_state: Redis 操作失败，临时降级到 %s：%s",
+                    _effective_backend(),
+                    exc,
+                )
+            except Exception:
+                pass
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def _dump(value: Any) -> str:
@@ -194,7 +244,7 @@ def _get_redis():
 
 def reset_redis_client() -> None:
     """关闭并清空缓存的 Redis 客户端（配置热刷新或测试切换时调用）。"""
-    global _redis_client, _redis_cfg_sig
+    global _redis_client, _redis_cfg_sig, _redis_down_until
     with _redis_lock:
         if _redis_client is not None:
             try:
@@ -203,16 +253,20 @@ def reset_redis_client() -> None:
                 pass
         _redis_client = None
         _redis_cfg_sig = None
+        _redis_down_until = 0.0
 
 
 def ping() -> bool:
     """探测当前 Redis 连通性；非 Redis 后端返回 True。"""
-    if not _redis_enabled():
+    if backend() != "redis":
         return True
     try:
-        return bool(_get_redis().ping())
+        ok = bool(_get_redis().ping())
     except Exception:
-        return False
+        ok = False
+    if not ok:
+        _mark_redis_down()
+    return ok
 
 
 def _scan_keys(client, prefix: str) -> list[str]:
@@ -743,9 +797,10 @@ def get_int(name: str, default: int = 0) -> int:
 
     def op(db):
         row = _live_row(db, name, now)
-        return int(row.num) if row is not None else default
+        return int(row.num) if row is not None else None
 
-    return int(_db_retry(op) or default)
+    found = _db_retry(op)
+    return default if found is None else int(found)
 
 
 def set_int(name: str, value: int, ttl: float | None = None) -> None:
@@ -901,6 +956,28 @@ def lease_owner(name: str) -> str | None:
         return str(row.value) if row is not None else None
 
     return _db_retry(op)
+
+
+# 所有读写 Redis 的公开操作统一套上熔断降级：Redis 报错时自动退回 db / memory。
+# ping 自带异常处理，不套；reset_redis_client / _get_redis 也不套。
+for _redis_fn_name in (
+    "get_json",
+    "set_json",
+    "delete",
+    "pop_json",
+    "add_json",
+    "count_prefix",
+    "limit_prefix",
+    "clear_prefix",
+    "incr",
+    "get_int",
+    "set_int",
+    "take_int",
+    "acquire_lease",
+    "release_lease",
+    "lease_owner",
+):
+    globals()[_redis_fn_name] = _redis_fallback(globals()[_redis_fn_name])
 
 
 @contextmanager

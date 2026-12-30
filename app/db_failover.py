@@ -15,6 +15,9 @@
 - 镜像是近实时的：主库突然挂掉时，副本最多落后 DB_MIRROR_INTERVAL 秒。
 - audit_logs 只镜像最近 MIRROR_AUDIT_LIMIT 条，避免副本库无限膨胀；
   回迁时整表按主键 upsert（只增改、不删除），主库里的旧审计日志不会丢。
+- 镜像时会把主库已删除的行从次库清掉（除审计日志/设置/运行态）：否则主库删掉的
+  账号、文件、分享会残留在次库里，降级回迁时被旧副本复活。回迁本身不删主库独有行
+  （主库可能还有没来得及镜像的新数据，宁可按主键 upsert 也不丢数据）。
 
 同步核心 mirror_data / promote_data 是跨方言纯函数（拉主键集合 → 分 INSERT/UPDATE
 批量执行），所以两个方向对 MySQL / SQLite 都成立，也方便用两个 SQLite 库做测试。
@@ -430,18 +433,73 @@ def _upsert_rows(dst: Engine, table: str, rows: list[dict[str, Any]], insert_onl
         return changed
 
 
-def _sync_all(src: Engine, dst: Engine, insert_only: bool = False) -> int:
-    """src → dst 全表同步，返回同步总行数。表顺序 = 外键依赖顺序。"""
+# 不做「目标缺行」清理的表：
+# - audit_logs：镜像只取最近 MIRROR_AUDIT_LIMIT 条，老日志不能因此被删；
+# - system_settings：次库用它存镜像标记 / 降级标记（MARK_KEY / DIRTY_KEY）；
+# - runtime_state：短时运行态，过期键没必要逐条同步删除。
+_PRUNE_SKIP = frozenset({"audit_logs", "system_settings", "runtime_state"})
+
+
+def _prune_rows(dst: Engine, table: str, keep: set[tuple]) -> int:
+    """把目标表里源库已经不存在的行删掉（delete-on-mirror / promote）。
+
+    不清理的话，主库删除的账号 / 分享 / 文件会在降级回迁时被次库里的旧副本
+    重新插回主库（镜像只是 upsert）。
+    """
+    from .db import Base
+
+    md = Base.metadata.tables[table]
+    pk_cols = [c.name for c in md.primary_key]
+    removed = 0
+    with dst.begin() as conn:
+        rows = conn.execute(select(*[md.c[name] for name in pk_cols])).all()
+        doomed = [tuple(r) for r in rows if tuple(r) not in keep]
+        for key in doomed:
+            try:
+                with conn.begin_nested():
+                    conn.execute(md.delete().where(_pk_where(md, pk_cols, key)))
+                removed += 1
+            except IntegrityError:
+                # 仍被其它表外键引用（理论上按反序删不会发生）：保留该行，别让整次同步失败
+                continue
+    return removed
+
+
+def _sync_all(src: Engine, dst: Engine, insert_only: bool = False, prune: bool = False) -> int:
+    """src → dst 全表同步，返回同步总行数。表顺序 = 外键依赖顺序。
+
+    prune=True 时把目标库里源库已不存在的行删掉（镜像用：次库是主库的副本，
+    主库删掉的数据不能残留在次库里，否则降级回迁时会复活）。
+    回迁（次库→主库）不启用 prune：主库可能有比次库更新、还没来得及镜像的行，
+    回迁宁可按主键 upsert 也不删除主库独有数据。
+    """
     total = 0
+    src_keys: dict[str, set[tuple]] = {}
     for table in _SYNC_TABLES:
         limit = MIRROR_AUDIT_LIMIT if table == "audit_logs" else None
-        total += _upsert_rows(dst, table, _fetch_rows(src, table, limit), insert_only)
+        rows = _fetch_rows(src, table, limit)
+        if prune and not insert_only and table not in _PRUNE_SKIP:
+            from .db import Base
+
+            md = Base.metadata.tables[table]
+            pk_cols = [c.name for c in md.primary_key]
+            src_keys[table] = {tuple(row[name] for name in pk_cols) for row in rows}
+        total += _upsert_rows(dst, table, rows, insert_only)
+    if prune and not insert_only:
+        # 反序删（子表在前），把源库已删除的行从目标库清掉
+        for table in reversed(_SYNC_TABLES):
+            if table in _PRUNE_SKIP or table not in src_keys:
+                continue
+            try:
+                total += _prune_rows(dst, table, src_keys[table])
+            except Exception as exc:  # noqa: BLE001 - 单表清理失败不让整次同步失败
+                log.warning("清理目标库表 %s 失败：%s", table, exc)
     return total
 
 
 def mirror_data(src: Engine, dst: Engine) -> int:
     """主库 → SQLite 镜像（跨方言纯函数，便于测试）。"""
-    return _sync_all(src, dst)
+    return _sync_all(src, dst, prune=True)
 
 
 def promote_data(src: Engine, dst: Engine, insert_only: bool = False) -> int:
@@ -981,9 +1039,15 @@ def _watchdog_loop() -> None:  # pragma: no cover - 线程主循环
             continue
         try:
             leader.ttl = max(30.0, float(settings.DB_PROBE_INTERVAL) * 3.0)
-            if not leader.try_acquire():
+            if leader.try_acquire():
+                _tick()
                 continue
-            _tick()
+            # 主库健康时租约写在主库 runtime_state 上；主库一旦挂了，try_acquire
+            # 会吞掉连接异常返回 False。不能因此跳过探测，否则自动降级永远不会发生。
+            if _mode == MODE_PRIMARY and settings.secondary_enabled:
+                reachable, _ms = probe_now()
+                if not reachable:
+                    _switch(MODE_FALLBACK, "主库探测失败")
         except Exception:
             log.exception("数据库看门狗异常")
 
