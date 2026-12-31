@@ -65,12 +65,27 @@ def parse_device(ua: str) -> str:
 
 def start_session(db: Session, user: User, request: Request) -> LoginSession:
     ua = (request.headers.get("user-agent") or "")[:UA_MAX]
+    ip = client_ip(request)
+    now = utcnow()
+    # 同一浏览器（同 UA + 同 IP）重复登录时，把该设备之前仍活跃的会话标记下线：
+    # 浏览器会拿到新 Cookie，旧会话本来就用不到了；不清理的话设备管理里会多出
+    # 一台一模一样的「幽灵设备」，每次重新登录都会累加一条。
+    db.execute(
+        update(LoginSession)
+        .where(
+            LoginSession.user_id == user.id,
+            LoginSession.revoked_at.is_(None),
+            LoginSession.ua == ua,
+            LoginSession.ip == ip,
+        )
+        .values(revoked_at=now)
+    )
     row = LoginSession(
         user_id=user.id,
         sid=secrets.token_urlsafe(12),
         device=parse_device(ua),
         ua=ua,
-        ip=client_ip(request),
+        ip=ip,
     )
     db.add(row)
     db.flush()

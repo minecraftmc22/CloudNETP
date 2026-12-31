@@ -127,6 +127,16 @@ def main() -> None:
     check("Chrome" in (items[0]["device"] if items else ""), "UA 解析出 Chrome")
     check(bool(items[0]["ip"] if items else False), "记录了登录 IP")
 
+    # 同一浏览器（同 UA + 同 IP）再登录一次：旧会话被替换，设备列表仍只有一台
+    t1_old = t1
+    t1 = login_token("sess_user", "SmokeTest123", UA_DESKTOP)
+    code, data, _ = call("/api/me/sessions", t1)
+    items = data.get("items") or []
+    check(len(items) == 1, f"同一浏览器重复登录仍只有一条设备记录（{len(items)}）")
+    check(bool(items and items[0]["current"]), "重复登录后的新会话是当前设备")
+    code, _, _ = call("/api/me", t1_old)
+    check(code == 401, f"重复登录后旧会话立刻失效（{code}）")
+
     t2 = login_token("sess_user", "SmokeTest123", UA_PHONE)
     code, data, _ = call("/api/me/sessions", t2)
     items = data.get("items") or []

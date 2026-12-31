@@ -1404,6 +1404,10 @@ function saySomething() {
  */
 const MASCOT_GUARD_SELECTOR =
   ".btn, input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea, [role='button']";
+// 打开模态弹层（文件选择器 / 对话框 / 预览器等）时它盖在页面上层，此时遮挡保护
+// 既没必要也容易把底层页面控件误判成「被看板娘挡住」，先暂停，关闭后恢复判定。
+const MASCOT_GUARD_MODAL_SELECTOR =
+  ".picker-backdrop, .dialog-host.is-open, .viewer.is-open, .share-modal__backdrop, .share-preview-modal__backdrop, .ban-backdrop, .tutorial__backdrop";
 let mascotGuardRaf = 0;
 let mascotGuardHooked = false;
 let mascotGuardObserver = null;
@@ -1426,6 +1430,10 @@ function syncMascotGuard() {
     mascot.classList.contains("is-locked") || // 锁定 = 用户主动要她穿透悬浮，别再收
     window.innerWidth <= 720 // 手机上 CSS 直接 display:none
   ) {
+    mascot.classList.remove("is-guarded");
+    return;
+  }
+  if (document.querySelector(MASCOT_GUARD_MODAL_SELECTOR)) {
     mascot.classList.remove("is-guarded");
     return;
   }

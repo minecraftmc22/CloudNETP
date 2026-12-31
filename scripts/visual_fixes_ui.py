@@ -499,6 +499,21 @@ def main() -> int:
                 top_q["found"] and not top_q["covered"],
                 json.dumps(top_q, ensure_ascii=False),
             )
+            # 打开「选择要发送的文件」弹层：模态遮罩期间暂停遮挡保护，看板娘不被隐藏
+            page_e.evaluate(
+                """async () => {
+                    const { pickNodes } = await import("/static/js/ui/file-browser.js");
+                    pickNodes({ title: "选择要发送的文件", mode: "any" });
+                }"""
+            )
+            page_e.wait_for_selector(".picker-backdrop", timeout=10000)
+            page_e.wait_for_timeout(350)
+            picker_guard = page_e.evaluate(
+                "() => document.getElementById('mascot').classList.contains('is-guarded')"
+            )
+            check("文件选择弹层打开时看板娘不被遮挡保护隐藏", picker_guard is False, f"guarded={picker_guard}")
+            page_e.locator(".picker [data-act='cancel']").click()
+            page_e.wait_for_timeout(350)
             page_e.screenshot(path=str(OUT / "visual_quota_guard_1280_dark.png"))
 
             page_e.goto(base + "/#/files", wait_until="domcontentloaded")
