@@ -1939,7 +1939,7 @@ html[data-ai="off"] .mascot__act[data-mascot-act="chat"] {
 .mchat.is-embedded .mchat__resize {
   display: none;
 }
-@media (max-width: 720px) {
+@media (max-width: 768px) {
   .mchat__resize {
     display: none;
   }

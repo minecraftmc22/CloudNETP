@@ -210,7 +210,8 @@ def main() -> int:
                   const r = p.getBoundingClientRect();
                   const hr = h.getBoundingClientRect();
                   const cs = getComputedStyle(h);
-                  return {w: r.width, h: r.height, x: hr.left + hr.width / 2, y: hr.top + hr.height / 2,
+                  return {w: r.width, h: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+                          x: hr.left + hr.width / 2, y: hr.top + hr.height / 2,
                           cursor: cs.cursor, display: cs.display};
                 }"""
             )
@@ -224,13 +225,25 @@ def main() -> int:
                 """() => {
                   const p = document.getElementById("mascot-chat");
                   const r = p.getBoundingClientRect();
-                  return {w: r.width, h: r.height, stored: JSON.parse(localStorage.getItem("mchat.size") || "null")};
+                  return {w: r.width, h: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+                          stored: JSON.parse(localStorage.getItem("mchat.size") || "null")};
                 }"""
             )
             check(
                 "A2 拖动后宽高变大且落盘",
                 box1["w"] >= box0["w"] + 80 and box1["h"] >= box0["h"] + 60 and box1["stored"] is not None,
                 {"before": (round(box0["w"]), round(box0["h"])), "after": (round(box1["w"]), round(box1["h"])), "stored": box1["stored"]},
+            )
+            check(
+                "A2b 左/上拖动时右/下边缘固定，面板向左上扩展",
+                box1["left"] <= box0["left"] - 80
+                and box1["top"] <= box0["top"] - 60
+                and abs(box1["right"] - box0["right"]) <= 1.5
+                and abs(box1["bottom"] - box0["bottom"]) <= 1.5,
+                {
+                    "before": {k: round(box0[k], 1) for k in ("left", "right", "top", "bottom")},
+                    "after": {k: round(box1[k], 1) for k in ("left", "right", "top", "bottom")},
+                },
             )
             # 最小尺寸限制：向右下拖回很多
             hb = page.evaluate(

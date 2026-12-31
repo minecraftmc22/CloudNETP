@@ -524,10 +524,14 @@ function followMascot() {
   let top = rect.bottom - height;
   top = Math.max(topLimit, Math.min(top, window.innerHeight - height - margin));
 
-  panel.style.left = `${Math.round(left)}px`;
-  panel.style.top = `${Math.round(top)}px`;
-  panel.style.right = "auto";
-  panel.style.bottom = "auto";
+  // 用 right/bottom 锚定：调整大小时宽高变化只推动 left/top 边缘，
+  // 右/下边缘保持不动，往左/上拖把手才会跟着鼠标方向扩展。
+  const right = window.innerWidth - (left + width);
+  const bottom = window.innerHeight - (top + height);
+  panel.style.left = "auto";
+  panel.style.top = "auto";
+  panel.style.right = `${Math.round(right)}px`;
+  panel.style.bottom = `${Math.round(bottom)}px`;
 }
 
 function autoGrow() {

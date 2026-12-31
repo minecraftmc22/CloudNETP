@@ -415,10 +415,21 @@ def main() -> int:
             zone = page_d.evaluate(
                 """() => {
                     const z = document.querySelector('[data-cond-zone]');
-                    return { present: !!z, h: z?.clientHeight, hintShown: !document.querySelector('[data-cond-none]')?.hidden };
+                    const bodyText = document.querySelector('.admin-body')?.textContent || "";
+                    return {
+                        present: !!z,
+                        h: z?.clientHeight,
+                        hint: !!document.querySelector('[data-cond-none]'),
+                        leakedComment: bodyText.includes("条件分组统一放在") || bodyText.includes("视觉修复 M4"),
+                        leakedHint: bodyText.includes("这类任务没有额外完成条件"),
+                    };
                 }"""
             )
-            check("任务编辑器有条件占位容器，签到类型显示说明", zone["present"] and zone["hintShown"], json.dumps(zone))
+            check(
+                "任务编辑器保留条件占位且不显示注释/说明文字",
+                zone["present"] and not zone["hint"] and not zone["leakedComment"] and not zone["leakedHint"],
+                json.dumps(zone, ensure_ascii=False),
+            )
 
             def body_height() -> int:
                 return page_d.evaluate("() => document.querySelector('.admin-body').clientHeight")
@@ -427,8 +438,8 @@ def main() -> int:
             page_d.locator('[data-task-field="taskType"]').select_option("upload")
             page_d.wait_for_selector('[data-cond-group="upload"]:not([hidden])', timeout=5000)
             h_upload = body_height()
-            hint_hidden = page_d.evaluate("() => document.querySelector('[data-cond-none]').hidden")
-            check("切到上传类型后说明收起", hint_hidden is True)
+            hint_gone = page_d.evaluate("() => !document.querySelector('[data-cond-none]')")
+            check("切到上传类型后无旧说明元素残留", hint_gone is True)
             page_d.locator('[data-task-field="taskType"]').select_option("simple")
             page_d.wait_for_timeout(120)
             h_back = body_height()

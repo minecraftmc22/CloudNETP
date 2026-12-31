@@ -2475,6 +2475,7 @@ export function renderAdmin(root, { tab } = {}) {
     const profileItems = type === "profile" ? cond.items || [] : [];
     const option = (value, label, selected) =>
       `<option value="${escapeHtml(value)}" ${value === selected ? "selected" : ""}>${escapeHtml(t(label))}</option>`;
+    // 条件分组统一放在预留高度的容器里，切任务类型显隐分组时下方按钮不上下跳。
     return H`
       <section class="settings-card" data-task-editor ${open ? "" : "hidden"}>
         <div class="settings-card__head"><svg class="icon icon--s"><use href="#i-star"/></svg>${task ? t("编辑任务") : t("新建任务")}</div>
@@ -2528,8 +2529,6 @@ export function renderAdmin(root, { tab } = {}) {
               placeholder="${t("用户在任务卡片里看到的具体要求或阅读内容")}">${escapeHtml(current.description || "")}</textarea>
           </label>
         </div>
-        {/* 条件分组统一放在一个预留高度的容器里：切换任务类型时显隐分组
-            不会把下方的「启用任务 / 保存」顶得上下跳（0.8.6 视觉修复 M4） */}
         <div class="admin-cond-zone" data-cond-zone>
           <div class="admin-form-grid" data-cond-group="upload" ${type === "upload" ? "" : "hidden"}>
             <label class="field">
@@ -2573,7 +2572,6 @@ export function renderAdmin(root, { tab } = {}) {
               </div>
             </div>
           </div>
-          <p class="admin-cond-hint" data-cond-none hidden>${t("这类任务没有额外完成条件，用户直接点击完成即可")}</p>
         </div>
         <div class="setting-row">
           <div class="setting-row__main">
@@ -2739,14 +2737,11 @@ export function renderAdmin(root, { tab } = {}) {
         const uploadTargetInput = uploadGroup.querySelector('[data-cond="targetNum"]');
         const shareTargetInput = shareGroup.querySelector('[data-cond="targetNum"]');
         const targetLabel = editor.querySelector("[data-cond-target-label]");
-        const condNone = editor.querySelector("[data-cond-none]");
         const syncCond = () => {
           const type = typeSel.value;
           editor.querySelectorAll("[data-cond-group]").forEach((group) => {
             group.hidden = group.dataset.condGroup !== type;
           });
-          // 签到 / 阅读 / 审核 / 一键完成没有条件分组，预留位上放一行说明
-          if (condNone) condNone.hidden = ["upload", "share", "profile"].includes(type);
         };
         typeSel.addEventListener("change", () => {
           syncCond();

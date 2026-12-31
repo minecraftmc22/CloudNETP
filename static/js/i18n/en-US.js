@@ -3060,7 +3060,6 @@ export default {
   "显示看板娘": "Show mascot",
   "后台卡片铺满整宽，看板娘默认收起以免挡住保存按钮；打开后只影响当前管理员的后台界面": "Admin cards fill the full width, so the mascot stays hidden by default to keep buttons clickable. Turning it on only affects this admin's console UI.",
   "看板娘正好压住了页面按钮，已自动避开；拖动她的位置或换个页面就能看到": "The mascot was covering a page button and stepped aside automatically. Drag her elsewhere or open another page to see her.",
-  "这类任务没有额外完成条件，用户直接点击完成即可": "This task type has no extra conditions — users simply tap Complete.",
   "已保存，留空不改": "Saved; leave blank to keep",
   "允许看板娘在权限范围内操作后台功能；未授权功能会自动隐藏并拒绝调用": "Allow the mascot to operate admin features within your permissions; unauthorized tools are hidden and rejected.",
   "保存看板娘 AI 配置": "Save mascot AI settings",
