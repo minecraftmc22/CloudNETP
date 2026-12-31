@@ -1449,6 +1449,9 @@ function mascotCoversControls(mascot) {
         if (under === mascot || mascot.contains(under)) continue;
         const hit = under.closest?.(MASCOT_GUARD_SELECTOR);
         if (!hit || mascot.contains(hit)) continue;
+        // 设置页（尤其是外观页）本身就是让用户一边预览一边调设置的：这里不触发
+        // 遮挡保护，否则一打开外观页就会因为右侧取色控件重叠而把看板娘整只藏掉。
+        if (hit.closest(".settings")) continue;
         const cs = getComputedStyle(hit);
         // hover 才浮现的行内小按钮（tile__more / frow__more）平时是透明的，不算被挡
         if (cs.pointerEvents === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.15) continue;

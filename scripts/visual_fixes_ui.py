@@ -518,6 +518,25 @@ def main() -> int:
 
             page_e.goto(base + "/#/settings", wait_until="domcontentloaded")
             page_e.wait_for_selector('[data-settings-tab="mascot"]', timeout=20000)
+            page_e.wait_for_selector('[data-settings-pane="appearance"]:not([hidden])', timeout=20000)
+            page_e.wait_for_timeout(700)
+            appearance_state = page_e.evaluate(
+                """() => {
+                    const m = document.getElementById('mascot');
+                    return {
+                        hidden: m.classList.contains('is-hidden'),
+                        guarded: m.classList.contains('is-guarded'),
+                        opacity: Number(getComputedStyle(m).opacity),
+                    };
+                }"""
+            )
+            check(
+                "打开设置-外观时看板娘保持显示（不被遮挡保护隐藏）",
+                appearance_state["hidden"] is False
+                and appearance_state["guarded"] is False
+                and appearance_state["opacity"] > 0.9,
+                json.dumps(appearance_state),
+            )
             page_e.locator('[data-settings-tab="mascot"]').click()
             page_e.wait_for_selector('[data-toggle="showMascot"]', timeout=20000, state="attached")
             sw = page_e.locator('label.switch:has(input[data-toggle="showMascot"])')
