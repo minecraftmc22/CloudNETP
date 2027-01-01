@@ -173,7 +173,7 @@ jobs:
       # arm64 靠 QEMU 模拟；buildx 负责交叉构建与缓存
       - name: 准备 QEMU
         if: steps.exists.outputs.built != 'true'
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: 准备 Buildx
         if: steps.exists.outputs.built != 'true'
